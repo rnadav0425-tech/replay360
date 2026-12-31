@@ -1,0 +1,40 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-ssr/
+exports/
+*.local
+
+# Self-hosted MediaPipe binaries (populated via `npm run setup:assets`)
+public/wasm/
+public/models/
+
+# Private athlete footage & local test recordings — NEVER commit personal videos or frames
+local-test-videos/
+private-footage/
+*.mp4
+*.mov
+*.MOV
+*.webm
+*.m4v
+*.avi
+*.mkv
+
+# Environment & secrets — NEVER commit keys, tokens, or credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editor & OS files
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+coverage/

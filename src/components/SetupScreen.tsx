@@ -1,10 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  EyeOff,
   Pause,
   Play,
-  Scissors,
+  RotateCcw,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -29,6 +36,10 @@ interface SetupScreenProps {
   onRemoveVideo: () => void;
 }
 
+type DragTarget = 'start' | 'end' | 'playhead' | null;
+
+const MIN_TRIM_GAP_SEC = 0.25;
+
 export function SetupScreen({
   video,
   trimWindow,
@@ -43,30 +54,52 @@ export function SetupScreen({
   onRemoveVideo,
 }: SetupScreenProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+
   const [currentTime, setCurrentTime] = useState(trimWindow.startSec);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [dragTarget, setDragTarget] = useState<DragTarget>(null);
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    const onTimeUpdate = () => {
-      setCurrentTime(el.currentTime);
-      if (el.currentTime >= trimWindow.endSec) {
-        el.pause();
-        el.currentTime = trimWindow.startSec;
-        setIsPlaying(false);
+
+    let rafId = 0;
+    const syncFrame = () => {
+      if (!el.paused) {
+        if (el.currentTime >= trimWindow.endSec - 0.01) {
+          el.pause();
+          el.currentTime = trimWindow.startSec;
+          setCurrentTime(trimWindow.startSec);
+          setIsPlaying(false);
+          return;
+        }
+        setCurrentTime(el.currentTime);
+        rafId = window.requestAnimationFrame(syncFrame);
       }
     };
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
 
-    el.addEventListener('timeupdate', onTimeUpdate);
+    const onPlay = () => {
+      setIsPlaying(true);
+      rafId = window.requestAnimationFrame(syncFrame);
+    };
+    const onPause = () => {
+      setIsPlaying(false);
+      window.cancelAnimationFrame(rafId);
+      setCurrentTime(el.currentTime);
+    };
+    const onSeeked = () => {
+      setCurrentTime(el.currentTime);
+    };
+
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
+    el.addEventListener('seeked', onSeeked);
     return () => {
-      el.removeEventListener('timeupdate', onTimeUpdate);
+      window.cancelAnimationFrame(rafId);
       el.removeEventListener('play', onPlay);
       el.removeEventListener('pause', onPause);
+      el.removeEventListener('seeked', onSeeked);
     };
   }, [trimWindow.startSec, trimWindow.endSec]);
 
@@ -75,15 +108,16 @@ export function SetupScreen({
     const clamped = Math.max(0, Math.min(video.durationSec, t));
     setCurrentTime(clamped);
     if (el) {
+      el.pause();
       el.currentTime = clamped;
     }
   };
 
-  const togglePreviewPlay = () => {
+  const togglePlaySelected = () => {
     const el = videoRef.current;
     if (!el) return;
     if (el.paused) {
-      if (el.currentTime < trimWindow.startSec || el.currentTime >= trimWindow.endSec - 0.05) {
+      if (el.currentTime < trimWindow.startSec || el.currentTime >= trimWindow.endSec - 0.04) {
         el.currentTime = trimWindow.startSec;
       }
       void el.play();
@@ -92,52 +126,104 @@ export function SetupScreen({
     }
   };
 
-  const handleStartChange = (val: number) => {
-    const maxStart = Math.max(0, trimWindow.endSec - 0.25);
-    const nextStart = Math.min(val, maxStart);
-    onChangeTrim({ startSec: nextStart, endSec: trimWindow.endSec });
+  const replaySelectedServe = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.currentTime = trimWindow.startSec;
+    setCurrentTime(trimWindow.startSec);
+    void el.play();
+  };
+
+  const updateStart = (rawSec: number) => {
+    const maxStart = Math.max(0, trimWindow.endSec - MIN_TRIM_GAP_SEC);
+    const nextStart = Math.max(0, Math.min(rawSec, maxStart));
+    onChangeTrim({ startSec: Number(nextStart.toFixed(3)), endSec: trimWindow.endSec });
     seekPreview(nextStart);
   };
 
-  const handleEndChange = (val: number) => {
-    const minEnd = Math.min(video.durationSec, trimWindow.startSec + 0.25);
-    const nextEnd = Math.max(val, minEnd);
-    onChangeTrim({ startSec: trimWindow.startSec, endSec: nextEnd });
+  const updateEnd = (rawSec: number) => {
+    const minEnd = Math.min(video.durationSec, trimWindow.startSec + MIN_TRIM_GAP_SEC);
+    const nextEnd = Math.min(video.durationSec, Math.max(rawSec, minEnd));
+    onChangeTrim({ startSec: trimWindow.startSec, endSec: Number(nextEnd.toFixed(3)) });
     seekPreview(nextEnd);
   };
 
+  const timeFromClientX = (clientX: number): number => {
+    const rail = trackRef.current;
+    if (!rail) return 0;
+    const rect = rail.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    return frac * video.durationSec;
+  };
+
+  const beginDrag = (target: DragTarget, e: ReactPointerEvent<HTMLElement>) => {
+    if (isAnalyzing) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragTarget(target);
+    const t = timeFromClientX(e.clientX);
+    if (target === 'start') updateStart(t);
+    else if (target === 'end') updateEnd(t);
+    else if (target === 'playhead') seekPreview(t);
+  };
+
+  const handleTrackPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
+    if (!dragTarget || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const t = timeFromClientX(e.clientX);
+    if (dragTarget === 'start') updateStart(t);
+    else if (dragTarget === 'end') updateEnd(t);
+    else if (dragTarget === 'playhead') seekPreview(t);
+  };
+
+  const endDrag = () => {
+    setDragTarget(null);
+  };
+
+  const handleHandleKeyDown = (
+    which: 'start' | 'end',
+    e: ReactKeyboardEvent<HTMLButtonElement>,
+  ) => {
+    if (isAnalyzing) return;
+    const step = e.shiftKey ? 0.25 : 0.05;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (which === 'start') updateStart(trimWindow.startSec - step);
+      else updateEnd(trimWindow.endSec - step);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      if (which === 'start') updateStart(trimWindow.startSec + step);
+      else updateEnd(trimWindow.endSec + step);
+    }
+  };
+
   const trimmedDuration = Math.max(0, trimWindow.endSec - trimWindow.startSec);
-  const startPct = (trimWindow.startSec / video.durationSec) * 100;
-  const widthPct = (trimmedDuration / video.durationSec) * 100;
-  const playheadPct = (currentTime / video.durationSec) * 100;
+  const pct = (t: number) =>
+    video.durationSec > 0 ? Math.max(0, Math.min(100, (t / video.durationSec) * 100)) : 0;
+
+  const startPct = pct(trimWindow.startSec);
+  const endPct = pct(trimWindow.endSec);
+  const playheadPct = pct(currentTime);
 
   return (
     <main className="page-container">
       <div className="setup-grid">
-        {/* Left: Video preview & frame-accurate trim */}
+        {/* Left: Video preview + single unified draggable trim timeline */}
         <section className="panel" aria-labelledby="setup-preview-heading">
           <div className="panel-header">
-            <div style={{ minWidth: 0 }}>
-              <h1 id="setup-preview-heading" className="panel-title">
-                Isolate One Tennis Serve
-              </h1>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="badge mono">
-                {video.width}×{video.height} · {video.orientation}
-              </span>
-              <button
-                id="btn-remove-video"
-                type="button"
-                className="btn btn-sm btn-ghost"
-                disabled={isAnalyzing}
-                onClick={onRemoveVideo}
-                title="Remove video and release local browser memory"
-              >
-                <Trash2 size={14} />
-                <span>Replace</span>
-              </button>
-            </div>
+            <h1 id="setup-preview-heading" className="panel-title">
+              Select one serve
+            </h1>
+            <button
+              id="btn-remove-video"
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={isAnalyzing}
+              onClick={onRemoveVideo}
+              title="Choose a different video"
+            >
+              <Trash2 size={14} />
+              <span>Change video</span>
+            </button>
           </div>
 
           <div className="preview-stage">
@@ -154,119 +240,195 @@ export function SetupScreen({
 
           <div className="trim-bar-section">
             <div className="trim-row">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   id="btn-setup-play"
                   type="button"
                   className="btn btn-sm"
-                  onClick={togglePreviewPlay}
+                  onClick={togglePlaySelected}
                 >
                   {isPlaying ? <Pause size={14} /> : <Play size={14} />}
-                  <span>{isPlaying ? 'Pause' : 'Play Segment'}</span>
+                  <span>{isPlaying ? 'Pause' : 'Play'}</span>
                 </button>
-                <span className="mono" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  Playhead: <strong style={{ color: 'var(--text-primary)' }}>{currentTime.toFixed(2)}s</strong> /{' '}
-                  {video.durationSec.toFixed(2)}s
-                </span>
+                <button
+                  id="btn-setup-replay-selected"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={replaySelectedServe}
+                >
+                  <RotateCcw size={13} />
+                  <span>Replay selected serve</span>
+                </button>
               </div>
 
               <span className="badge badge-lime mono">
-                <Scissors size={11} />
-                Selected: {trimmedDuration.toFixed(2)}s
+                Clip: {trimWindow.startSec.toFixed(2)}s – {trimWindow.endSec.toFixed(2)}s ({trimmedDuration.toFixed(2)}s)
               </span>
             </div>
 
-            <div className="trim-track-wrap" aria-hidden="true">
-              <div className="trim-track-bg" />
-              <div
-                className="trim-track-selection"
-                style={{ left: `${startPct}%`, width: `${widthPct}%` }}
-              />
-              <div className="trim-track-playhead" style={{ left: `${playheadPct}%` }} />
+            {/* Single unified draggable trim timeline */}
+            <div
+              ref={trackRef}
+              id="unified-trim-timeline"
+              className="unified-trim-track"
+              onPointerDown={(e) => beginDrag('playhead', e)}
+              onPointerMove={handleTrackPointerMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+            >
+              <div className="unified-trim-rail">
+                {/* Dimmed outside regions */}
+                <div className="unified-trim-dim" style={{ left: 0, width: `${startPct}%` }} />
+                <div
+                  className="unified-trim-dim"
+                  style={{ left: `${endPct}%`, width: `${100 - endPct}%` }}
+                />
+
+                {/* Active selected serve window */}
+                <div
+                  className="unified-trim-active"
+                  style={{ left: `${startPct}%`, width: `${Math.max(0.5, endPct - startPct)}%` }}
+                />
+
+                {/* Live playhead */}
+                <div
+                  className="unified-trim-playhead"
+                  style={{ left: `${playheadPct}%` }}
+                  aria-hidden="true"
+                />
+              </div>
+
+              {/* Draggable & keyboard-accessible Start handle */}
+              <button
+                id="trim-handle-start"
+                type="button"
+                role="slider"
+                aria-label="Trim start handle"
+                aria-valuemin={0}
+                aria-valuemax={Number((trimWindow.endSec - MIN_TRIM_GAP_SEC).toFixed(2))}
+                aria-valuenow={Number(trimWindow.startSec.toFixed(2))}
+                className="trim-handle trim-handle-start"
+                style={{ left: `${startPct}%` }}
+                disabled={isAnalyzing}
+                onPointerDown={(e) => beginDrag('start', e)}
+                onPointerMove={handleTrackPointerMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                onKeyDown={(e) => handleHandleKeyDown('start', e)}
+                title="Drag or use Left/Right arrows to adjust start"
+              >
+                <span className="trim-handle-grip" />
+              </button>
+
+              {/* Draggable & keyboard-accessible End handle */}
+              <button
+                id="trim-handle-end"
+                type="button"
+                role="slider"
+                aria-label="Trim end handle"
+                aria-valuemin={Number((trimWindow.startSec + MIN_TRIM_GAP_SEC).toFixed(2))}
+                aria-valuemax={Number(video.durationSec.toFixed(2))}
+                aria-valuenow={Number(trimWindow.endSec.toFixed(2))}
+                className="trim-handle trim-handle-end"
+                style={{ left: `${endPct}%` }}
+                disabled={isAnalyzing}
+                onPointerDown={(e) => beginDrag('end', e)}
+                onPointerMove={handleTrackPointerMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                onKeyDown={(e) => handleHandleKeyDown('end', e)}
+                title="Drag or use Left/Right arrows to adjust end"
+              >
+                <span className="trim-handle-grip" />
+              </button>
             </div>
 
-            <div className="trim-inputs-grid">
-              <div className="trim-control-box">
-                <div className="trim-control-header">
-                  <span>Serve Start</span>
-                  <span className="mono">{trimWindow.startSec.toFixed(2)}s</span>
-                </div>
-                <input
-                  id="slider-trim-start"
-                  className="range-slider"
-                  type="range"
-                  min={0}
-                  max={video.durationSec}
-                  step={0.02}
-                  value={trimWindow.startSec}
-                  disabled={isAnalyzing}
-                  onChange={(e) => handleStartChange(parseFloat(e.target.value))}
-                  aria-label="Trim start time in seconds"
-                />
+            {/* Accessible touch & fine-tune nudge controls */}
+            <div className="trim-nudge-row">
+              <div className="trim-nudge-group">
+                <span className="trim-nudge-label">Start</span>
                 <button
                   type="button"
-                  className="btn btn-sm btn-ghost"
-                  disabled={isAnalyzing}
-                  onClick={() => handleStartChange(currentTime)}
+                  className="btn btn-sm btn-ghost mono"
+                  disabled={isAnalyzing || trimWindow.startSec <= 0}
+                  onClick={() => updateStart(trimWindow.startSec - 0.1)}
                 >
-                  Set Start to Playhead
+                  −0.1s
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost mono"
+                  disabled={isAnalyzing}
+                  onClick={() => updateStart(currentTime)}
+                >
+                  Use playhead
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost mono"
+                  disabled={isAnalyzing || trimWindow.startSec >= trimWindow.endSec - MIN_TRIM_GAP_SEC}
+                  onClick={() => updateStart(trimWindow.startSec + 0.1)}
+                >
+                  +0.1s
                 </button>
               </div>
 
-              <div className="trim-control-box">
-                <div className="trim-control-header">
-                  <span>Serve End</span>
-                  <span className="mono">{trimWindow.endSec.toFixed(2)}s</span>
-                </div>
-                <input
-                  id="slider-trim-end"
-                  className="range-slider"
-                  type="range"
-                  min={0}
-                  max={video.durationSec}
-                  step={0.02}
-                  value={trimWindow.endSec}
-                  disabled={isAnalyzing}
-                  onChange={(e) => handleEndChange(parseFloat(e.target.value))}
-                  aria-label="Trim end time in seconds"
-                />
+              <div className="trim-nudge-group">
+                <span className="trim-nudge-label">End</span>
                 <button
                   type="button"
-                  className="btn btn-sm btn-ghost"
-                  disabled={isAnalyzing}
-                  onClick={() => handleEndChange(currentTime)}
+                  className="btn btn-sm btn-ghost mono"
+                  disabled={isAnalyzing || trimWindow.endSec <= trimWindow.startSec + MIN_TRIM_GAP_SEC}
+                  onClick={() => updateEnd(trimWindow.endSec - 0.1)}
                 >
-                  Set End to Playhead
+                  −0.1s
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost mono"
+                  disabled={isAnalyzing}
+                  onClick={() => updateEnd(currentTime)}
+                >
+                  Use playhead
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost mono"
+                  disabled={isAnalyzing || trimWindow.endSec >= video.durationSec}
+                  onClick={() => updateEnd(trimWindow.endSec + 0.1)}
+                >
+                  +0.1s
                 </button>
               </div>
             </div>
 
-            {trimmedDuration > 8 && (
+            {trimmedDuration > 7 && (
               <div className="alert-box alert-box-warn">
                 <AlertCircle size={15} />
                 <span>
-                  Your selection is {trimmedDuration.toFixed(1)}s long. Trimming to a single serve
-                  (roughly 2–4 seconds from toss start through ball contact) increases temporal
-                  precision and keeps analysis fast.
+                  Your selection is {trimmedDuration.toFixed(1)}s long. Narrowing to one serve
+                  (about 2–4 seconds from toss lift through contact) gives cleaner tracking.
                 </span>
               </div>
             )}
           </div>
         </section>
 
-        {/* Right: Athlete parameters & local analysis runner */}
+        {/* Right: Simple racket-hand selection & run button */}
         <aside className="panel" aria-labelledby="setup-params-heading">
           <div className="panel-header">
             <h2 id="setup-params-heading" className="panel-title">
-              Serve Parameters
+              Ready to analyze
             </h2>
-            <span className="badge mono">{(video.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB</span>
+            <span className="badge mono">
+              {video.width}×{video.height}
+            </span>
           </div>
 
           <div className="panel-body">
             <div className="field-group">
-              <span className="field-label">1. Which hand holds the racket?</span>
-              <div className="segmented-control" role="radiogroup" aria-label="Dominant racket hand">
+              <span className="field-label">Racket hand</span>
+              <div className="segmented-control" role="radiogroup" aria-label="Racket hand">
                 <button
                   id="btn-hand-right"
                   type="button"
@@ -277,8 +439,8 @@ export function SetupScreen({
                   disabled={isAnalyzing}
                   onClick={() => onChangeContext({ ...athleteContext, dominantHand: 'right' })}
                 >
-                  <span className="segment-btn-title">Right-Handed</span>
-                  <span className="segment-btn-sub">Tracks left tossing wrist</span>
+                  <span className="segment-btn-title">Right-handed</span>
+                  <span className="segment-btn-sub">Left hand tosses</span>
                 </button>
 
                 <button
@@ -291,61 +453,45 @@ export function SetupScreen({
                   disabled={isAnalyzing}
                   onClick={() => onChangeContext({ ...athleteContext, dominantHand: 'left' })}
                 >
-                  <span className="segment-btn-title">Left-Handed</span>
-                  <span className="segment-btn-sub">Tracks right tossing wrist</span>
+                  <span className="segment-btn-title">Left-handed</span>
+                  <span className="segment-btn-sub">Right hand tosses</span>
                 </button>
               </div>
             </div>
 
-            <div className="field-group">
-              <span className="field-label">2. Movement</span>
-              <div
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--accent-lime-border)',
-                  background: 'var(--accent-lime-dim)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>Tennis Serve</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                    Tossing wrist peak vs. leg extension onset
-                  </div>
-                </div>
-                <span className="badge badge-lime">Milestone 1</span>
-              </div>
-              <p className="field-hint">
-                Forehand, backhand, and other sports are intentionally disabled until serve tracking
-                is validated on real player footage.
-              </p>
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="input-athlete-note" className="field-label">
-                3. Optional context note
-              </label>
-              <textarea
-                id="input-athlete-note"
-                className="textarea-input"
-                placeholder='Example: "Serves are catching the tape" or "Working on loading my legs earlier"'
-                value={athleteContext.userNote}
+            <label className="blind-toggle-row" htmlFor="checkbox-blind-validation">
+              <input
+                id="checkbox-blind-validation"
+                type="checkbox"
+                checked={Boolean(athleteContext.blindValidationMode)}
                 disabled={isAnalyzing}
-                onChange={(e) => onChangeContext({ ...athleteContext, userNote: e.target.value })}
+                onChange={(e) =>
+                  onChangeContext({
+                    ...athleteContext,
+                    blindValidationMode: e.target.checked,
+                  })
+                }
               />
-              <p className="field-hint">
-                Stored locally in this session only. Milestone 1 will never invent coaching advice
-                by echoing your note.
-              </p>
-            </div>
+              <div>
+                <div className="blind-toggle-title">
+                  <EyeOff size={13} />
+                  <span>Mark moments first (blind test)</span>
+                </div>
+                <div className="blind-toggle-sub">
+                  Hide estimates until you mark both moments visually, then compare side by side.
+                </div>
+              </div>
+            </label>
 
             {isAnalyzing && progress && (
-              <div id="analysis-progress-card" className="progress-card" role="status" aria-live="polite">
+              <div
+                id="analysis-progress-card"
+                className="progress-card"
+                role="status"
+                aria-live="polite"
+              >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>Running Local Pose Tracking</span>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>Analyzing on your device</span>
                   <span className="mono" style={{ fontSize: 12, color: 'var(--accent-lime)' }}>
                     {Math.round(progress.fraction * 100)}%
                   </span>
@@ -356,7 +502,9 @@ export function SetupScreen({
                     style={{ width: `${Math.max(4, Math.round(progress.fraction * 100))}%` }}
                   />
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{progress.message}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {progress.message}
+                </div>
                 <button
                   id="btn-cancel-analysis"
                   type="button"
@@ -364,7 +512,7 @@ export function SetupScreen({
                   onClick={onCancelAnalysis}
                 >
                   <XCircle size={14} />
-                  <span>Cancel Analysis</span>
+                  <span>Cancel</span>
                 </button>
               </div>
             )}
@@ -386,10 +534,10 @@ export function SetupScreen({
                 id="btn-run-analysis"
                 type="button"
                 className="btn btn-primary"
-                style={{ width: '100%', height: 44 }}
+                style={{ width: '100%', height: 46, fontSize: 14.5 }}
                 onClick={onStartAnalysis}
               >
-                <span>Analyze Serve Locally</span>
+                <span>Analyze serve</span>
                 <ArrowRight size={16} />
               </button>
             )}

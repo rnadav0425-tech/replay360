@@ -1,21 +1,19 @@
 # Replay 360
 
-**Local-first athletic video analysis and coaching lab — starting with the tennis serve.**
+**Local-first tennis serve video review tool — built to measure what is actually in your footage.**
 
-Replay 360 is built to analyze real athletic footage directly inside the browser using real computer vision measurements rather than hardcoded templates, fabricated scores, or generic AI feedback.
+Replay 360 runs pose tracking directly inside your browser using self-hosted MediaPipe WebAssembly assets and self-hosted fonts. Your video stays on your device and is never uploaded to a server.
 
 ---
 
-## Current Milestone: Milestone 1 — Tennis Serve Timing Experiment
+## Current Milestone: Milestone 1.5 — Reliability, Timestamp Integrity & Athlete UX
 
-Milestone 1 focuses exclusively on proving authentic in-browser computer vision on a single tennis serve:
-
-- **Supported movement:** Tennis serve (`Right-Handed` or `Left-Handed`).
-- **Measured relationship:** Timing difference ($\Delta t$ in milliseconds) between:
-  1. **Tossing Wrist Peak** — highest visible position of the player’s non-dominant tossing wrist (explicitly distinguished from the tennis ball apex).
-  2. **Leg Extension Onset** — beginning of sustained visible upward knee opening out of the trophy knee bend.
-- **Interactive Review Lab:** High-DPI Canvas annotations aligned strictly to the rendered video rectangle (portrait or landscape), slow-motion playback (`0.1x`–`1.0x`), analyzed-frame stepping, event timeline markers, loop window, zoom/pan, keyboard shortcuts, individual overlay toggles + instant `Hide All` (`H`), and manual timestamp adjustment.
-- **Strict Honesty & Privacy:** Runs 100% locally in the browser using self-hosted MediaPipe Pose Landmarker WASM + Float16 Full weights. Zero video upload, zero analytics/trackers, explicit uncertainty bounds, and explicit failure diagnostics instead of fake output.
+- **What it measures:** The observed order between two tennis serve moments:
+  1. **Tossing hand at its highest** — highest visible position of the player’s tossing wrist (not ball release, ball apex, or racket contact).
+  2. **Knees begin to straighten** — sustained knee opening tracked independently on each leg so switching which leg is visible can never invent movement.
+- **Athlete-First Experience:** Clean `"Review your serve"` start screen with collapsible `"How to film"` illustration, unified draggable trim timeline, real locally extracted moment thumbnails, `"Replay both in slow motion"`, collapsible `"Adjust markers"` and `"Details & graphs"` drawers, and clean no-person recovery actions.
+- **Built-In Blind Validation Mode:** Mark both moments visually before revealing Replay 360’s estimates, then inspect signed millisecond differences and copy a local Markdown validation entry (zero video uploads).
+- **Zero Third-Party Runtime Calls:** Self-hosted `@fontsource` Latin `.woff2` fonts, self-hosted MediaPipe WASM runtime, and SHA-256 verified pinned `pose_landmarker_full.task` (v1, Float16).
 
 ---
 
@@ -30,27 +28,37 @@ Milestone 1 focuses exclusively on proving authentic in-browser computer vision 
 # 1. Install dependencies
 npm install
 
-# 2. Populate self-hosted MediaPipe WASM & pose_landmarker_full.task into public/
+# 2. Copy local MediaPipe WASM & download/verify pinned pose_landmarker_full.task (SHA-256 checked)
 npm run setup:assets
 
-# 3. Start local development server
+# 3. Run local dev server (or production preview)
 npm run dev
+# Or test the production bundle directly:
+npm run build && npm run preview
 ```
 
-Open the local URL printed by Vite (default `http://localhost:5173`).
-
-### Testing, Linting & Production Build
+### Testing, Linting & Export
 ```bash
-npm run test:run   # Run Vitest unit & edge-case suite
-npm run lint       # Run oxlint across src/, tests/, scripts/
-npm run build      # TypeScript check + Vite production bundle
+npm run test:run         # Run all 41 Vitest unit, regression, and UI workflow tests
+npm run lint             # Run oxlint across src/, tests/, scripts/
+npm run build            # Verify assets (prebuild), TypeScript check, and Vite production bundle
+npm run export:sanitized # Build an archive from an explicit allowlist of source & doc paths
 ```
 
 ### QA Failure-Mode Flag
-To verify how Replay 360 handles pose model initialization failure without faking data, open:
+To verify explicit pose-model failure handling without fake fallback data:
 ```
 http://localhost:5173/?simulateModelError=1
 ```
+
+---
+
+## Repository Visibility & Privacy Warning
+
+> **Important:** The GitHub repository `rnadav0425-tech/replay360` is currently **PUBLIC**.
+> - **Never** commit personal tennis videos, private extracted frames, private notes, API keys, passwords, or tokens.
+> - Keep all personal test recordings **outside** this repository (for example in a local folder outside Git or inside `.gitignore`-excluded `local-test-videos/`).
+> - `scripts/export-sanitized-bundle.mjs` uses an **explicit allowlist** of approved source, test, config, and documentation paths rather than a filename blacklist.
 
 ---
 
@@ -58,32 +66,7 @@ http://localhost:5173/?simulateModelError=1
 
 | File | Purpose |
 | --- | --- |
-| [`PROJECT_BRIEF.md`](./PROJECT_BRIEF.md) | Product vision, architectural decisions, privacy principles, and milestone roadmap |
-| [`ANALYSIS.md`](./ANALYSIS.md) | Exact CV pipeline, MediaPipe configuration, VFR smoothing math, thresholds, and known limitations |
-| [`REVIEW.md`](./REVIEW.md) | Structured checkpoint report and verification checklist for independent ChatGPT review |
-| [`CHANGELOG.md`](./CHANGELOG.md) | Chronological record of project milestones and notable changes |
-
----
-
-## Project Structure
-
-```text
-src/
-├── analysis/       # Serve timing detector & end-to-end local pipeline
-├── coaching/       # Neutral evidence interpreter (separated from CV measurement layer)
-├── components/     # Multi-screen studio UI (Start, Setup/Trim, Review Lab, Method & Privacy)
-├── measurements/   # VFR time-domain Gaussian filtering & aspect-corrected 2D geometry
-├── pose/           # Self-hosted MediaPipe Pose Landmarker wrapper & landmark constants
-├── privacy/        # Local-only privacy guarantees & ephemeral video URL cleanup
-├── styles/         # Dark sports-lab custom CSS design system
-├── types/          # Core TypeScript domain models
-├── video/          # Local video validator & cancellable real-timestamp frame extractor
-└── visualization/  # High-DPI context-aware canvas overlay renderer
-```
-
----
-
-## Privacy Notice
-
-- Personal tennis videos, private extracted frames, API keys, and athlete notes must **never** be committed to Git.
-- `.gitignore` explicitly excludes common video formats (`*.mp4`, `*.mov`, `*.webm`, `local-test-videos/`), `.env*`, and local test recordings.
+| [`REVIEW.md`](./REVIEW.md) | Independent review guide (start here for ChatGPT review), before/after regressions, test evidence, and open validation gaps |
+| [`ANALYSIS.md`](./ANALYSIS.md) | Exact CV pipeline, gap-breaking VFR math, independent per-leg tracking, RVFC/seek timestamping, and uncalibrated prototype thresholds |
+| [`PROJECT_BRIEF.md`](./PROJECT_BRIEF.md) | Product vision, architectural decisions, privacy rules, and roadmap |
+| [`CHANGELOG.md`](./CHANGELOG.md) | Chronological record of milestones and verified changes |

@@ -1,6 +1,9 @@
 import {
   computeMedian,
   computeTimeDerivative,
+  DEFAULT_MAX_CONTINUOUS_GAP_SEC,
+  findContiguousSegments,
+  medianPreFilterSeries,
   smoothTimeSeriesGaussian,
 } from '../measurements/filtering';
 import {
@@ -21,12 +24,15 @@ import type {
   ConfidenceLevel,
   DetectedEvent,
   DominantHand,
+  LegEvidenceSource,
   PoseFrameSample,
   PoseLandmark,
   QualityIssue,
   ServeTimingAnalysis,
   SmoothedSeriesPoint,
+  TimestampPrecision,
   TimingComparison,
+  TimingProvenance,
   TrimWindow,
 } from '../types/analysis';
 
@@ -42,14 +48,41 @@ export interface ServeTimingDetectorInput {
   trimWindow: TrimWindow;
   delegateUsed: 'GPU' | 'CPU' | 'TEST';
   modelName: string;
+  extractionMeta?: {
+    requestedSampleCount?: number;
+    duplicateFramesSkipped?: number;
+    extractionMethod?: CadenceMetrics['extractionMethod'];
+    timestampPrecision?: TimestampPrecision;
+    decodingIncomplete?: boolean;
+  };
 }
 
+/**
+ * Uncalibrated Milestone 1.5 prototype thresholds (explicitly documented in ANALYSIS.md
+ * and pending empirical calibration against real filmed tennis serves).
+ */
 const MIN_VALID_POSE_FRAMES = 5;
 const MIN_POSE_DETECTION_RATE = 0.25;
-const MIN_WRIST_RISE_EXCURSION = 0.08; // Minimum vertical image elevation rise (8% of frame height)
-const MIN_KNEE_FLEXION_EXTENSION_DEG = 10; // Minimum visible leg extension range after trough
-const KNEE_EXTENSION_VELOCITY_THRESHOLD = 22; // deg/s sustained upward knee opening
-const KNEE_EXTENSION_CONFIRM_RISE_DEG = 2.5; // deg rise from trough confirming real extension
+const MAX_CONTINUOUS_GAP_SEC = DEFAULT_MAX_CONTINUOUS_GAP_SEC; // 140 ms
+
+// Wrist peak morphology thresholds (normalized frame height units)
+const MIN_WRIST_RISE_BEFORE_PEAK = 0.06; // >= 6% frame height rise before peak in same segment
+const MIN_WRIST_DESCENT_AFTER_PEAK = 0.022; // >= 2.2% frame height drop after peak
+const MIN_PLATEAU_DURATION_SEC = 0.08; // supported plateau duration if descent is gradual
+const PLATEAU_HEIGHT_TOLERANCE = 0.015;
+const MIN_PRE_PEAK_SPAN_SEC = 0.06;
+const MIN_POST_PEAK_SPAN_SEC = 0.05;
+const MULTIPLE_PEAK_SEPARATION_SEC = 0.35;
+const MULTIPLE_PEAK_MIN_RATIO = 0.55; // secondary peak prominence >= 55% of primary prominence flags ambiguity
+
+// Independent per-leg knee extension thresholds
+const MIN_KNEE_FLEXION_EXTENSION_DEG = 10; // minimum net angle opening on the SAME leg
+const KNEE_EXTENSION_VELOCITY_THRESHOLD = 22; // deg/s sustained opening rate
+const KNEE_EXTENSION_CONFIRM_RISE_DEG = 2.5; // deg above trough before confirming sustained opening
+const MIN_SUSTAINED_OPENING_DURATION_SEC = 0.075; // opening must persist across >= 75 ms
+const MIN_SUSTAINED_OPENING_SAMPLES = 3; // and across >= 3 consecutive samples on the same leg
+const TROPHY_PAUSE_TOLERANCE_DEG = 3.0; // flat pause near minimum bend before opening begins
+const DUAL_LEG_AGREEMENT_SEC = 0.18; // max onset spread to combine left + right leg estimates
 
 function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -59,7 +92,28 @@ function createId(): string {
 }
 
 /**
+ * Computes the local temporal spacing (largest adjacent frame gap in ms) immediately
+ * surrounding `frameIndex` so local sampling gaps are never hidden behind a global median.
+ */
+function computeLocalSamplingGapMs(
+  frames: ReadonlyArray<PoseFrameSample>,
+  frameIndex: number | null,
+): number | null {
+  if (frameIndex === null || frames.length < 2) return null;
+  const gaps: number[] = [];
+  if (frameIndex > 0) {
+    gaps.push((frames[frameIndex].timestampSec - frames[frameIndex - 1].timestampSec) * 1000);
+  }
+  if (frameIndex < frames.length - 1) {
+    gaps.push((frames[frameIndex + 1].timestampSec - frames[frameIndex].timestampSec) * 1000);
+  }
+  if (gaps.length === 0) return null;
+  return Math.round(Math.max(...gaps));
+}
+
+/**
  * Extracts structured per-frame biomechanical features from raw MediaPipe landmarks.
+ * Keeps left and right knee measurements strictly independent.
  */
 export function buildPoseFrameSamples(
   observations: ReadonlyArray<RawPoseObservation>,
@@ -83,7 +137,9 @@ export function buildPoseFrameSamples(
         tossingWristNormalizedHeight: null,
         tossingWristNearTopEdge: false,
         leftKneeAngleDeg: null,
+        leftKneeVisibility: 0,
         rightKneeAngleDeg: null,
+        rightKneeVisibility: 0,
         compositeKneeAngleDeg: null,
         lowerBodyVisibility: 0,
         hipMidY: null,
@@ -144,37 +200,21 @@ export function buildPoseFrameSamples(
       ? computeJointAngleDeg(rightHip, rightKnee, rightAnkle, aspectRatio)
       : null;
 
-    let compositeKneeAngleDeg: number | null = null;
-    let lowerBodyVisibility = 0;
+    const leftKneeVisibility = leftLegOk
+      ? Math.min(leftHip!.visibility, leftKnee!.visibility, leftAnkle!.visibility)
+      : 0;
+    const rightKneeVisibility = rightLegOk
+      ? Math.min(rightHip!.visibility, rightKnee!.visibility, rightAnkle!.visibility)
+      : 0;
 
-    if (leftKneeAngleDeg !== null && rightKneeAngleDeg !== null) {
-      const leftVis = Math.min(leftHip!.visibility, leftKnee!.visibility, leftAnkle!.visibility);
-      const rightVis = Math.min(
-        rightHip!.visibility,
-        rightKnee!.visibility,
-        rightAnkle!.visibility,
-      );
-      const weightSum = leftVis + rightVis;
-      compositeKneeAngleDeg =
-        weightSum > 0
-          ? (leftKneeAngleDeg * leftVis + rightKneeAngleDeg * rightVis) / weightSum
-          : (leftKneeAngleDeg + rightKneeAngleDeg) * 0.5;
-      lowerBodyVisibility = (leftVis + rightVis) * 0.5;
-    } else if (leftKneeAngleDeg !== null) {
-      compositeKneeAngleDeg = leftKneeAngleDeg;
-      lowerBodyVisibility = Math.min(
-        leftHip!.visibility,
-        leftKnee!.visibility,
-        leftAnkle!.visibility,
-      );
-    } else if (rightKneeAngleDeg !== null) {
-      compositeKneeAngleDeg = rightKneeAngleDeg;
-      lowerBodyVisibility = Math.min(
-        rightHip!.visibility,
-        rightKnee!.visibility,
-        rightAnkle!.visibility,
-      );
-    }
+    // Display convenience only (average when both visible, otherwise whichever single leg is visible)
+    const compositeKneeAngleDeg =
+      leftKneeAngleDeg !== null && rightKneeAngleDeg !== null
+        ? (leftKneeAngleDeg * leftKneeVisibility + rightKneeAngleDeg * rightKneeVisibility) /
+          Math.max(1e-5, leftKneeVisibility + rightKneeVisibility)
+        : leftKneeAngleDeg ?? rightKneeAngleDeg;
+
+    const lowerBodyVisibility = Math.max(leftKneeVisibility, rightKneeVisibility);
 
     return {
       frameIndex,
@@ -186,7 +226,9 @@ export function buildPoseFrameSamples(
       tossingWristNormalizedHeight,
       tossingWristNearTopEdge,
       leftKneeAngleDeg,
+      leftKneeVisibility,
       rightKneeAngleDeg,
+      rightKneeVisibility,
       compositeKneeAngleDeg,
       lowerBodyVisibility,
       hipMidY: hipMid ? hipMid.y : null,
@@ -195,24 +237,41 @@ export function buildPoseFrameSamples(
   });
 }
 
-function computeCadenceMetrics(frames: ReadonlyArray<PoseFrameSample>): CadenceMetrics {
-  const analyzedFrameCount = frames.length;
+function computeCadenceMetrics(
+  frames: ReadonlyArray<PoseFrameSample>,
+  trimWindow: TrimWindow,
+  extractionMeta?: ServeTimingDetectorInput['extractionMeta'],
+): CadenceMetrics {
+  const uniqueDecodedFrameCount = frames.length;
+  const requestedSampleCount = extractionMeta?.requestedSampleCount ?? uniqueDecodedFrameCount;
+  const duplicateFramesSkipped = extractionMeta?.duplicateFramesSkipped ?? 0;
   const poseDetectedFrameCount = frames.filter((f) => f.hasPose).length;
   const poseDetectionRate =
-    analyzedFrameCount > 0 ? poseDetectedFrameCount / analyzedFrameCount : 0;
+    uniqueDecodedFrameCount > 0 ? poseDetectedFrameCount / uniqueDecodedFrameCount : 0;
+  const expectedTrimDurationSec = Math.max(0, trimWindow.endSec - trimWindow.startSec);
 
-  if (analyzedFrameCount < 2) {
+  const extractionMethod = extractionMeta?.extractionMethod ?? 'test';
+  const timestampPrecision: TimestampPrecision =
+    extractionMeta?.timestampPrecision ?? 'exact_media_time';
+
+  if (uniqueDecodedFrameCount < 2) {
     return {
-      analyzedFrameCount,
+      requestedSampleCount,
+      uniqueDecodedFrameCount,
+      duplicateFramesSkipped,
+      analyzedFrameCount: uniqueDecodedFrameCount,
       poseDetectedFrameCount,
       poseDetectionRate,
       analyzedDurationSec: 0,
+      expectedTrimDurationSec,
+      decodingIncomplete: extractionMeta?.decodingIncomplete ?? expectedTrimDurationSec > 0.35,
+      extractionMethod,
+      timestampPrecision,
       minIntervalMs: null,
       medianIntervalMs: null,
       maxIntervalMs: null,
       effectiveSampleRateHz: null,
       isVariableCadence: false,
-      temporalUncertaintyMs: null,
     };
   }
 
@@ -240,27 +299,34 @@ function computeCadenceMetrics(frames: ReadonlyArray<PoseFrameSample>): CadenceM
     medianIntervalMs !== null &&
     (maxIntervalMs - minIntervalMs) / medianIntervalMs > 0.25;
 
-  // Honest temporal uncertainty: approximately +/- one frame interval
-  const temporalUncertaintyMs = medianIntervalMs !== null ? Math.round(medianIntervalMs) : null;
+  const coverageIncomplete =
+    expectedTrimDurationSec > 0.5 && analyzedDurationSec < expectedTrimDurationSec * 0.72;
+  const decodingIncomplete = Boolean(extractionMeta?.decodingIncomplete || coverageIncomplete);
 
   return {
-    analyzedFrameCount,
+    requestedSampleCount,
+    uniqueDecodedFrameCount,
+    duplicateFramesSkipped,
+    analyzedFrameCount: uniqueDecodedFrameCount,
     poseDetectedFrameCount,
     poseDetectionRate,
     analyzedDurationSec,
+    expectedTrimDurationSec,
+    decodingIncomplete,
+    extractionMethod,
+    timestampPrecision,
     minIntervalMs,
     medianIntervalMs,
     maxIntervalMs,
     effectiveSampleRateHz,
     isVariableCadence,
-    temporalUncertaintyMs,
   };
 }
 
 export function buildTimingComparison(
   tossPeak: DetectedEvent,
   legExtension: DetectedEvent,
-  temporalUncertaintyMs: number | null,
+  cadence: CadenceMetrics,
 ): TimingComparison {
   if (
     !tossPeak.detected ||
@@ -270,52 +336,112 @@ export function buildTimingComparison(
   ) {
     return {
       available: false,
+      provenance: 'unavailable',
       deltaMs: null,
-      uncertaintyMs: temporalUncertaintyMs,
+      localResolutionMs: null,
       category: 'unavailable',
-      headline: 'Timing relationship could not be established',
+      headline: 'Timing order could not be established',
       neutralExplanation:
-        'Both the tossing wrist peak and the beginning of visible leg extension must be reliably observed (or manually marked) to compute their timing difference.',
+        'Both moments must be observed (or manually marked) to compare their order.',
     };
   }
 
-  const deltaMs = Math.round((legExtension.timestampSec - tossPeak.timestampSec) * 1000);
-  const uncertainty = Math.max(25, temporalUncertaintyMs ?? 33);
-  const absDelta = Math.abs(deltaMs);
+  const provenance: TimingProvenance =
+    tossPeak.origin === 'user_adjusted' && legExtension.origin === 'user_adjusted'
+      ? 'manually_marked'
+      : tossPeak.origin === 'user_adjusted' || legExtension.origin === 'user_adjusted'
+        ? 'mixed'
+        : 'estimated';
 
-  if (absDelta <= uncertainty) {
+  const deltaMs = Math.round((legExtension.timestampSec - tossPeak.timestampSec) * 1000);
+  const localResolutionMs = Math.round(
+    Math.max(
+      35,
+      tossPeak.localSamplingGapMs ?? 0,
+      legExtension.localSamplingGapMs ?? 0,
+      cadence.medianIntervalMs ?? 33,
+    ),
+  );
+
+  // If the separation is within local frame spacing / resolution, do not overclaim an order.
+  // For manually marked comparisons where the user deliberately placed two frames apart, still
+  // apply a modest 25 ms minimum floor for near-identical timestamps.
+  const tooCloseThresholdMs =
+    provenance === 'manually_marked' ? 25 : Math.max(40, Math.round(localResolutionMs * 1.15));
+
+  const absDelta = Math.abs(deltaMs);
+  const secText = (absDelta / 1000).toFixed(2);
+  const approxPrefix = cadence.timestampPrecision === 'approximate_seek' ? 'about ' : '';
+
+  if (absDelta <= tooCloseThresholdMs) {
     return {
       available: true,
+      provenance,
       deltaMs,
-      uncertaintyMs: uncertainty,
-      category: 'approximately_simultaneous',
-      headline: `Approximately simultaneous (${deltaMs >= 0 ? '+' : ''}${deltaMs} ms, ±${uncertainty} ms)`,
+      localResolutionMs,
+      category: 'too_close_to_tell',
+      headline: 'These moments are too close to tell which came first.',
       neutralExplanation:
-        'Within the video’s temporal sampling precision, visible leg extension began around the same moment the tossing wrist reached its highest visible point. Verify visually frame-by-frame—remembering that the tennis ball typically leaves the hand earlier and rises higher than the wrist.',
+        provenance === 'manually_marked'
+          ? 'Your two manual markers sit almost on top of each other in this video.'
+          : 'The estimated timestamps fall within the clip’s local frame spacing, so their exact order cannot be separated reliably from this recording.',
     };
   }
 
   if (deltaMs > 0) {
     return {
       available: true,
+      provenance,
       deltaMs,
-      uncertaintyMs: uncertainty,
+      localResolutionMs,
       category: 'leg_after_toss_peak',
-      headline: `Leg extension began ${absDelta} ms after tossing wrist peak (±${uncertainty} ms)`,
-      neutralExplanation: `In the analyzed clip, the tossing wrist reached its highest visible point at ${tossPeak.timestampSec.toFixed(3)}s, followed by visible upward leg extension beginning around ${legExtension.timestampSec.toFixed(3)}s. This is an observed timing sequence—not automatically a fault or proof of serve outcome.`,
+      headline:
+        provenance === 'manually_marked'
+          ? `Your marked knees began to straighten ${secText}s after your marked tossing-hand peak.`
+          : `Your knees began to straighten ${approxPrefix}${secText}s after your tossing hand peaked.`,
+      neutralExplanation:
+        provenance === 'manually_marked'
+          ? `Based strictly on your manual markers (${tossPeak.timestampSec.toFixed(2)}s and ${legExtension.timestampSec.toFixed(2)}s), leg straightening followed the tossing-hand peak by ${absDelta} ms.`
+          : `In this clip, the tossing wrist peaked around ${tossPeak.timestampSec.toFixed(2)}s and visible knee opening began around ${legExtension.timestampSec.toFixed(2)}s. This describes the observed sequence only—neither order is automatically right or wrong.`,
     };
   }
 
   return {
     available: true,
+    provenance,
     deltaMs,
-    uncertaintyMs: uncertainty,
+    localResolutionMs,
     category: 'leg_before_toss_peak',
-    headline: `Leg extension began ${absDelta} ms before tossing wrist peak (±${uncertainty} ms)`,
-    neutralExplanation: `In the analyzed clip, visible upward leg extension began around ${legExtension.timestampSec.toFixed(3)}s, before the tossing wrist reached its highest visible point at ${tossPeak.timestampSec.toFixed(3)}s. Inspect both frames visually before interpreting this sequence, as serve styles and camera angles vary.`,
+    headline:
+      provenance === 'manually_marked'
+        ? `Your marked knees began to straighten ${secText}s before your marked tossing-hand peak.`
+        : `Your knees began to straighten ${approxPrefix}${secText}s before your tossing hand peaked.`,
+    neutralExplanation:
+      provenance === 'manually_marked'
+        ? `Based strictly on your manual markers (${legExtension.timestampSec.toFixed(2)}s and ${tossPeak.timestampSec.toFixed(2)}s), leg straightening preceded the tossing-hand peak by ${absDelta} ms.`
+        : `In this clip, visible knee opening began around ${legExtension.timestampSec.toFixed(2)}s before the tossing wrist reached its highest visible point around ${tossPeak.timestampSec.toFixed(2)}s. Replay both moments to verify against your footage.`,
   };
 }
 
+interface WristPeakCandidate {
+  frameIndex: number;
+  timestampSec: number;
+  elevation: number;
+  prominence: number;
+  riseBefore: number;
+  descentAfter: number;
+  isPlateauSupported: boolean;
+}
+
+/**
+ * Principled tossing-wrist peak detector:
+ * - Never bridges across occlusion gaps (> MAX_CONTINUOUS_GAP_SEC).
+ * - Requires visible upward rise before the peak AND either visible descent afterward
+ *   or a clearly supported deceleration plateau inside the same contiguous segment.
+ * - Rejects monotonically descending clips, monotonically ascending clips, and peaks hidden
+ *   inside visibility gaps.
+ * - Flags ambiguity when two or more distinct plausible peaks exist in the selected clip.
+ */
 function detectTossingWristPeak(
   frames: ReadonlyArray<PoseFrameSample>,
   series: ReadonlyArray<SmoothedSeriesPoint>,
@@ -323,20 +449,18 @@ function detectTossingWristPeak(
   qualityIssues: QualityIssue[],
 ): DetectedEvent {
   const tossArm = getTossingArmIndices(dominantHand);
-  const validIndices: number[] = [];
+  const timestamps = frames.map((f) => f.timestampSec);
+  const smoothedElev = series.map((s) => s.smoothedWristElevation);
+  const segments = findContiguousSegments(timestamps, smoothedElev, MAX_CONTINUOUS_GAP_SEC);
 
-  for (let i = 0; i < series.length; i++) {
-    if (series[i].smoothedWristElevation !== null) {
-      validIndices.push(i);
-    }
-  }
+  const totalValidSamples = segments.reduce((sum, seg) => sum + seg.indices.length, 0);
 
-  if (validIndices.length < 4) {
+  if (totalValidSamples < 5) {
     qualityIssues.push({
       code: 'tossing_wrist_unreliable',
       severity: 'error',
-      title: 'Tossing wrist not reliably tracked',
-      detail: `The ${tossArm.side} wrist was visible in only ${validIndices.length} of ${frames.length} analyzed frames (visibility threshold ${MIN_LANDMARK_VISIBILITY}). Ensure the tossing arm stays unobstructed and inside the frame.`,
+      title: 'Tossing hand wasn’t clearly visible',
+      detail: `The ${tossArm.side} wrist was visible in only ${totalValidSamples} of ${frames.length} analyzed frames. Make sure the tossing arm stays unobstructed and inside the frame.`,
     });
     return {
       detected: false,
@@ -346,31 +470,40 @@ function detectTossingWristPeak(
       confidence: 'unavailable',
       metricValue: null,
       metricUnit: '% frame height',
-      summary: 'Tossing wrist peak could not be detected due to insufficient wrist visibility.',
-      reasonIfUnavailable: `Only ${validIndices.length} frames had reliable ${tossArm.side}-wrist visibility.`,
+      localSamplingGapMs: null,
+      summary: 'Couldn’t track the tossing hand clearly enough to find its peak.',
+      reasonIfUnavailable: `Tossing wrist was visible in only ${totalValidSamples} frames.`,
+      unavailableCode: 'insufficient_visibility',
     };
   }
 
-  let minElev = Infinity;
-  let maxElev = -Infinity;
-  let peakIdx = validIndices[0];
+  // Track global observed min/max across all valid samples to diagnose occlusion-edge & monotonic cases
+  let globalMinElev = Infinity;
+  let globalMaxElev = -Infinity;
+  let globalMaxIdx = -1;
+  let globalMaxSegIdx = -1;
+  let globalMaxPosInSeg = -1;
 
-  for (const i of validIndices) {
-    const elev = series[i].smoothedWristElevation!;
-    if (elev < minElev) minElev = elev;
-    if (elev > maxElev) {
-      maxElev = elev;
-      peakIdx = i;
-    }
-  }
+  segments.forEach((seg, sIdx) => {
+    seg.indices.forEach((idx, pos) => {
+      const e = smoothedElev[idx]!;
+      if (e < globalMinElev) globalMinElev = e;
+      if (e > globalMaxElev) {
+        globalMaxElev = e;
+        globalMaxIdx = idx;
+        globalMaxSegIdx = sIdx;
+        globalMaxPosInSeg = pos;
+      }
+    });
+  });
 
-  const riseExcursion = maxElev - minElev;
-  if (riseExcursion < MIN_WRIST_RISE_EXCURSION) {
+  const totalExcursion = globalMaxElev - globalMinElev;
+  if (totalExcursion < MIN_WRIST_RISE_BEFORE_PEAK) {
     qualityIssues.push({
       code: 'minimal_wrist_rise',
       severity: 'warning',
-      title: 'Minimal upward tossing-arm motion detected',
-      detail: `The ${tossArm.side} wrist moved vertically by only ${(riseExcursion * 100).toFixed(1)}% of frame height across the selected segment. Check that you trimmed around the actual serve toss and selected the correct racket hand.`,
+      title: 'Very little upward tossing motion seen',
+      detail: `The ${tossArm.side} wrist moved vertically by only ${(totalExcursion * 100).toFixed(1)}% of frame height. Double-check your racket hand and make sure the trim covers the toss.`,
     });
     return {
       detected: false,
@@ -378,19 +511,300 @@ function detectTossingWristPeak(
       frameIndex: null,
       origin: 'auto',
       confidence: 'unavailable',
-      metricValue: Number((riseExcursion * 100).toFixed(1)),
+      metricValue: Number((totalExcursion * 100).toFixed(1)),
       metricUnit: '% frame height',
-      summary: 'No distinct upward toss motion was detected for the selected tossing arm.',
-      reasonIfUnavailable: `Vertical wrist range was only ${(riseExcursion * 100).toFixed(1)}% of frame height.`,
+      localSamplingGapMs: null,
+      summary: 'Couldn’t find a clear upward toss motion for the selected tossing hand.',
+      reasonIfUnavailable: `Total vertical wrist movement was only ${(totalExcursion * 100).toFixed(1)}% of frame height.`,
+      unavailableCode: 'minimal_motion',
     };
   }
 
-  // Refine to the highest raw elevation within +/- 1 frame of smoothed peak to avoid over-smoothing lag
-  let refinedIdx = peakIdx;
-  let refinedRaw = series[peakIdx].rawWristElevation ?? series[peakIdx].smoothedWristElevation!;
-  for (let offset = -1; offset <= 1; offset++) {
-    const cand = peakIdx + offset;
-    if (cand >= 0 && cand < series.length && series[cand].rawWristElevation !== null) {
+  // Detect whether the highest visible point sits immediately next to a long occlusion gap
+  const globalSeg = segments[globalMaxSegIdx];
+  const nearGapAfterGlobalMax =
+    globalMaxSegIdx < segments.length - 1 &&
+    timestamps[globalSeg.indices[globalSeg.indices.length - 1]] - timestamps[globalMaxIdx] <= 0.1;
+  const nearGapBeforeGlobalMax =
+    globalMaxSegIdx > 0 && timestamps[globalMaxIdx] - timestamps[globalSeg.indices[0]] <= 0.1;
+
+  // Check if any long visibility gap splits a rising-into-gap -> descending-out-of-gap peak
+  let occludedPeakSuspected = false;
+  let occludedGapRange: [number, number] | null = null;
+  for (let s = 0; s < segments.length - 1; s++) {
+    const leftSeg = segments[s].indices;
+    const rightSeg = segments[s + 1].indices;
+    const leftEndIdx = leftSeg[leftSeg.length - 1];
+    const rightStartIdx = rightSeg[0];
+    const gapSec = timestamps[rightStartIdx] - timestamps[leftEndIdx];
+    if (gapSec < MAX_CONTINUOUS_GAP_SEC) continue;
+
+    // Look at trend entering the gap and exiting the gap
+    const leftLookbackIdx = leftSeg[Math.max(0, leftSeg.length - 4)];
+    const rightLookaheadIdx = rightSeg[Math.min(rightSeg.length - 1, 3)];
+    const leftElevEnd = smoothedElev[leftEndIdx]!;
+    const leftElevBefore = smoothedElev[leftLookbackIdx]!;
+    const rightElevStart = smoothedElev[rightStartIdx]!;
+    const rightElevAfter = smoothedElev[rightLookaheadIdx]!;
+
+    const risingIntoGap = leftElevEnd - leftElevBefore >= 0.025;
+    const fallingOutOfGap = rightElevStart - rightElevAfter >= 0.025;
+    const edgeNearHighest =
+      Math.max(leftElevEnd, rightElevStart) >= globalMinElev + totalExcursion * 0.72;
+
+    if ((risingIntoGap || fallingOutOfGap) && edgeNearHighest) {
+      occludedPeakSuspected = true;
+      occludedGapRange = [timestamps[leftEndIdx], timestamps[rightStartIdx]];
+      break;
+    }
+  }
+
+  // Scan every contiguous segment for complete interior peaks (rise before + descent or supported plateau after)
+  const rawCandidates: WristPeakCandidate[] = [];
+
+  for (const seg of segments) {
+    const idxs = seg.indices;
+    if (idxs.length < 5) continue;
+
+    for (let pos = 1; pos < idxs.length - 1; pos++) {
+      const idx = idxs[pos];
+      const t = timestamps[idx];
+      const elev = smoothedElev[idx]!;
+
+      // Must be a local maximum inside +/- 0.14s within this contiguous segment
+      let isLocalMax = true;
+      for (let q = pos - 1; q >= 0 && t - timestamps[idxs[q]] <= 0.14; q--) {
+        if (smoothedElev[idxs[q]]! > elev + 1e-4) {
+          isLocalMax = false;
+          break;
+        }
+      }
+      if (!isLocalMax) continue;
+      for (let q = pos + 1; q < idxs.length && timestamps[idxs[q]] - t <= 0.14; q++) {
+        if (smoothedElev[idxs[q]]! > elev + 1e-4) {
+          isLocalMax = false;
+          break;
+        }
+      }
+      if (!isLocalMax) continue;
+
+      // Require temporal span before & after inside the SAME contiguous segment
+      const spanBeforeSec = t - timestamps[idxs[0]];
+      const spanAfterSec = timestamps[idxs[idxs.length - 1]] - t;
+      if (spanBeforeSec < MIN_PRE_PEAK_SPAN_SEC || spanAfterSec < MIN_POST_PEAK_SPAN_SEC) {
+        continue;
+      }
+
+      // Measure rise before candidate (up to 0.9s back in same segment)
+      let minBefore = elev;
+      for (let q = pos - 1; q >= 0 && t - timestamps[idxs[q]] <= 0.9; q--) {
+        minBefore = Math.min(minBefore, smoothedElev[idxs[q]]!);
+      }
+      const riseBefore = elev - minBefore;
+      if (riseBefore < MIN_WRIST_RISE_BEFORE_PEAK) continue;
+
+      // Measure descent after candidate (up to 0.7s forward in same segment)
+      let minAfter = elev;
+      let plateauSamples = 0;
+      let plateauSpanSec = 0;
+      for (let q = pos + 1; q < idxs.length && timestamps[idxs[q]] - t <= 0.7; q++) {
+        const eAfter = smoothedElev[idxs[q]]!;
+        minAfter = Math.min(minAfter, eAfter);
+        if (Math.abs(elev - eAfter) <= PLATEAU_HEIGHT_TOLERANCE) {
+          plateauSamples += 1;
+          plateauSpanSec = timestamps[idxs[q]] - t;
+        }
+      }
+      const descentAfter = elev - minAfter;
+      const isPlateauSupported =
+        plateauSamples >= 3 &&
+        plateauSpanSec >= MIN_PLATEAU_DURATION_SEC &&
+        (series[idx].wristVelocityPerSec ?? 0) <= 0.08;
+
+      if (descentAfter < MIN_WRIST_DESCENT_AFTER_PEAK && !isPlateauSupported) {
+        continue;
+      }
+
+      rawCandidates.push({
+        frameIndex: idx,
+        timestampSec: t,
+        elevation: elev,
+        prominence: Math.min(riseBefore, Math.max(descentAfter, isPlateauSupported ? 0.04 : 0)),
+        riseBefore,
+        descentAfter,
+        isPlateauSupported,
+      });
+    }
+  }
+
+  // Merge candidates within MULTIPLE_PEAK_SEPARATION_SEC (keep highest in each cluster)
+  const mergedCandidates: WristPeakCandidate[] = [];
+  for (const cand of rawCandidates.sort((a, b) => b.elevation - a.elevation)) {
+    const tooClose = mergedCandidates.some(
+      (existing) => Math.abs(existing.timestampSec - cand.timestampSec) < MULTIPLE_PEAK_SEPARATION_SEC,
+    );
+    if (!tooClose) {
+      mergedCandidates.push(cand);
+    }
+  }
+  mergedCandidates.sort((a, b) => a.timestampSec - b.timestampSec);
+
+  // If the highest visible region sits at an occlusion gap edge (and no clearly taller interior peak exists),
+  // refuse to claim an edge point as the true peak.
+  const bestCompleteElev = mergedCandidates.reduce((m, c) => Math.max(m, c.elevation), -Infinity);
+  if (
+    (occludedPeakSuspected || nearGapAfterGlobalMax || nearGapBeforeGlobalMax) &&
+    globalMaxElev > bestCompleteElev + 0.01
+  ) {
+    const gapText = occludedGapRange
+      ? `between ${occludedGapRange[0].toFixed(2)}s and ${occludedGapRange[1].toFixed(2)}s`
+      : 'around the top of the toss';
+    qualityIssues.push({
+      code: 'peak_occluded_in_gap',
+      severity: 'warning',
+      title: 'Tossing hand disappeared near the likely peak',
+      detail: `Tracking of the ${tossArm.side} wrist dropped out ${gapText}, so the true highest point may have occurred while hidden. Mark it manually if you can see it, or film from a clearer angle.`,
+    });
+    return {
+      detected: false,
+      timestampSec: null,
+      frameIndex: null,
+      origin: 'auto',
+      confidence: 'unavailable',
+      metricValue: null,
+      metricUnit: '% frame height',
+      localSamplingGapMs: null,
+      summary: `Tossing hand wasn’t visible ${gapText}, so Replay 360 couldn’t verify when it peaked.`,
+      reasonIfUnavailable: `Tossing wrist disappeared ${gapText}.`,
+      unavailableCode: 'peak_occluded_in_gap',
+    };
+  }
+
+  // If no complete peak was found, report the exact geometric reason instead of picking frame 0 or last frame
+  if (mergedCandidates.length === 0) {
+    const atVeryStart = globalMaxSegIdx === 0 && globalMaxPosInSeg <= 2;
+    const atVeryEnd =
+      globalMaxSegIdx === segments.length - 1 &&
+      globalMaxPosInSeg >= globalSeg.indices.length - 3;
+
+    if (atVeryStart) {
+      qualityIssues.push({
+        code: 'wrist_continuously_descending',
+        severity: 'warning',
+        title: 'Tossing hand was already moving downward',
+        detail:
+          'The tossing wrist was highest right at the start of the selected clip and moved downward from there. Adjust the start handle earlier so the upward toss is included.',
+      });
+      return {
+        detected: false,
+        timestampSec: null,
+        frameIndex: null,
+        origin: 'auto',
+        confidence: 'unavailable',
+        metricValue: null,
+        metricUnit: '% frame height',
+        localSamplingGapMs: null,
+        summary: 'Tossing hand was already dropping at the start of the clip—couldn’t verify the peak.',
+        reasonIfUnavailable: 'Clip started after the wrist had already begun moving downward.',
+        unavailableCode: 'wrist_continuously_descending',
+      };
+    }
+
+    if (atVeryEnd) {
+      qualityIssues.push({
+        code: 'wrist_still_rising_at_end',
+        severity: 'warning',
+        title: 'Tossing hand was still rising at the end of the clip',
+        detail:
+          'The tossing wrist kept moving upward through the final frame of the selection, so a completed peak was not observed. Extend the end handle slightly later.',
+      });
+      return {
+        detected: false,
+        timestampSec: null,
+        frameIndex: null,
+        origin: 'auto',
+        confidence: 'unavailable',
+        metricValue: null,
+        metricUnit: '% frame height',
+        localSamplingGapMs: null,
+        summary: 'Tossing hand was still rising at the end of the clip—couldn’t verify a completed peak.',
+        reasonIfUnavailable: 'Wrist continued rising through the final frame of the trim window.',
+        unavailableCode: 'wrist_still_rising_at_end',
+      };
+    }
+
+    qualityIssues.push({
+      code: 'minimal_wrist_rise',
+      severity: 'warning',
+      title: 'No clear tossing-hand peak observed',
+      detail:
+        'Replay 360 did not see both an upward lift and a completed peak for the selected tossing hand inside this segment. Try trimming tightly around one serve.',
+    });
+    return {
+      detected: false,
+      timestampSec: null,
+      frameIndex: null,
+      origin: 'auto',
+      confidence: 'unavailable',
+      metricValue: null,
+      metricUnit: '% frame height',
+      localSamplingGapMs: null,
+      summary: 'Couldn’t verify a complete tossing-hand peak in this segment.',
+      reasonIfUnavailable: 'No complete rise-and-peak pattern was observed inside a continuous tracking segment.',
+      unavailableCode: 'minimal_motion',
+    };
+  }
+
+  // Ambiguity check: two or more distinct substantial peaks (practice arm raise, aborted toss, multiple serves)
+  if (mergedCandidates.length >= 2) {
+    const byProminence = [...mergedCandidates].sort((a, b) => b.riseBefore - a.riseBefore);
+    const primary = byProminence[0];
+    const strongSecondary = byProminence
+      .slice(1)
+      .filter((c) => c.riseBefore >= primary.riseBefore * MULTIPLE_PEAK_MIN_RATIO && c.riseBefore >= 0.08);
+
+    if (strongSecondary.length > 0) {
+      const allTimes = [primary, ...strongSecondary]
+        .sort((a, b) => a.timestampSec - b.timestampSec)
+        .map((c) => c.timestampSec);
+      const formattedTimes = allTimes.map((t) => `${t.toFixed(2)}s`).join(', ');
+      qualityIssues.push({
+        code: 'ambiguous_multiple_peaks',
+        severity: 'warning',
+        title: 'More than one tossing motion detected',
+        detail: `Replay 360 saw multiple upward tossing-hand peaks (${formattedTimes})—such as a practice raise, aborted toss, or two serves. Narrow the clip to a single serve so it measures the right one.`,
+      });
+      return {
+        detected: false,
+        timestampSec: null,
+        frameIndex: null,
+        origin: 'auto',
+        confidence: 'unavailable',
+        metricValue: null,
+        metricUnit: '% frame height',
+        localSamplingGapMs: null,
+        summary: `Multiple tossing peaks seen (${formattedTimes}). Narrow the clip to one serve.`,
+        reasonIfUnavailable: `Ambiguous clip with ${allTimes.length} plausible peaks (${formattedTimes}).`,
+        unavailableCode: 'ambiguous_multiple_peaks',
+        candidateTimestampsSec: allTimes,
+      };
+    }
+  }
+
+  // Single clear winner (pick highest elevation among remaining candidates)
+  const winner = [...mergedCandidates].sort((a, b) => b.elevation - a.elevation)[0];
+
+  // Refine within +/- 1 frame inside the same valid neighborhood using raw elevation
+  let refinedIdx = winner.frameIndex;
+  let refinedRaw = series[winner.frameIndex].rawWristElevation ?? winner.elevation;
+  for (const offset of [-1, 1]) {
+    const cand = winner.frameIndex + offset;
+    if (
+      cand >= 0 &&
+      cand < series.length &&
+      series[cand].rawWristElevation !== null &&
+      Math.abs(timestamps[cand] - timestamps[winner.frameIndex]) <= MAX_CONTINUOUS_GAP_SEC
+    ) {
       if (series[cand].rawWristElevation! > refinedRaw) {
         refinedRaw = series[cand].rawWristElevation!;
         refinedIdx = cand;
@@ -398,26 +812,30 @@ function detectTossingWristPeak(
     }
   }
 
-  // Check if peak sits directly at the very first or very last frame (possible truncated trim)
-  const atBoundary = refinedIdx === validIndices[0] || refinedIdx === validIndices[validIndices.length - 1];
   const nearTopEdge = frames[refinedIdx].tossingWristNearTopEdge;
   const peakVis = frames[refinedIdx].tossingWristVisibility;
+  const localGapMs = computeLocalSamplingGapMs(frames, refinedIdx);
 
   if (nearTopEdge) {
     qualityIssues.push({
       code: 'frame_edge_clipping',
       severity: 'warning',
-      title: 'Tossing wrist reached top frame edge',
+      title: 'Tossing hand reached the top edge of the video',
       detail:
-        'At the detected peak, the tossing wrist was within 3.5% of the top edge of the video. The true highest point may have exited the camera view.',
+        'Your tossing wrist got within 3.5% of the top edge of the frame, so the true peak may have risen out of view. Leave extra headroom above your hand when filming.',
     });
   }
 
   let confidence: ConfidenceLevel = 'high';
-  if (nearTopEdge || atBoundary || peakVis < HIGH_LANDMARK_VISIBILITY || validIndices.length < 10) {
+  if (
+    nearTopEdge ||
+    peakVis < HIGH_LANDMARK_VISIBILITY ||
+    winner.descentAfter < MIN_WRIST_DESCENT_AFTER_PEAK ||
+    (localGapMs !== null && localGapMs > 60)
+  ) {
     confidence = 'medium';
   }
-  if ((nearTopEdge && atBoundary) || peakVis < 0.55) {
+  if (nearTopEdge && peakVis < 0.6) {
     confidence = 'low';
   }
 
@@ -429,32 +847,283 @@ function detectTossingWristPeak(
     confidence,
     metricValue: Number((refinedRaw * 100).toFixed(1)),
     metricUnit: '% frame height',
-    summary: `${tossArm.side === 'left' ? 'Left' : 'Right'} wrist reached highest visible elevation (${(refinedRaw * 100).toFixed(1)}% from bottom edge) at ${frames[refinedIdx].timestampSec.toFixed(3)}s.`,
+    localSamplingGapMs: localGapMs,
+    summary: `Estimated ${tossArm.side} wrist peak at ${frames[refinedIdx].timestampSec.toFixed(2)}s (wrist position only—not ball release or ball apex).`,
   };
 }
 
-function detectLegExtensionOnset(
+interface SingleLegCandidate {
+  leg: 'left' | 'right';
+  troughIdx: number;
+  onsetIdx: number;
+  troughTimestampSec: number;
+  onsetTimestampSec: number;
+  minKneeAngleDeg: number;
+  postMaxAngleDeg: number;
+  extensionRangeDeg: number;
+  meanVisibility: number;
+  score: number;
+}
+
+/**
+ * Evaluates ONE leg independently across its own contiguous valid segments.
+ * Switching visibility between left and right legs can NEVER induce a false knee opening.
+ */
+function detectSingleLegExtension(
+  leg: 'left' | 'right',
+  frames: ReadonlyArray<PoseFrameSample>,
+  smoothedAngles: ReadonlyArray<number | null>,
+  velocities: ReadonlyArray<number | null>,
+  tossPeak: DetectedEvent,
+): {
+  validFrameCount: number;
+  bestCandidate: SingleLegCandidate | null;
+  bestObservedRangeDeg: number;
+  minAngleSeen: number | null;
+  maxPostAngleSeen: number | null;
+  bestTroughTimeSeen: number | null;
+} {
+  const timestamps = frames.map((f) => f.timestampSec);
+  const segments = findContiguousSegments(timestamps, smoothedAngles, MAX_CONTINUOUS_GAP_SEC);
+  const validFrameCount = segments.reduce((sum, seg) => sum + seg.indices.length, 0);
+
+  if (validFrameCount < 5) {
+    return {
+      validFrameCount,
+      bestCandidate: null,
+      bestObservedRangeDeg: 0,
+      minAngleSeen: null,
+      maxPostAngleSeen: null,
+      bestTroughTimeSeen: null,
+    };
+  }
+
+  let bestObservedRangeDeg = 0;
+  let minAngleSeen: number | null = null;
+  let maxPostAngleSeen: number | null = null;
+  let bestTroughTimeSeen: number | null = null;
+  const candidates: SingleLegCandidate[] = [];
+
+  for (const seg of segments) {
+    const idxs = seg.indices;
+    if (idxs.length < 5) continue;
+
+    // Identify local knee-flexion troughs (minima) inside this contiguous segment
+    for (let pos = 0; pos < idxs.length - MIN_SUSTAINED_OPENING_SAMPLES; pos++) {
+      const troughIdx = idxs[pos];
+      const troughAngle = smoothedAngles[troughIdx]!;
+      const troughTime = timestamps[troughIdx];
+
+      // Check local minimality within +/- 0.14s in this same segment
+      let isLocalMin = true;
+      for (let q = pos - 1; q >= 0 && troughTime - timestamps[idxs[q]] <= 0.14; q--) {
+        if (smoothedAngles[idxs[q]]! < troughAngle - 0.25) {
+          isLocalMin = false;
+          break;
+        }
+      }
+      if (!isLocalMin) continue;
+      for (let q = pos + 1; q < idxs.length && timestamps[idxs[q]] - troughTime <= 0.14; q++) {
+        if (smoothedAngles[idxs[q]]! < troughAngle - 0.25) {
+          isLocalMin = false;
+          break;
+        }
+      }
+      if (!isLocalMin) continue;
+
+      // Handle long trophy-position pause: advance exitPos to the last sample staying near troughAngle
+      let exitPos = pos;
+      for (let q = pos + 1; q < idxs.length; q++) {
+        const dt = timestamps[idxs[q]] - troughTime;
+        if (dt > 0.75) break;
+        if (smoothedAngles[idxs[q]]! <= troughAngle + TROPHY_PAUSE_TOLERANCE_DEG) {
+          exitPos = q;
+        } else {
+          break;
+        }
+      }
+      const exitTime = timestamps[idxs[exitPos]];
+
+      // Look ahead up to 0.95s in THIS SAME contiguous segment for subsequent sustained opening
+      let postMax = troughAngle;
+      for (let q = exitPos + 1; q < idxs.length; q++) {
+        if (timestamps[idxs[q]] - exitTime > 0.95) break;
+        postMax = Math.max(postMax, smoothedAngles[idxs[q]]!);
+      }
+
+      const extensionRange = postMax - troughAngle;
+      if (extensionRange > bestObservedRangeDeg) {
+        bestObservedRangeDeg = extensionRange;
+        minAngleSeen = troughAngle;
+        maxPostAngleSeen = postMax;
+        bestTroughTimeSeen = troughTime;
+      }
+
+      if (extensionRange < MIN_KNEE_FLEXION_EXTENSION_DEG) continue;
+
+      // Require sustained opening across >= MIN_SUSTAINED_OPENING_SAMPLES and >= MIN_SUSTAINED_OPENING_DURATION_SEC
+      // on THIS SAME leg (eliminating single-sample spikes).
+      let onsetPos: number | null = null;
+      for (let q = exitPos + 1; q < idxs.length; q++) {
+        if (timestamps[idxs[q]] - exitTime > 0.85) break;
+        const idxQ = idxs[q];
+        const angleQ = smoothedAngles[idxQ]!;
+        const velQ = velocities[idxQ];
+
+        const risenEnough = angleQ - troughAngle >= KNEE_EXTENSION_CONFIRM_RISE_DEG;
+        const openingFast = velQ !== null && velQ >= KNEE_EXTENSION_VELOCITY_THRESHOLD;
+
+        if (!risenEnough || !openingFast) continue;
+
+        // Verify opening continues sustainably after q (not an isolated 1-frame spike)
+        let sustainedCount = 1;
+        let sustainedEndIdx = idxQ;
+        let peakDuringRun = angleQ;
+        for (let r = q + 1; r < idxs.length; r++) {
+          const idxR = idxs[r];
+          if (timestamps[idxR] - timestamps[idxQ] > 0.35) break;
+          const angleR = smoothedAngles[idxR]!;
+          const velR = velocities[idxR];
+          if (angleR >= peakDuringRun - 1.0 && (velR === null || velR > 5)) {
+            sustainedCount += 1;
+            sustainedEndIdx = idxR;
+            peakDuringRun = Math.max(peakDuringRun, angleR);
+          } else {
+            break;
+          }
+        }
+
+        const sustainedDuration = timestamps[sustainedEndIdx] - timestamps[idxQ];
+        const sustainedGain = peakDuringRun - troughAngle;
+
+        if (
+          sustainedCount >= MIN_SUSTAINED_OPENING_SAMPLES &&
+          sustainedDuration >= MIN_SUSTAINED_OPENING_DURATION_SEC &&
+          sustainedGain >= MIN_KNEE_FLEXION_EXTENSION_DEG * 0.7
+        ) {
+          // Walk back 1 sample to inflection edge if already opening upward
+          let chosenPos = q;
+          if (
+            q - 1 > exitPos &&
+            velocities[idxs[q - 1]] !== null &&
+            velocities[idxs[q - 1]]! >= KNEE_EXTENSION_VELOCITY_THRESHOLD * 0.45
+          ) {
+            chosenPos = q - 1;
+          }
+          onsetPos = chosenPos;
+          break;
+        }
+      }
+
+      if (onsetPos === null) continue;
+
+      const onsetIdx = idxs[onsetPos];
+      const onsetTime = timestamps[onsetIdx];
+
+      // Compute mean visibility across trough..onset for this specific leg
+      let visSum = 0;
+      let visCount = 0;
+      for (let q = pos; q <= Math.min(idxs.length - 1, onsetPos + 2); q++) {
+        const f = frames[idxs[q]];
+        visSum += leg === 'left' ? f.leftKneeVisibility : f.rightKneeVisibility;
+        visCount += 1;
+      }
+      const meanVisibility = visCount > 0 ? visSum / visCount : 0;
+
+      // Score physiological alignment with serve window (avoids selecting a late landing knee bend)
+      let windowScore = 0;
+      if (tossPeak.detected && tossPeak.timestampSec !== null) {
+        const relToToss = onsetTime - tossPeak.timestampSec;
+        if (relToToss >= -0.65 && relToToss <= 1.15) {
+          windowScore = 40 - Math.abs(relToToss - 0.25) * 12;
+        } else if (relToToss > 1.15) {
+          // Heavily penalize post-serve landing cycles occurring > 1.15s after toss peak
+          windowScore = -35;
+        } else {
+          windowScore = -15;
+        }
+      } else {
+        // Without a toss peak, prefer earlier primary serve drive over late landing rebound
+        const clipStart = timestamps[0];
+        const clipSpan = Math.max(0.5, timestamps[timestamps.length - 1] - clipStart);
+        const relPos = (onsetTime - clipStart) / clipSpan;
+        windowScore = relPos <= 0.72 ? 15 : -10;
+      }
+
+      const depthBonus = Math.max(0, 175 - troughAngle) * 0.3;
+      const score = extensionRange + depthBonus + windowScore + meanVisibility * 10;
+
+      candidates.push({
+        leg,
+        troughIdx,
+        onsetIdx,
+        troughTimestampSec: troughTime,
+        onsetTimestampSec: onsetTime,
+        minKneeAngleDeg: troughAngle,
+        postMaxAngleDeg: postMax,
+        extensionRangeDeg: extensionRange,
+        meanVisibility,
+        score,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      validFrameCount,
+      bestCandidate: null,
+      bestObservedRangeDeg,
+      minAngleSeen,
+      maxPostAngleSeen,
+      bestTroughTimeSeen,
+    };
+  }
+
+  // Deduplicate candidates close in time, keeping the highest-scoring serve-drive candidate
+  candidates.sort((a, b) => b.score - a.score);
+  return {
+    validFrameCount,
+    bestCandidate: candidates[0],
+    bestObservedRangeDeg,
+    minAngleSeen,
+    maxPostAngleSeen,
+    bestTroughTimeSeen,
+  };
+}
+
+function detectLegExtensionIndependent(
   frames: ReadonlyArray<PoseFrameSample>,
   series: ReadonlyArray<SmoothedSeriesPoint>,
   tossPeak: DetectedEvent,
   qualityIssues: QualityIssue[],
 ): {
   event: DetectedEvent;
+  legUsed: LegEvidenceSource;
   summary: ServeTimingAnalysis['kneeFlexionSummary'];
 } {
-  const validIndices: number[] = [];
-  for (let i = 0; i < series.length; i++) {
-    if (series[i].smoothedKneeAngleDeg !== null) {
-      validIndices.push(i);
-    }
-  }
+  const leftRes = detectSingleLegExtension(
+    'left',
+    frames,
+    series.map((s) => s.smoothedLeftKneeAngleDeg),
+    series.map((s) => s.leftKneeVelocityDegPerSec),
+    tossPeak,
+  );
+  const rightRes = detectSingleLegExtension(
+    'right',
+    frames,
+    series.map((s) => s.smoothedRightKneeAngleDeg),
+    series.map((s) => s.rightKneeVelocityDegPerSec),
+    tossPeak,
+  );
 
-  if (validIndices.length < 5) {
+  const maxValidFrames = Math.max(leftRes.validFrameCount, rightRes.validFrameCount);
+
+  if (maxValidFrames < 5) {
     qualityIssues.push({
       code: 'lower_body_unreliable',
       severity: 'error',
-      title: 'Lower body (hips, knees, ankles) not reliably visible',
-      detail: `At least one full hip–knee–ankle chain was clearly visible in only ${validIndices.length} of ${frames.length} analyzed frames. Keep the athlete’s feet, knees, and hips fully inside the frame without net or fence obstruction.`,
+      title: 'Legs weren’t clearly visible',
+      detail: `Neither hip–knee–ankle chain stayed clearly visible long enough (${maxValidFrames} of ${frames.length} frames). Keep your shoes, knees, and hips inside the frame.`,
     });
     return {
       event: {
@@ -465,67 +1134,39 @@ function detectLegExtensionOnset(
         confidence: 'unavailable',
         metricValue: null,
         metricUnit: '° knee angle',
-        summary: 'Leg extension onset could not be determined because lower-body landmarks were missing or occluded.',
-        reasonIfUnavailable: `Only ${validIndices.length} frames had reliable hip–knee–ankle visibility.`,
+        localSamplingGapMs: null,
+        summary: 'Couldn’t track your knees and ankles clearly enough to detect leg straightening.',
+        reasonIfUnavailable: `Only ${maxValidFrames} frames had continuous single-leg visibility.`,
+        unavailableCode: 'insufficient_visibility',
       },
+      legUsed: 'none',
       summary: {
         minKneeAngleDeg: null,
         maxKneeAngleDegAfterTrough: null,
         extensionRangeDeg: null,
         troughTimestampSec: null,
+        legUsed: 'none',
       },
     };
   }
 
-  // Search for deepest knee flexion trough in a plausible serve window around toss peak (if available)
-  const searchIndices = validIndices.filter((idx) => {
-    if (!tossPeak.detected || tossPeak.timestampSec === null) return true;
-    const t = frames[idx].timestampSec;
-    return t >= tossPeak.timestampSec - 0.9 && t <= tossPeak.timestampSec + 1.6;
-  });
-  const candidatePool = searchIndices.length >= 4 ? searchIndices : validIndices;
+  const leftCand = leftRes.bestCandidate;
+  const rightCand = rightRes.bestCandidate;
 
-  // Score candidate troughs by combining depth of knee bend and subsequent extension range
-  let bestTroughIdx = candidatePool[0];
-  let bestScore = -Infinity;
-  let bestPostMaxAngle = series[candidatePool[0]].smoothedKneeAngleDeg!;
+  if (!leftCand && !rightCand) {
+    const bestRange = Math.max(leftRes.bestObservedRangeDeg, rightRes.bestObservedRangeDeg);
+    const bestSide = leftRes.bestObservedRangeDeg >= rightRes.bestObservedRangeDeg ? leftRes : rightRes;
 
-  for (const idx of candidatePool) {
-    const troughAngle = series[idx].smoothedKneeAngleDeg!;
-    const troughTime = frames[idx].timestampSec;
-
-    // Look ahead up to 1.0s after trough for subsequent leg extension
-    let postMax = troughAngle;
-    for (let j = idx + 1; j < series.length; j++) {
-      if (frames[j].timestampSec - troughTime > 1.0) break;
-      const a = series[j].smoothedKneeAngleDeg;
-      if (a !== null && a > postMax) {
-        postMax = a;
-      }
-    }
-
-    const extensionRange = postMax - troughAngle;
-    // Prefer genuine flexion troughs followed by clear extension
-    const depthBonus = Math.max(0, 175 - troughAngle) * 0.35;
-    const score = extensionRange + depthBonus;
-    if (score > bestScore) {
-      bestScore = score;
-      bestTroughIdx = idx;
-      bestPostMaxAngle = postMax;
-    }
-  }
-
-  const minKneeAngleDeg = series[bestTroughIdx].smoothedKneeAngleDeg!;
-  const extensionRangeDeg = bestPostMaxAngle - minKneeAngleDeg;
-  const troughTimestampSec = frames[bestTroughIdx].timestampSec;
-
-  if (extensionRangeDeg < MIN_KNEE_FLEXION_EXTENSION_DEG) {
     qualityIssues.push({
       code: 'minimal_knee_flexion',
       severity: 'warning',
-      title: 'Minimal measurable knee flexion / extension detected',
-      detail: `Measured 2D knee extension after the deepest bend was only ${extensionRangeDeg.toFixed(1)}° (minimum required: ${MIN_KNEE_FLEXION_EXTENSION_DEG}°). This can happen with a straight-leg serve, a front/back camera angle that flattens knee bend in 2D, or an untrimmed clip.`,
+      title: 'No sustained knee straightening detected',
+      detail:
+        bestRange > 0
+          ? `The largest continuous single-leg knee opening seen was ${bestRange.toFixed(0)}° (requires at least ${MIN_KNEE_FLEXION_EXTENSION_DEG}° of sustained opening on the same visible leg).`
+          : 'No continuous knee-bend-to-opening transition was visible on either leg. A side-view angle helps make knee bend easier to see.',
     });
+
     return {
       event: {
         detected: false,
@@ -533,146 +1174,189 @@ function detectLegExtensionOnset(
         frameIndex: null,
         origin: 'auto',
         confidence: 'unavailable',
-        metricValue: Number(minKneeAngleDeg.toFixed(1)),
+        metricValue: bestSide.minAngleSeen !== null ? Number(bestSide.minAngleSeen.toFixed(1)) : null,
         metricUnit: '° knee angle',
-        summary: 'No clear knee-flexion-to-extension transition was measurable in 2D.',
-        reasonIfUnavailable: `Post-trough knee extension was only ${extensionRangeDeg.toFixed(1)}°.`,
+        localSamplingGapMs: null,
+        summary: 'Couldn’t verify a clear knee-straightening start on either leg.',
+        reasonIfUnavailable:
+          bestRange > 0
+            ? `Continuous single-leg knee opening was only ${bestRange.toFixed(1)}°.`
+            : 'No sustained knee opening observed on a consistently visible leg.',
+        unavailableCode: 'minimal_motion',
       },
+      legUsed: 'none',
       summary: {
-        minKneeAngleDeg: Number(minKneeAngleDeg.toFixed(1)),
-        maxKneeAngleDegAfterTrough: Number(bestPostMaxAngle.toFixed(1)),
-        extensionRangeDeg: Number(extensionRangeDeg.toFixed(1)),
-        troughTimestampSec,
+        minKneeAngleDeg: bestSide.minAngleSeen !== null ? Number(bestSide.minAngleSeen.toFixed(1)) : null,
+        maxKneeAngleDegAfterTrough:
+          bestSide.maxPostAngleSeen !== null ? Number(bestSide.maxPostAngleSeen.toFixed(1)) : null,
+        extensionRangeDeg: bestRange > 0 ? Number(bestRange.toFixed(1)) : null,
+        troughTimestampSec: bestSide.bestTroughTimeSeen,
+        legUsed: 'none',
       },
     };
   }
 
-  // Locate onset of sustained positive extension right after the flexion trough
-  let onsetIdx: number | null = null;
-  for (let j = bestTroughIdx + 1; j < series.length; j++) {
-    if (frames[j].timestampSec - troughTimestampSec > 0.8) break;
-    const angle = series[j].smoothedKneeAngleDeg;
-    const vel = series[j].kneeAngularVelocityDegPerSec;
-    if (angle === null) continue;
+  let chosenIdx: number;
+  let chosenTimestampSec: number;
+  let chosenAngleDeg: number;
+  let chosenMinAngle: number;
+  let chosenPostMax: number;
+  let chosenRange: number;
+  let chosenTroughTime: number;
+  let chosenVis: number;
+  let legUsed: LegEvidenceSource;
 
-    const riseFromTrough = angle - minKneeAngleDeg;
-    const fastOpening = vel !== null && vel >= KNEE_EXTENSION_VELOCITY_THRESHOLD;
-
-    if (riseFromTrough >= KNEE_EXTENSION_CONFIRM_RISE_DEG && fastOpening) {
-      // Walk back 1 sample to the inflection edge if previous sample already had upward velocity
-      onsetIdx = j;
-      if (
-        j - 1 > bestTroughIdx &&
-        series[j - 1].kneeAngularVelocityDegPerSec !== null &&
-        series[j - 1].kneeAngularVelocityDegPerSec! >= KNEE_EXTENSION_VELOCITY_THRESHOLD * 0.5
-      ) {
-        onsetIdx = j - 1;
-      }
-      break;
-    }
+  if (leftCand && rightCand && Math.abs(leftCand.onsetTimestampSec - rightCand.onsetTimestampSec) <= DUAL_LEG_AGREEMENT_SEC) {
+    // Both legs independently detected consistent sustained opening — combine weighted by visibility
+    const wL = Math.max(0.1, leftCand.meanVisibility);
+    const wR = Math.max(0.1, rightCand.meanVisibility);
+    const combinedTime = (leftCand.onsetTimestampSec * wL + rightCand.onsetTimestampSec * wR) / (wL + wR);
+    chosenIdx = findNearestFrameIndex(frames, combinedTime) ?? leftCand.onsetIdx;
+    chosenTimestampSec = frames[chosenIdx].timestampSec;
+    const fAt = frames[chosenIdx];
+    chosenAngleDeg =
+      fAt.compositeKneeAngleDeg ??
+      (leftCand.minKneeAngleDeg + rightCand.minKneeAngleDeg) * 0.5;
+    chosenMinAngle = Math.min(leftCand.minKneeAngleDeg, rightCand.minKneeAngleDeg);
+    chosenPostMax = Math.max(leftCand.postMaxAngleDeg, rightCand.postMaxAngleDeg);
+    chosenRange = (leftCand.extensionRangeDeg * wL + rightCand.extensionRangeDeg * wR) / (wL + wR);
+    chosenTroughTime = (leftCand.troughTimestampSec * wL + rightCand.troughTimestampSec * wR) / (wL + wR);
+    chosenVis = (leftCand.meanVisibility + rightCand.meanVisibility) * 0.5;
+    legUsed = 'both';
+  } else {
+    // Use the single consistently tracked leg with the stronger verified signal
+    const winner =
+      leftCand && rightCand
+        ? leftCand.score >= rightCand.score
+          ? leftCand
+          : rightCand
+        : (leftCand ?? rightCand)!;
+    chosenIdx = winner.onsetIdx;
+    chosenTimestampSec = winner.onsetTimestampSec;
+    const seriesAt = series[chosenIdx];
+    chosenAngleDeg =
+      (winner.leg === 'left'
+        ? seriesAt.smoothedLeftKneeAngleDeg
+        : seriesAt.smoothedRightKneeAngleDeg) ?? winner.minKneeAngleDeg;
+    chosenMinAngle = winner.minKneeAngleDeg;
+    chosenPostMax = winner.postMaxAngleDeg;
+    chosenRange = winner.extensionRangeDeg;
+    chosenTroughTime = winner.troughTimestampSec;
+    chosenVis = winner.meanVisibility;
+    legUsed = winner.leg;
   }
 
-  // Fallback if extension happened gradually: first frame rising >= 3.5 deg above trough
-  if (onsetIdx === null) {
-    for (let j = bestTroughIdx + 1; j < series.length; j++) {
-      if (frames[j].timestampSec - troughTimestampSec > 0.9) break;
-      const angle = series[j].smoothedKneeAngleDeg;
-      if (angle !== null && angle - minKneeAngleDeg >= 3.5) {
-        onsetIdx = j;
-        break;
-      }
-    }
-  }
-
-  if (onsetIdx === null) {
-    return {
-      event: {
-        detected: false,
-        timestampSec: null,
-        frameIndex: null,
-        origin: 'auto',
-        confidence: 'unavailable',
-        metricValue: Number(minKneeAngleDeg.toFixed(1)),
-        metricUnit: '° knee angle',
-        summary: 'Knee bend was visible, but a distinct extension onset could not be localized.',
-        reasonIfUnavailable: 'Sustained positive knee opening velocity was not confirmed after trough.',
-      },
-      summary: {
-        minKneeAngleDeg: Number(minKneeAngleDeg.toFixed(1)),
-        maxKneeAngleDegAfterTrough: Number(bestPostMaxAngle.toFixed(1)),
-        extensionRangeDeg: Number(extensionRangeDeg.toFixed(1)),
-        troughTimestampSec,
-      },
-    };
-  }
-
-  const onsetAngle = series[onsetIdx].smoothedKneeAngleDeg ?? minKneeAngleDeg;
-  const onsetVis = frames[onsetIdx].lowerBodyVisibility;
-
+  const localGapMs = computeLocalSamplingGapMs(frames, chosenIdx);
   let confidence: ConfidenceLevel = 'high';
-  if (extensionRangeDeg < 18 || onsetVis < HIGH_LANDMARK_VISIBILITY || validIndices.length < 10) {
+  if (
+    chosenRange < 18 ||
+    chosenVis < HIGH_LANDMARK_VISIBILITY ||
+    (localGapMs !== null && localGapMs > 60)
+  ) {
     confidence = 'medium';
   }
-  if (extensionRangeDeg < 13 || onsetVis < 0.55) {
+  if (chosenRange < 13 || chosenVis < 0.55) {
     confidence = 'low';
   }
+
+  const legLabel =
+    legUsed === 'both'
+      ? 'both knees'
+      : legUsed === 'left'
+        ? 'left knee (consistently visible)'
+        : 'right knee (consistently visible)';
 
   return {
     event: {
       detected: true,
-      timestampSec: frames[onsetIdx].timestampSec,
-      frameIndex: onsetIdx,
+      timestampSec: chosenTimestampSec,
+      frameIndex: chosenIdx,
       origin: 'auto',
       confidence,
-      metricValue: Number(onsetAngle.toFixed(1)),
+      metricValue: Number(chosenAngleDeg.toFixed(1)),
       metricUnit: '° knee angle',
-      summary: `Visible knee extension began at ${frames[onsetIdx].timestampSec.toFixed(3)}s (rising from a ${minKneeAngleDeg.toFixed(0)}° bend across a ${extensionRangeDeg.toFixed(0)}° extension range).`,
+      localSamplingGapMs: localGapMs,
+      summary: `Estimated start of knee straightening at ${chosenTimestampSec.toFixed(2)}s based on ${legLabel} (opening ~${chosenRange.toFixed(0)}° from a ${chosenMinAngle.toFixed(0)}° bend).`,
     },
+    legUsed,
     summary: {
-      minKneeAngleDeg: Number(minKneeAngleDeg.toFixed(1)),
-      maxKneeAngleDegAfterTrough: Number(bestPostMaxAngle.toFixed(1)),
-      extensionRangeDeg: Number(extensionRangeDeg.toFixed(1)),
-      troughTimestampSec,
+      minKneeAngleDeg: Number(chosenMinAngle.toFixed(1)),
+      maxKneeAngleDegAfterTrough: Number(chosenPostMax.toFixed(1)),
+      extensionRangeDeg: Number(chosenRange.toFixed(1)),
+      troughTimestampSec: chosenTroughTime,
+      legUsed,
     },
   };
 }
 
 /**
- * Pure, deterministic Milestone 1 serve-timing analyzer.
- * Computes smoothed time-domain trajectories, detects tossing wrist peak and leg extension onset,
- * quantifies temporal uncertainty, and explicitly reports visibility or footage limitations.
+ * Pure, deterministic Milestone 1.5 serve-timing analyzer.
+ * Uses gap-breaking smoothing, spike suppression, complete wrist-peak morphology,
+ * independent per-leg knee tracking, and strict provenance separation.
  */
 export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTimingAnalysis {
-  const { observations, dominantHand, aspectRatio, trimWindow, delegateUsed, modelName } = input;
+  const {
+    observations,
+    dominantHand,
+    aspectRatio,
+    trimWindow,
+    delegateUsed,
+    modelName,
+    extractionMeta,
+  } = input;
   const tossArm = getTossingArmIndices(dominantHand);
   const frames = buildPoseFrameSamples(observations, dominantHand, aspectRatio);
-  const cadence = computeCadenceMetrics(frames);
+  const cadence = computeCadenceMetrics(frames, trimWindow, extractionMeta);
   const qualityIssues: QualityIssue[] = [];
 
   const timestamps = frames.map((f) => f.timestampSec);
 
+  // 1. Tossing wrist series (median spike suppression + gap-breaking Gaussian)
+  const rawWrist = frames.map((f) => f.tossingWristElevation);
+  const despikedWrist = medianPreFilterSeries(timestamps, rawWrist, MAX_CONTINUOUS_GAP_SEC);
   const smoothedWrist = smoothTimeSeriesGaussian(
-    frames.map((f) => ({
+    frames.map((f, i) => ({
       timestampSec: f.timestampSec,
-      value: f.tossingWristElevation,
+      value: despikedWrist[i],
       weight: f.tossingWristVisibility,
     })),
-    0.038,
+    0.036,
     0.11,
+    MAX_CONTINUOUS_GAP_SEC,
   );
-  const wristVel = computeTimeDerivative(timestamps, smoothedWrist);
+  const wristVel = computeTimeDerivative(timestamps, smoothedWrist, MAX_CONTINUOUS_GAP_SEC);
 
-  const smoothedKnee = smoothTimeSeriesGaussian(
-    frames.map((f) => ({
+  // 2. Independent LEFT knee series
+  const rawLeftKnee = frames.map((f) => f.leftKneeAngleDeg);
+  const despikedLeftKnee = medianPreFilterSeries(timestamps, rawLeftKnee, MAX_CONTINUOUS_GAP_SEC);
+  const smoothedLeftKnee = smoothTimeSeriesGaussian(
+    frames.map((f, i) => ({
       timestampSec: f.timestampSec,
-      value: f.compositeKneeAngleDeg,
-      weight: f.lowerBodyVisibility,
+      value: despikedLeftKnee[i],
+      weight: f.leftKneeVisibility,
     })),
-    0.042,
+    0.04,
     0.12,
+    MAX_CONTINUOUS_GAP_SEC,
   );
-  const kneeVel = computeTimeDerivative(timestamps, smoothedKnee);
+  const leftKneeVel = computeTimeDerivative(timestamps, smoothedLeftKnee, MAX_CONTINUOUS_GAP_SEC);
 
+  // 3. Independent RIGHT knee series
+  const rawRightKnee = frames.map((f) => f.rightKneeAngleDeg);
+  const despikedRightKnee = medianPreFilterSeries(timestamps, rawRightKnee, MAX_CONTINUOUS_GAP_SEC);
+  const smoothedRightKnee = smoothTimeSeriesGaussian(
+    frames.map((f, i) => ({
+      timestampSec: f.timestampSec,
+      value: despikedRightKnee[i],
+      weight: f.rightKneeVisibility,
+    })),
+    0.04,
+    0.12,
+    MAX_CONTINUOUS_GAP_SEC,
+  );
+  const rightKneeVel = computeTimeDerivative(timestamps, smoothedRightKnee, MAX_CONTINUOUS_GAP_SEC);
+
+  // 4. Hip elevation series
   const rawHipElevation = frames.map((f) => (f.hipMidY !== null ? 1 - f.hipMidY : null));
   const smoothedHip = smoothTimeSeriesGaussian(
     frames.map((f, idx) => ({
@@ -682,27 +1366,60 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     })),
     0.042,
     0.12,
+    MAX_CONTINUOUS_GAP_SEC,
   );
 
+  // Build preliminary series (active display knee curve assigned after leg selection)
   const series: SmoothedSeriesPoint[] = frames.map((f, i) => ({
     frameIndex: f.frameIndex,
     timestampSec: f.timestampSec,
     rawWristElevation: f.tossingWristElevation,
     smoothedWristElevation: smoothedWrist[i],
     wristVelocityPerSec: wristVel[i],
+    rawLeftKneeAngleDeg: f.leftKneeAngleDeg,
+    smoothedLeftKneeAngleDeg: smoothedLeftKnee[i],
+    leftKneeVelocityDegPerSec: leftKneeVel[i],
+    rawRightKneeAngleDeg: f.rightKneeAngleDeg,
+    smoothedRightKneeAngleDeg: smoothedRightKnee[i],
+    rightKneeVelocityDegPerSec: rightKneeVel[i],
     rawKneeAngleDeg: f.compositeKneeAngleDeg,
-    smoothedKneeAngleDeg: smoothedKnee[i],
-    kneeAngularVelocityDegPerSec: kneeVel[i],
+    smoothedKneeAngleDeg:
+      smoothedLeftKnee[i] !== null && smoothedRightKnee[i] !== null
+        ? (smoothedLeftKnee[i]! + smoothedRightKnee[i]!) * 0.5
+        : smoothedLeftKnee[i] ?? smoothedRightKnee[i],
+    kneeAngularVelocityDegPerSec:
+      leftKneeVel[i] !== null && rightKneeVel[i] !== null
+        ? (leftKneeVel[i]! + rightKneeVel[i]!) * 0.5
+        : leftKneeVel[i] ?? rightKneeVel[i],
     hipElevation: rawHipElevation[i],
     smoothedHipElevation: smoothedHip[i],
   }));
+
+  if (cadence.decodingIncomplete) {
+    qualityIssues.push({
+      code: 'decoding_incomplete',
+      severity: 'warning',
+      title: 'Part of this clip could not be decoded',
+      detail: `Only ${cadence.analyzedDurationSec.toFixed(2)}s of your ${cadence.expectedTrimDurationSec.toFixed(2)}s selection decoded into unique frames. Try trimming slightly or exporting a standard MP4 clip.`,
+    });
+  }
+
+  if (cadence.timestampPrecision === 'approximate_seek') {
+    qualityIssues.push({
+      code: 'approximate_timestamps',
+      severity: 'info',
+      title: 'Approximate frame timestamps used',
+      detail:
+        'This browser could not report exact presentation media times during decoding, so timestamps reflect seek-deduplicated video positions rather than exact source-frame PTS.',
+    });
+  }
 
   if (cadence.analyzedDurationSec < 0.5) {
     qualityIssues.push({
       code: 'short_clip',
       severity: 'warning',
-      title: 'Very short trimmed segment',
-      detail: `Only ${cadence.analyzedDurationSec.toFixed(2)}s of footage was analyzed. Include both the toss lift and leg drive inside the trim window.`,
+      title: 'Very short clip selected',
+      detail: `Only ${cadence.analyzedDurationSec.toFixed(2)}s of unique video frames were analyzed. Include both the toss lift and leg drive inside your selection.`,
     });
   }
 
@@ -710,8 +1427,8 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     qualityIssues.push({
       code: 'low_sample_rate',
       severity: 'warning',
-      title: 'Low effective frame sampling rate',
-      detail: `Effective analyzed cadence was ${cadence.effectiveSampleRateHz.toFixed(1)} Hz (~${cadence.medianIntervalMs?.toFixed(0)} ms between frames), widening timing uncertainty. Trim tighter around a single serve or film at 60 fps.`,
+      title: 'Low frame rate detected',
+      detail: `Only ${cadence.effectiveSampleRateHz.toFixed(1)} unique frames per second were available (~${cadence.medianIntervalMs?.toFixed(0)} ms between frames), which limits timing precision.`,
     });
   }
 
@@ -719,19 +1436,19 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     qualityIssues.push({
       code: 'variable_cadence',
       severity: 'info',
-      title: 'Variable frame intervals detected',
-      detail: `Frame intervals ranged from ${cadence.minIntervalMs?.toFixed(0)} ms to ${cadence.maxIntervalMs?.toFixed(0)} ms. Replay 360 uses real decoded timestamps rather than assuming a constant frame rate.`,
+      title: 'Variable frame spacing detected',
+      detail: `Unique frame spacing ranged from ${cadence.minIntervalMs?.toFixed(0)} ms to ${cadence.maxIntervalMs?.toFixed(0)} ms. Calculations use actual observed timestamps rather than a fixed FPS assumption.`,
     });
   }
 
   const baseLimitations = [
-    'Tossing wrist peak measures the highest visible position of the player’s wrist—not the apex of the tennis ball, which continues rising after release.',
-    'Single-camera 2D pose landmarks are sensitive to camera angle; side-view footage preserves knee flexion and vertical wrist travel much better than steep rear or overhead angles.',
-    'Temporal accuracy is bounded by the actual decoded frame intervals in the uploaded footage.',
-    'Milestone 1 measures timing only—it does not track the ball, racket head, serve outcome (in/net/out), or 3D kinematics.',
+    'Measures the highest visible position of your tossing wrist—not when the ball leaves your hand, the ball’s highest point in the air, or racket contact.',
+    'Single-camera 2D angles depend on camera position; a clear side view keeps knee bend and vertical wrist travel accurate.',
+    'Frame spacing sets a lower bound on timing precision, not a validated accuracy guarantee. Replay the video visually to verify both moments.',
+    'Detection thresholds have been tested on controlled kinematics and still require calibration on real filmed serves.',
   ];
 
-  // Gate: No athlete reliably detected at all
+  // Gate: No athlete reliably detected
   if (
     cadence.poseDetectedFrameCount < MIN_VALID_POSE_FRAMES ||
     cadence.poseDetectionRate < MIN_POSE_DETECTION_RATE
@@ -739,8 +1456,8 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     qualityIssues.unshift({
       code: 'no_person_detected',
       severity: 'error',
-      title: 'No athlete reliably detected in this footage',
-      detail: `Pose landmarks were detected in only ${cadence.poseDetectedFrameCount} of ${cadence.analyzedFrameCount} frames (${Math.round(cadence.poseDetectionRate * 100)}%). Ensure one athlete is clearly visible, well-lit, and unoccluded.`,
+      title: 'We couldn’t see a player clearly enough',
+      detail: `Body landmarks appeared in only ${cadence.poseDetectedFrameCount} of ${cadence.uniqueDecodedFrameCount} unique frames. Make sure one player is well-lit and fully visible from head to shoes.`,
     });
 
     const unavailableToss: DetectedEvent = {
@@ -751,8 +1468,10 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
       confidence: 'unavailable',
       metricValue: null,
       metricUnit: '% frame height',
-      summary: 'No athlete pose detected—tossing wrist peak cannot be measured.',
-      reasonIfUnavailable: 'Pose detection failed on the majority of analyzed frames.',
+      localSamplingGapMs: null,
+      summary: 'Couldn’t see a player clearly enough to locate the tossing hand.',
+      reasonIfUnavailable: 'No athlete pose detected across the clip.',
+      unavailableCode: 'no_person',
     };
     const unavailableLeg: DetectedEvent = {
       detected: false,
@@ -762,9 +1481,12 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
       confidence: 'unavailable',
       metricValue: null,
       metricUnit: '° knee angle',
-      summary: 'No athlete pose detected—leg extension onset cannot be measured.',
-      reasonIfUnavailable: 'Pose detection failed on the majority of analyzed frames.',
+      localSamplingGapMs: null,
+      summary: 'Couldn’t see a player clearly enough to locate leg straightening.',
+      reasonIfUnavailable: 'No athlete pose detected across the clip.',
+      unavailableCode: 'no_person',
     };
+    const unavailableTiming = buildTimingComparison(unavailableToss, unavailableLeg, cadence);
 
     return {
       analysisId: createId(),
@@ -772,6 +1494,7 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
       status: 'insufficient_data',
       dominantHand,
       tossingSide: tossArm.side,
+      legEvidenceSource: 'none',
       trimWindow,
       delegateUsed,
       modelName,
@@ -780,14 +1503,16 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
       series,
       autoTossWristPeak: unavailableToss,
       autoLegExtensionOnset: unavailableLeg,
+      autoTiming: unavailableTiming,
       tossWristPeak: unavailableToss,
       legExtensionOnset: unavailableLeg,
-      timing: buildTimingComparison(unavailableToss, unavailableLeg, cadence.temporalUncertaintyMs),
+      timing: unavailableTiming,
       kneeFlexionSummary: {
         minKneeAngleDeg: null,
         maxKneeAngleDegAfterTrough: null,
         extensionRangeDeg: null,
         troughTimestampSec: null,
+        legUsed: 'none',
       },
       qualityIssues,
       limitations: baseLimitations,
@@ -798,26 +1523,39 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     qualityIssues.push({
       code: 'sparse_pose_detection',
       severity: 'warning',
-      title: 'Intermittent pose tracking',
-      detail: `Pose was tracked on ${Math.round(cadence.poseDetectionRate * 100)}% of sampled frames. Motion blur, backlighting, or background clutter may reduce precision.`,
+      title: 'Intermittent player tracking',
+      detail: `The player was tracked in ${Math.round(cadence.poseDetectionRate * 100)}% of unique frames. Motion blur, backlighting, or background movement may affect accuracy.`,
     });
   }
 
   const tossWristPeak = detectTossingWristPeak(frames, series, dominantHand, qualityIssues);
-  const { event: legExtensionOnset, summary: kneeFlexionSummary } = detectLegExtensionOnset(
-    frames,
-    series,
-    tossWristPeak,
-    qualityIssues,
-  );
-  const timing = buildTimingComparison(
-    tossWristPeak,
-    legExtensionOnset,
-    cadence.temporalUncertaintyMs,
-  );
+  const {
+    event: legExtensionOnset,
+    legUsed,
+    summary: kneeFlexionSummary,
+  } = detectLegExtensionIndependent(frames, series, tossWristPeak, qualityIssues);
 
+  // Align the plotted primary knee series with the leg that actually produced the measurement
+  // so charts never visually splice a bent left leg into a straight right leg!
+  if (legUsed === 'left') {
+    for (let i = 0; i < series.length; i++) {
+      series[i].rawKneeAngleDeg = series[i].rawLeftKneeAngleDeg;
+      series[i].smoothedKneeAngleDeg = series[i].smoothedLeftKneeAngleDeg;
+      series[i].kneeAngularVelocityDegPerSec = series[i].leftKneeVelocityDegPerSec;
+    }
+  } else if (legUsed === 'right') {
+    for (let i = 0; i < series.length; i++) {
+      series[i].rawKneeAngleDeg = series[i].rawRightKneeAngleDeg;
+      series[i].smoothedKneeAngleDeg = series[i].smoothedRightKneeAngleDeg;
+      series[i].kneeAngularVelocityDegPerSec = series[i].rightKneeVelocityDegPerSec;
+    }
+  }
+
+  const timing = buildTimingComparison(tossWristPeak, legExtensionOnset, cadence);
+
+  // Incomplete decoding prevents claiming a complete automatic analysis if either event is uncertain
   const status: ServeTimingAnalysis['status'] =
-    tossWristPeak.detected && legExtensionOnset.detected
+    tossWristPeak.detected && legExtensionOnset.detected && !cadence.decodingIncomplete
       ? 'complete'
       : tossWristPeak.detected || legExtensionOnset.detected
         ? 'partial'
@@ -829,6 +1567,7 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     status,
     dominantHand,
     tossingSide: tossArm.side,
+    legEvidenceSource: legUsed,
     trimWindow,
     delegateUsed,
     modelName,
@@ -837,6 +1576,7 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     series,
     autoTossWristPeak: tossWristPeak,
     autoLegExtensionOnset: legExtensionOnset,
+    autoTiming: timing,
     tossWristPeak,
     legExtensionOnset,
     timing,
@@ -867,13 +1607,19 @@ export function findNearestFrameIndex(
 }
 
 /**
- * Applies a manual user override (or resets to auto-detected) for either serve event
- * and recalculates the timing relationship cleanly.
+ * Applies a manual user marker (or resets back to the exact original automatic event).
+ *
+ * CRITICAL HONESTY INVARIANTS:
+ * 1. NEVER upgrades automatic `status`, `autoTossWristPeak`, `autoLegExtensionOnset`, or `qualityIssues`.
+ * 2. NEVER labels a manual marker as `confidence: 'high'` automatic detection — uses `confidence: 'manual'`.
+ * 3. Preserves a separate manual/mixed `timing` comparison clearly marked with `provenance`.
+ * 4. Resetting both markers restores the exact original automatic state.
  */
 export function applyUserEventOverride(
   analysis: ServeTimingAnalysis,
   target: 'toss_peak' | 'leg_extension',
   newTimestampSec: number | null,
+  thumbnailDataUrl?: string | null,
 ): ServeTimingAnalysis {
   const nearestIdx =
     newTimestampSec !== null ? findNearestFrameIndex(analysis.frames, newTimestampSec) : null;
@@ -887,7 +1633,8 @@ export function applyUserEventOverride(
     } else {
       const nearestFrame = nearestIdx !== null ? analysis.frames[nearestIdx] : null;
       const metric =
-        nearestFrame?.tossingWristElevation !== null && nearestFrame?.tossingWristElevation !== undefined
+        nearestFrame?.tossingWristElevation !== null &&
+        nearestFrame?.tossingWristElevation !== undefined
           ? Number((nearestFrame.tossingWristElevation * 100).toFixed(1))
           : null;
       nextToss = {
@@ -895,10 +1642,12 @@ export function applyUserEventOverride(
         timestampSec: newTimestampSec,
         frameIndex: nearestIdx,
         origin: 'user_adjusted',
-        confidence: 'high',
+        confidence: 'manual',
         metricValue: metric,
         metricUnit: '% frame height',
-        summary: `Manually marked by athlete at ${newTimestampSec.toFixed(3)}s.`,
+        localSamplingGapMs: computeLocalSamplingGapMs(analysis.frames, nearestIdx),
+        thumbnailDataUrl: thumbnailDataUrl ?? null,
+        summary: `Manually marked by you at ${newTimestampSec.toFixed(2)}s.`,
       };
     }
   } else {
@@ -907,7 +1656,8 @@ export function applyUserEventOverride(
     } else {
       const nearestFrame = nearestIdx !== null ? analysis.frames[nearestIdx] : null;
       const metric =
-        nearestFrame?.compositeKneeAngleDeg !== null && nearestFrame?.compositeKneeAngleDeg !== undefined
+        nearestFrame?.compositeKneeAngleDeg !== null &&
+        nearestFrame?.compositeKneeAngleDeg !== undefined
           ? Number(nearestFrame.compositeKneeAngleDeg.toFixed(1))
           : null;
       nextLeg = {
@@ -915,30 +1665,26 @@ export function applyUserEventOverride(
         timestampSec: newTimestampSec,
         frameIndex: nearestIdx,
         origin: 'user_adjusted',
-        confidence: 'high',
+        confidence: 'manual',
         metricValue: metric,
         metricUnit: '° knee angle',
-        summary: `Manually marked by athlete at ${newTimestampSec.toFixed(3)}s.`,
+        localSamplingGapMs: computeLocalSamplingGapMs(analysis.frames, nearestIdx),
+        thumbnailDataUrl: thumbnailDataUrl ?? null,
+        summary: `Manually marked by you at ${newTimestampSec.toFixed(2)}s.`,
       };
     }
   }
 
-  const timing = buildTimingComparison(
-    nextToss,
-    nextLeg,
-    analysis.cadence.temporalUncertaintyMs,
-  );
+  const bothBackToAuto =
+    nextToss === analysis.autoTossWristPeak && nextLeg === analysis.autoLegExtensionOnset;
 
-  const status: ServeTimingAnalysis['status'] =
-    nextToss.detected && nextLeg.detected
-      ? 'complete'
-      : nextToss.detected || nextLeg.detected
-        ? 'partial'
-        : 'insufficient_data';
+  const timing = bothBackToAuto
+    ? analysis.autoTiming
+    : buildTimingComparison(nextToss, nextLeg, analysis.cadence);
 
   return {
     ...analysis,
-    status,
+    // Automatic `status` and `qualityIssues` are NEVER modified by user markers
     tossWristPeak: nextToss,
     legExtensionOnset: nextLeg,
     timing,

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/sync-assets.mjs",
     "build": "tsc -b && vite build",
     "lint": "oxlint src tests scripts",
     "preview": "vite preview",
@@ -14,6 +15,9 @@
     "test:run": "vitest run"
   },
   "dependencies": {
+    "@fontsource/inter": "^6.0.2",
+    "@fontsource/jetbrains-mono": "^6.0.2",
+    "@fontsource/space-grotesk": "^6.0.2",
     "@mediapipe/tasks-vision": "^1.5.0",
     "lucide-react": "^1.98.0",
     "react": "^19.3.1",

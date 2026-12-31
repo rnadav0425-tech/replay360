@@ -1,70 +1,101 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Crosshair,
-  Info,
+  Eye,
+  Film,
+  Play,
+  Repeat,
   RotateCcw,
+  Scissors,
   Sliders,
+  Video,
 } from 'lucide-react';
 import {
-  buildAthleteNoteHonestyBanner,
-  buildObservationCards,
+  buildMomentCards,
+  formatMomentTimestamp,
+  hasAnyUserOverride,
+  isNoPersonAnalysis,
 } from '../coaching/evidenceInterpreter';
 import { TelemetryPlot } from './TelemetryPlot';
 import { VideoStage } from './VideoStage';
 import type {
-  AthleteContext,
+  BlindValidationMarkers,
   ObservationFocus,
+  OverlayVisibility,
   ServeTimingAnalysis,
   VideoMetadata,
 } from '../types/analysis';
 
 interface ReviewScreenProps {
   video: VideoMetadata;
-  athleteContext: AthleteContext;
   analysis: ServeTimingAnalysis;
+  blindValidationInitial?: boolean;
   onOverrideEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
   onRetrim: () => void;
+  onShowFilmingGuide: () => void;
   onNewVideo: () => void;
 }
 
-type InspectorTab = 'observations' | 'measurements' | 'adjust';
+function provenanceBadgeClass(label: 'Estimated' | 'Manually marked' | "Couldn't verify"): string {
+  if (label === 'Manually marked') return 'badge badge-lime';
+  if (label === 'Estimated') return 'badge badge-ok';
+  return 'badge';
+}
 
-function confidenceBadgeClass(conf: ServeTimingAnalysis['tossWristPeak']['confidence']): string {
-  switch (conf) {
-    case 'high':
-      return 'badge badge-ok';
-    case 'medium':
-      return 'badge badge-warn';
-    case 'low':
-      return 'badge badge-err';
-    default:
-      return 'badge';
-  }
+function formatDiffMs(humanSec: number | null, autoSec: number | null): string {
+  if (humanSec === null || autoSec === null) return '—';
+  const diff = Math.round((autoSec - humanSec) * 1000);
+  return `${diff >= 0 ? '+' : ''}${diff} ms`;
 }
 
 export function ReviewScreen({
   video,
-  athleteContext,
   analysis,
+  blindValidationInitial = false,
   onOverrideEvent,
   onRetrim,
+  onShowFilmingGuide,
   onNewVideo,
 }: ReviewScreenProps) {
   const [focus, setFocus] = useState<ObservationFocus>('timing');
-  const [activeTab, setActiveTab] = useState<InspectorTab>('observations');
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [copiedReport, setCopiedReport] = useState(false);
 
-  const initialTime =
-    analysis.tossWristPeak.timestampSec ??
-    analysis.legExtensionOnset.timestampSec ??
-    analysis.trimWindow.startSec;
+  const [blind, setBlind] = useState<BlindValidationMarkers>({
+    tossPeakSec: null,
+    legExtensionSec: null,
+    revealed: !blindValidationInitial,
+    classification: 'unclassified',
+    note: '',
+  });
+
+  const [overlay, setOverlay] = useState<OverlayVisibility>({
+    masterVisible: true,
+    showTossingArm: true,
+    showWristTrajectory: true,
+    showLegAngles: true,
+    showReferenceLines: true,
+    showFullPoseDebug: false,
+  });
+
+  const initialTime = blind.revealed
+    ? analysis.tossWristPeak.timestampSec ??
+      analysis.legExtensionOnset.timestampSec ??
+      analysis.trimWindow.startSec
+    : analysis.trimWindow.startSec;
 
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(initialTime);
   const [seekRequest, setSeekRequest] = useState<{
     timestampSec: number;
     nonce: number;
     pause?: boolean;
+    playLoopWindow?: boolean;
   } | null>({
     timestampSec: initialTime,
     nonce: 1,
@@ -75,22 +106,77 @@ export function ReviewScreen({
     setSeekRequest((prev) => ({
       timestampSec,
       pause,
+      playLoopWindow: false,
       nonce: (prev?.nonce ?? 0) + 1,
     }));
   }, []);
 
-  const observationCards = useMemo(() => buildObservationCards(analysis), [analysis]);
-  const noteBanner = useMemo(
-    () => buildAthleteNoteHonestyBanner(athleteContext),
-    [athleteContext],
-  );
+  const requestReplayBoth = useCallback(() => {
+    setFocus('timing');
+    setSeekRequest((prev) => ({
+      timestampSec: analysis.trimWindow.startSec,
+      pause: false,
+      playLoopWindow: true,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  }, [analysis.trimWindow.startSec]);
 
-  const handleSelectCard = (cardId: ObservationFocus, targetTimestampSec: number | null) => {
-    setFocus(cardId);
+  const momentCards = useMemo(() => buildMomentCards(analysis), [analysis]);
+  const noPerson = useMemo(() => isNoPersonAnalysis(analysis), [analysis]);
+  const anyOverride = useMemo(() => hasAnyUserOverride(analysis), [analysis]);
+
+  const handleShowMoment = (id: 'toss_peak' | 'leg_extension', targetTimestampSec: number | null) => {
+    setFocus(id);
     if (targetTimestampSec !== null) {
       requestSeek(targetTimestampSec, true);
     }
   };
+
+  const buildValidationReportMarkdown = () => {
+    const autoToss = analysis.autoTossWristPeak.timestampSec;
+    const autoLeg = analysis.autoLegExtensionOnset.timestampSec;
+    const humanDelta =
+      blind.tossPeakSec !== null && blind.legExtensionSec !== null
+        ? Math.round((blind.legExtensionSec - blind.tossPeakSec) * 1000)
+        : null;
+    const autoDelta = analysis.autoTiming.deltaMs;
+
+    return [
+      `### Local Serve Validation Entry (No Video Uploaded)`,
+      `- **Clip:** \`${video.fileName}\` (${video.width}×${video.height}, ${video.orientation}, trim ${analysis.trimWindow.startSec.toFixed(2)}s–${analysis.trimWindow.endSec.toFixed(2)}s)`,
+      `- **Racket hand:** ${analysis.dominantHand}`,
+      `- **Decoding:** ${analysis.cadence.extractionMethod} (${analysis.cadence.uniqueDecodedFrameCount} unique frames / ${analysis.cadence.requestedSampleCount} samples, ${analysis.cadence.timestampPrecision})`,
+      `- **Tossing hand highest:** Visual ${blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : '—'} | Auto ${autoToss !== null ? `${autoToss.toFixed(2)}s` : "couldn't verify"} | Diff: ${formatDiffMs(blind.tossPeakSec, autoToss)}`,
+      `- **Knees begin to straighten:** Visual ${blind.legExtensionSec !== null ? `${blind.legExtensionSec.toFixed(2)}s` : '—'} | Auto ${autoLeg !== null ? `${autoLeg.toFixed(2)}s` : "couldn't verify"} | Diff: ${formatDiffMs(blind.legExtensionSec, autoLeg)}`,
+      `- **Timing delta (leg − toss):** Visual ${humanDelta !== null ? `${humanDelta} ms` : '—'} | Auto ${autoDelta !== null ? `${autoDelta} ms` : '—'}`,
+      `- **Classification:** ${blind.classification}`,
+      blind.note.trim() ? `- **Note:** ${blind.note.trim()}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  };
+
+  const handleCopyValidationReport = async () => {
+    try {
+      await navigator.clipboard.writeText(buildValidationReportMarkdown());
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 2000);
+    } catch {
+      // Ignore clipboard failures in restricted environments
+    }
+  };
+
+  const showBlindGate = blindValidationInitial && !blind.revealed;
+  const showCleanNoPersonState = noPerson && !anyOverride && !showBlindGate;
+
+  const timingProvenanceBadge =
+    analysis.timing.provenance === 'manually_marked'
+      ? { text: 'Manually marked', cls: 'badge badge-lime' }
+      : analysis.timing.provenance === 'mixed'
+        ? { text: 'Mixed (1 estimated · 1 manual)', cls: 'badge badge-warn' }
+        : analysis.timing.provenance === 'estimated'
+          ? { text: 'Estimated', cls: 'badge badge-ok' }
+          : null;
 
   return (
     <div className="review-layout">
@@ -99,396 +185,668 @@ export function ReviewScreen({
         analysis={analysis}
         focus={focus}
         currentTimeSec={currentTimeSec}
+        overlayVisibility={overlay}
+        hideAutomaticMarkers={showBlindGate}
         seekRequest={seekRequest}
         onTimeChange={setCurrentTimeSec}
         onSelectFocus={setFocus}
+        onToggleMasterOverlay={() =>
+          setOverlay((prev) => ({ ...prev, masterVisible: !prev.masterVisible }))
+        }
       />
 
-      <aside className="inspector-panel" aria-label="Technical inspection panel">
-        <div className="inspector-tabs" role="tablist">
-          <button
-            id="tab-observations"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'observations'}
-            className="inspector-tab"
-            data-active={activeTab === 'observations'}
-            onClick={() => setActiveTab('observations')}
-          >
-            Observations
-          </button>
-          <button
-            id="tab-measurements"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'measurements'}
-            className="inspector-tab"
-            data-active={activeTab === 'measurements'}
-            onClick={() => setActiveTab('measurements')}
-          >
-            Measurements
-          </button>
-          <button
-            id="tab-adjust"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'adjust'}
-            className="inspector-tab"
-            data-active={activeTab === 'adjust'}
-            onClick={() => setActiveTab('adjust')}
-          >
-            Adjust &amp; Verify
-          </button>
-        </div>
-
+      <aside className="inspector-panel" aria-label="Serve review summary">
         <div className="inspector-scroll">
-          {activeTab === 'observations' && (
-            <>
-              {analysis.status === 'insufficient_data' && (
-                <div id="insufficient-data-banner" className="alert-box alert-box-error" role="alert">
-                  <AlertCircle size={16} />
-                  <div>
-                    <strong style={{ display: 'block', marginBottom: 2 }}>
-                      Analysis could not establish serve timing
-                    </strong>
-                    <span>
-                      Replay 360 did not generate fallback numbers or generic coaching advice. Review
-                      the visibility diagnostics below or adjust the trim window.
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {noteBanner && (
-                <div className="alert-box alert-box-info">
-                  <Info size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <span>{noteBanner}</span>
-                </div>
-              )}
-
-              {observationCards.map((card) => (
-                <button
-                  key={card.id}
-                  id={`obs-card-${card.id}`}
-                  type="button"
-                  className="obs-card"
-                  data-selected={focus === card.id}
-                  data-accent={card.id === 'leg_extension' ? 'cyan' : 'lime'}
-                  onClick={() => handleSelectCard(card.id, card.targetTimestampSec)}
-                >
-                  <div className="obs-card-top">
-                    <span className="obs-card-title">{card.title}</span>
-                    <span className="obs-card-metric">{card.timestampLabel}</span>
-                  </div>
-
-                  <div className="obs-card-meta">
-                    <span className={confidenceBadgeClass(card.confidence)}>
-                      {card.confidence} confidence
-                    </span>
-                    {card.origin === 'user_adjusted' && (
-                      <span className="badge badge-lime">User-adjusted</span>
-                    )}
-                    {card.origin === 'auto' && <span className="badge">Auto-detected</span>}
-                  </div>
-
-                  <p className="obs-card-body">{card.description}</p>
-                  <p className="obs-card-verify">{card.verificationPrompt}</p>
-                </button>
-              ))}
-
-              {analysis.qualityIssues.length > 0 && (
-                <>
-                  <div className="section-label">Footage &amp; Tracking Diagnostics</div>
-                  {analysis.qualityIssues.map((issue) => (
-                    <div
-                      key={issue.code}
-                      className={`alert-box ${
-                        issue.severity === 'error'
-                          ? 'alert-box-error'
-                          : issue.severity === 'warning'
-                            ? 'alert-box-warn'
-                            : 'alert-box-info'
-                      }`}
-                    >
-                      {issue.severity === 'error' ? (
-                        <AlertCircle size={15} />
-                      ) : issue.severity === 'warning' ? (
-                        <AlertTriangle size={15} />
-                      ) : (
-                        <Info size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                      )}
-                      <div>
-                        <strong style={{ display: 'block', marginBottom: 2 }}>{issue.title}</strong>
-                        <span>{issue.detail}</span>
-                      </div>
-                    </div>
-                  ))}
-                </>
-              )}
-
-              <div className="section-label">Important Measurement Limits</div>
-              <ul className="limitation-list">
-                {analysis.limitations.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-
-              <div className="alert-box alert-box-info" style={{ marginTop: 4 }}>
-                <Sliders size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                <div>
-                  <strong style={{ display: 'block', color: 'var(--text-primary)', marginBottom: 2 }}>
-                    Milestone 1 Scope Boundary
-                  </strong>
-                  <span>
-                    Personalized drills, technique scoring, racket/ball tracking, and multi-session
-                    comparison are intentionally unfinished until real-footage timing accuracy is
-                    validated.
-                  </span>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, paddingTop: 4 }}>
-                <button type="button" className="btn btn-sm" style={{ flex: 1 }} onClick={onRetrim}>
-                  Adjust Trim
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ flex: 1 }}
-                  onClick={onNewVideo}
-                >
-                  New Video
-                </button>
-              </div>
-            </>
-          )}
-
-          {activeTab === 'measurements' && (
-            <>
-              <div className="section-label">Measured Curves (Click to Seek)</div>
-
-              <TelemetryPlot
-                title={`Tossing Wrist Elevation (${analysis.tossingSide})`}
-                unit="% height"
-                accentColor="#D4FF2A"
-                analysis={analysis}
-                metric="wrist"
-                currentTimeSec={currentTimeSec}
-                onSeek={(t) => requestSeek(t, true)}
-              />
-
-              <TelemetryPlot
-                title="2D Composite Knee Angle"
-                unit="deg"
-                accentColor="#4CC9F0"
-                analysis={analysis}
-                metric="knee"
-                currentTimeSec={currentTimeSec}
-                onSeek={(t) => requestSeek(t, true)}
-              />
-
-              <div className="section-label">Real Video Sampling &amp; Runtime</div>
-              <div className="kv-grid">
-                <div className="kv-cell">
-                  <div className="kv-label">Analyzed Frames</div>
-                  <div className="kv-value">{analysis.cadence.analyzedFrameCount}</div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Pose Tracked</div>
-                  <div className="kv-value">
-                    {Math.round(analysis.cadence.poseDetectionRate * 100)}% (
-                    {analysis.cadence.poseDetectedFrameCount})
-                  </div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Effective Rate</div>
-                  <div className="kv-value">
-                    {analysis.cadence.effectiveSampleRateHz !== null
-                      ? `${analysis.cadence.effectiveSampleRateHz.toFixed(1)} Hz`
-                      : '—'}
-                  </div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Time Uncertainty</div>
-                  <div className="kv-value">
-                    {analysis.cadence.temporalUncertaintyMs !== null
-                      ? `±${analysis.cadence.temporalUncertaintyMs} ms`
-                      : '—'}
-                  </div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Frame dt (Min/Med/Max)</div>
-                  <div className="kv-value" style={{ fontSize: 12 }}>
-                    {analysis.cadence.minIntervalMs !== null &&
-                    analysis.cadence.medianIntervalMs !== null &&
-                    analysis.cadence.maxIntervalMs !== null
-                      ? `${Math.round(analysis.cadence.minIntervalMs)}/${Math.round(analysis.cadence.medianIntervalMs)}/${Math.round(analysis.cadence.maxIntervalMs)} ms`
-                      : '—'}
-                  </div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Runtime Delegate</div>
-                  <div className="kv-value">{analysis.delegateUsed}</div>
-                </div>
-              </div>
-
-              <div className="kv-cell">
-                <div className="kv-label">Knee Flexion Range Observed</div>
-                <div className="kv-value" style={{ fontSize: 12.5 }}>
-                  {analysis.kneeFlexionSummary.minKneeAngleDeg !== null &&
-                  analysis.kneeFlexionSummary.maxKneeAngleDegAfterTrough !== null
-                    ? `${analysis.kneeFlexionSummary.minKneeAngleDeg.toFixed(0)}° bend → ${analysis.kneeFlexionSummary.maxKneeAngleDegAfterTrough.toFixed(0)}° extended (Δ ${analysis.kneeFlexionSummary.extensionRangeDeg?.toFixed(0)}°)`
-                    : 'Not reliably measurable'}
-                </div>
-              </div>
-
-              <div className="kv-cell">
-                <div className="kv-label">Pose Model</div>
-                <div className="kv-value" style={{ fontSize: 12 }}>
-                  {analysis.modelName}
-                </div>
-              </div>
-            </>
-          )}
-
-          {activeTab === 'adjust' && (
-            <>
-              <div className="alert-box alert-box-info">
-                <Crosshair size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>
-                  Automated 2D pose tracking can drift during fast motion or partial occlusion.
-                  Scrub or step frames on the video player, then mark either moment manually to
-                  recalculate the timing delta immediately.
+          {/* ==================== BLIND VALIDATION GATE ==================== */}
+          {showBlindGate && (
+            <section id="blind-validation-panel" className="finding-card">
+              <div className="finding-card-top">
+                <span className="badge badge-lime">Blind Validation</span>
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Playhead: {currentTimeSec.toFixed(2)}s
                 </span>
               </div>
+              <h1 className="finding-headline">Mark both moments by eye first</h1>
+              <p className="finding-sub">
+                Scrub or step through your serve and mark where you visually see each moment before
+                revealing Replay 360’s estimates.
+              </p>
 
-              <div className="kv-cell">
-                <div className="kv-label">Current Video Playhead</div>
-                <div className="kv-value" style={{ fontSize: 18, color: 'var(--accent-lime)' }}>
-                  {currentTimeSec.toFixed(3)}s
+              <div className="blind-step-row">
+                <div>
+                  <div className="blind-step-label">1. Tossing hand at its highest</div>
+                  <div className="mono" style={{ fontSize: 13, color: 'var(--accent-lime)' }}>
+                    {blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : 'Not marked yet'}
+                  </div>
                 </div>
+                <button
+                  id="btn-blind-mark-toss"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setBlind((b) => ({ ...b, tossPeakSec: currentTimeSec }))}
+                >
+                  Mark {currentTimeSec.toFixed(2)}s
+                </button>
               </div>
 
-              <div className="telemetry-box">
-                <div className="telemetry-head">
-                  <span>Tossing Wrist Peak</span>
-                  <span className="mono" style={{ color: 'var(--accent-lime)' }}>
-                    {analysis.tossWristPeak.timestampSec !== null
-                      ? `${analysis.tossWristPeak.timestampSec.toFixed(3)}s`
-                      : 'Unset'}
+              <div className="blind-step-row">
+                <div>
+                  <div className="blind-step-label">2. Knees begin to straighten</div>
+                  <div className="mono" style={{ fontSize: 13, color: 'var(--accent-cyan)' }}>
+                    {blind.legExtensionSec !== null
+                      ? `${blind.legExtensionSec.toFixed(2)}s`
+                      : 'Not marked yet'}
+                  </div>
+                </div>
+                <button
+                  id="btn-blind-mark-leg"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setBlind((b) => ({ ...b, legExtensionSec: currentTimeSec }))}
+                >
+                  Mark {currentTimeSec.toFixed(2)}s
+                </button>
+              </div>
+
+              <button
+                id="btn-blind-reveal"
+                type="button"
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+                disabled={blind.tossPeakSec === null && blind.legExtensionSec === null}
+                onClick={() => setBlind((b) => ({ ...b, revealed: true }))}
+              >
+                <Eye size={15} />
+                <span>Reveal estimate &amp; compare</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setBlind((b) => ({ ...b, revealed: true }))}
+              >
+                Skip blind test and show estimate
+              </button>
+            </section>
+          )}
+
+          {/* ==================== CLEAN NO-PERSON RECOVERY STATE ==================== */}
+          {showCleanNoPersonState && (
+            <section id="no-person-card" className="finding-card finding-card-error" role="alert">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <AlertCircle size={20} style={{ color: 'var(--status-err)', flexShrink: 0 }} />
+                <h1 className="finding-headline" style={{ margin: 0 }}>
+                  We couldn’t see a player clearly enough
+                </h1>
+              </div>
+
+              <p className="finding-sub">
+                No clear player body appeared in this clip, so Replay 360 didn’t estimate either
+                moment. Make sure one server is well-lit and visible from shoes to tossing hand.
+              </p>
+
+              <div className="recovery-actions">
+                <button
+                  id="btn-recovery-adjust-clip"
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={onRetrim}
+                >
+                  <Scissors size={15} />
+                  <span>Adjust clip</span>
+                </button>
+
+                <button
+                  id="btn-recovery-filming-guide"
+                  type="button"
+                  className="btn"
+                  onClick={onShowFilmingGuide}
+                >
+                  <Video size={15} />
+                  <span>How to film</span>
+                </button>
+
+                <button
+                  id="btn-recovery-new-video"
+                  type="button"
+                  className="btn"
+                  onClick={onNewVideo}
+                >
+                  <Film size={15} />
+                  <span>Choose another video</span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* ==================== MAIN ATHLETE FINDING & MOMENT CARDS ==================== */}
+          {!showBlindGate && !showCleanNoPersonState && (
+            <>
+              <section id="main-finding-card" className="finding-card">
+                <div className="finding-card-top">
+                  <span className="section-label" style={{ margin: 0 }}>
+                    Serve Timing
                   </span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Current source:{' '}
-                  <strong>
-                    {analysis.tossWristPeak.origin === 'user_adjusted'
-                      ? 'User-adjusted'
-                      : analysis.tossWristPeak.detected
-                        ? 'Auto-detected'
-                        : 'Not detected'}
-                  </strong>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    id="btn-override-toss"
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    style={{ flex: 1 }}
-                    onClick={() => onOverrideEvent('toss_peak', currentTimeSec)}
-                  >
-                    Set to {currentTimeSec.toFixed(2)}s
-                  </button>
-                  {analysis.tossWristPeak.origin === 'user_adjusted' && (
-                    <button
-                      id="btn-reset-toss"
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => onOverrideEvent('toss_peak', null)}
-                      title="Reset to auto-detected timestamp"
-                    >
-                      <RotateCcw size={13} />
-                      <span>Reset</span>
-                    </button>
+                  {timingProvenanceBadge && (
+                    <span className={timingProvenanceBadge.cls}>{timingProvenanceBadge.text}</span>
                   )}
                 </div>
+
+                {analysis.timing.available ? (
+                  <>
+                    <h1 className="finding-headline">{analysis.timing.headline}</h1>
+                    <p className="finding-sub">{analysis.timing.neutralExplanation}</p>
+
+                    {noPerson && anyOverride && (
+                      <div className="alert-box alert-box-warn" style={{ padding: '10px 12px' }}>
+                        <AlertCircle size={15} />
+                        <span>
+                          Automatic player detection did not find a player in this clip. This
+                          comparison comes strictly from your manual markers.
+                        </span>
+                      </div>
+                    )}
+
+                    <button
+                      id="btn-replay-both"
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ width: '100%' }}
+                      onClick={requestReplayBoth}
+                    >
+                      <Repeat size={15} />
+                      <span>Replay both in slow motion</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <h1 className="finding-headline">Only one moment could be verified</h1>
+                    <p className="finding-sub">
+                      Replay 360 shows only what it could clearly see below. Adjust the clip or mark
+                      the missing moment manually to compare timing.
+                    </p>
+                  </>
+                )}
+              </section>
+
+              {/* Two clearly labeled athlete moment cards with real local thumbnails */}
+              <div className="moment-cards-stack">
+                {momentCards.map((card) => {
+                  const isToss = card.id === 'toss_peak';
+                  return (
+                    <article
+                      key={card.id}
+                      id={`moment-card-${card.id}`}
+                      className="moment-card"
+                      data-selected={focus === card.id}
+                      data-accent={isToss ? 'lime' : 'cyan'}
+                    >
+                      <div className="moment-card-row">
+                        {card.thumbnailDataUrl ? (
+                          <img
+                            src={card.thumbnailDataUrl}
+                            alt={`${card.title} frame`}
+                            className="moment-thumb"
+                          />
+                        ) : (
+                          <div className="moment-thumb moment-thumb-empty" aria-hidden="true">
+                            <span>{isToss ? 'T' : 'K'}</span>
+                          </div>
+                        )}
+
+                        <div className="moment-card-info">
+                          <div className="moment-card-title-row">
+                            <h2 className="moment-card-title">{card.title}</h2>
+                            <span className={provenanceBadgeClass(card.provenanceLabel)}>
+                              {card.provenanceLabel}
+                            </span>
+                          </div>
+
+                          <div
+                            className="moment-card-time mono"
+                            style={{ color: isToss ? 'var(--accent-lime)' : 'var(--accent-cyan)' }}
+                          >
+                            {card.timestampText}
+                          </div>
+
+                          <p className="moment-card-desc">{card.detailLine}</p>
+
+                          <div className="moment-card-actions">
+                            {card.detected && card.targetTimestampSec !== null ? (
+                              <button
+                                id={`btn-show-${card.id}`}
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => handleShowMoment(card.id, card.targetTimestampSec)}
+                              >
+                                <Play size={12} />
+                                <span>Show me</span>
+                              </button>
+                            ) : card.canNarrowClip ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={onRetrim}
+                              >
+                                <Scissors size={12} />
+                                <span>Adjust clip</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost"
+                                onClick={() => setAdjustOpen(true)}
+                              >
+                                <Crosshair size={12} />
+                                <span>Mark manually</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
 
-              <div className="telemetry-box">
-                <div className="telemetry-head">
-                  <span>Leg Extension Onset</span>
-                  <span className="mono" style={{ color: 'var(--accent-cyan)' }}>
-                    {analysis.legExtensionOnset.timestampSec !== null
-                      ? `${analysis.legExtensionOnset.timestampSec.toFixed(3)}s`
-                      : 'Unset'}
-                  </span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Current source:{' '}
-                  <strong>
-                    {analysis.legExtensionOnset.origin === 'user_adjusted'
-                      ? 'User-adjusted'
-                      : analysis.legExtensionOnset.detected
-                        ? 'Auto-detected'
-                        : 'Not detected'}
-                  </strong>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    id="btn-override-leg"
-                    type="button"
-                    className="btn btn-sm"
-                    style={{
-                      flex: 1,
-                      borderColor: 'var(--accent-cyan-border)',
-                      color: 'var(--accent-cyan)',
-                      background: 'var(--accent-cyan-dim)',
-                    }}
-                    onClick={() => onOverrideEvent('leg_extension', currentTimeSec)}
-                  >
-                    Set to {currentTimeSec.toFixed(2)}s
-                  </button>
-                  {analysis.legExtensionOnset.origin === 'user_adjusted' && (
+              {/* Blind validation comparison summary (shown after revealing!) */}
+              {blindValidationInitial && blind.revealed && (
+                <section id="blind-comparison-card" className="collapsible-panel">
+                  <div className="panel-header" style={{ padding: '12px 14px' }}>
+                    <span className="panel-title" style={{ fontSize: 13.5 }}>
+                      Blind Validation Comparison
+                    </span>
                     <button
-                      id="btn-reset-leg"
+                      id="btn-copy-validation-report"
                       type="button"
                       className="btn btn-sm"
-                      onClick={() => onOverrideEvent('leg_extension', null)}
-                      title="Reset to auto-detected timestamp"
+                      onClick={handleCopyValidationReport}
                     >
-                      <RotateCcw size={13} />
-                      <span>Reset</span>
+                      {copiedReport ? <Check size={13} /> : <Copy size={13} />}
+                      <span>{copiedReport ? 'Copied' : 'Copy report'}</span>
                     </button>
-                  )}
-                </div>
-              </div>
+                  </div>
+                  <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <table className="validation-table mono">
+                      <thead>
+                        <tr>
+                          <th>Moment</th>
+                          <th>Your mark</th>
+                          <th>Auto est.</th>
+                          <th>Diff</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>Toss peak</td>
+                          <td>{blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : '—'}</td>
+                          <td>
+                            {analysis.autoTossWristPeak.timestampSec !== null
+                              ? `${analysis.autoTossWristPeak.timestampSec.toFixed(2)}s`
+                              : '—'}
+                          </td>
+                          <td>
+                            {formatDiffMs(blind.tossPeakSec, analysis.autoTossWristPeak.timestampSec)}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td>Knees start</td>
+                          <td>
+                            {blind.legExtensionSec !== null
+                              ? `${blind.legExtensionSec.toFixed(2)}s`
+                              : '—'}
+                          </td>
+                          <td>
+                            {analysis.autoLegExtensionOnset.timestampSec !== null
+                              ? `${analysis.autoLegExtensionOnset.timestampSec.toFixed(2)}s`
+                              : '—'}
+                          </td>
+                          <td>
+                            {formatDiffMs(
+                              blind.legExtensionSec,
+                              analysis.autoLegExtensionOnset.timestampSec,
+                            )}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
 
-              <div className="kv-cell">
-                <div className="kv-label">Updated Timing Difference</div>
-                <div className="kv-value" style={{ fontSize: 14 }}>
-                  {analysis.timing.headline}
-                </div>
-              </div>
-
-              <div className="section-label">Keyboard Shortcuts</div>
-              <div className="kv-grid">
-                <div className="kv-cell">
-                  <div className="kv-label">Play / Pause</div>
-                  <div className="kv-value">Space</div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Step Frame</div>
-                  <div className="kv-value">← / →</div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Hide Overlays</div>
-                  <div className="kv-value">H</div>
-                </div>
-                <div className="kv-cell">
-                  <div className="kv-label">Loop Window</div>
-                  <div className="kv-value">L</div>
-                </div>
-              </div>
+                    <div className="field-group">
+                      <label htmlFor="select-validation-class" className="field-label" style={{ fontSize: 12 }}>
+                        How would you classify this clip?
+                      </label>
+                      <select
+                        id="select-validation-class"
+                        className="select-input"
+                        value={blind.classification}
+                        onChange={(e) =>
+                          setBlind((b) => ({
+                            ...b,
+                            classification: e.target.value as BlindValidationMarkers['classification'],
+                          }))
+                        }
+                      >
+                        <option value="unclassified">Select classification...</option>
+                        <option value="match">Matches my visual judgment</option>
+                        <option value="detector_error">Clear footage — detector error</option>
+                        <option value="ambiguous_footage">Ambiguous footage / occlusion</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+              )}
             </>
+          )}
+
+          {/* ==================== OPTIONAL DRAWER: ADJUST MARKERS ==================== */}
+          {!showBlindGate && (
+            <section className="collapsible-panel">
+              <button
+                id="btn-toggle-adjust-drawer"
+                type="button"
+                className="collapsible-trigger"
+                aria-expanded={adjustOpen}
+                onClick={() => setAdjustOpen((p) => !p)}
+              >
+                <span className="collapsible-trigger-left">
+                  <Crosshair size={15} style={{ color: 'var(--accent-lime)' }} />
+                  <span>Adjust markers</span>
+                </span>
+                {adjustOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+
+              {adjustOpen && (
+                <div className="collapsible-body drawer-stack">
+                  <div className="kv-cell" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="kv-label" style={{ margin: 0 }}>
+                      Current video frame
+                    </span>
+                    <span className="kv-value" style={{ color: 'var(--accent-lime)' }}>
+                      {currentTimeSec.toFixed(2)}s
+                    </span>
+                  </div>
+
+                  <div className="drawer-action-card">
+                    <div className="telemetry-head">
+                      <span>Tossing hand at its highest</span>
+                      <span className="mono" style={{ color: 'var(--accent-lime)' }}>
+                        {formatMomentTimestamp(
+                          analysis.tossWristPeak.timestampSec,
+                          analysis.cadence.timestampPrecision,
+                        )}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        id="btn-override-toss"
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        style={{ flex: 1 }}
+                        onClick={() => onOverrideEvent('toss_peak', currentTimeSec)}
+                      >
+                        Mark here ({currentTimeSec.toFixed(2)}s)
+                      </button>
+                      {analysis.tossWristPeak.origin === 'user_adjusted' && (
+                        <button
+                          id="btn-reset-toss"
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onOverrideEvent('toss_peak', null)}
+                          title="Restore original automatic estimate"
+                        >
+                          <RotateCcw size={13} />
+                          <span>Reset</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="drawer-action-card">
+                    <div className="telemetry-head">
+                      <span>Knees begin to straighten</span>
+                      <span className="mono" style={{ color: 'var(--accent-cyan)' }}>
+                        {formatMomentTimestamp(
+                          analysis.legExtensionOnset.timestampSec,
+                          analysis.cadence.timestampPrecision,
+                        )}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        id="btn-override-leg"
+                        type="button"
+                        className="btn btn-sm"
+                        style={{
+                          flex: 1,
+                          borderColor: 'var(--accent-cyan-border)',
+                          color: 'var(--accent-cyan)',
+                          background: 'var(--accent-cyan-dim)',
+                        }}
+                        onClick={() => onOverrideEvent('leg_extension', currentTimeSec)}
+                      >
+                        Mark here ({currentTimeSec.toFixed(2)}s)
+                      </button>
+                      {analysis.legExtensionOnset.origin === 'user_adjusted' && (
+                        <button
+                          id="btn-reset-leg"
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onOverrideEvent('leg_extension', null)}
+                          title="Restore original automatic estimate"
+                        >
+                          <RotateCcw size={13} />
+                          <span>Reset</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ==================== OPTIONAL DRAWER: DETAILS, GRAPHS & OVERLAYS ==================== */}
+          {!showBlindGate && !showCleanNoPersonState && (
+            <section className="collapsible-panel">
+              <button
+                id="btn-toggle-details-drawer"
+                type="button"
+                className="collapsible-trigger"
+                aria-expanded={detailsOpen}
+                onClick={() => setDetailsOpen((p) => !p)}
+              >
+                <span className="collapsible-trigger-left">
+                  <Sliders size={15} />
+                  <span>Details &amp; graphs</span>
+                </span>
+                {detailsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+
+              {detailsOpen && (
+                <div className="collapsible-body drawer-stack">
+                  <div className="section-label">Drawing layers</div>
+                  <div className="overlay-toggles">
+                    <button
+                      id="btn-toggle-toss-arm"
+                      type="button"
+                      className="toggle-chip"
+                      data-active={overlay.masterVisible && overlay.showTossingArm}
+                      disabled={!overlay.masterVisible}
+                      onClick={() => setOverlay((p) => ({ ...p, showTossingArm: !p.showTossingArm }))}
+                    >
+                      <span className="toggle-chip-dot" style={{ background: 'var(--accent-lime)' }} />
+                      <span>Tossing arm</span>
+                    </button>
+
+                    <button
+                      id="btn-toggle-wrist-path"
+                      type="button"
+                      className="toggle-chip"
+                      data-active={overlay.masterVisible && overlay.showWristTrajectory}
+                      disabled={!overlay.masterVisible}
+                      onClick={() =>
+                        setOverlay((p) => ({ ...p, showWristTrajectory: !p.showWristTrajectory }))
+                      }
+                    >
+                      <span>Wrist path</span>
+                    </button>
+
+                    <button
+                      id="btn-toggle-leg-angles"
+                      type="button"
+                      className="toggle-chip"
+                      data-active={overlay.masterVisible && overlay.showLegAngles}
+                      disabled={!overlay.masterVisible}
+                      onClick={() => setOverlay((p) => ({ ...p, showLegAngles: !p.showLegAngles }))}
+                    >
+                      <span className="toggle-chip-dot" style={{ background: 'var(--accent-cyan)' }} />
+                      <span>Knee angle</span>
+                    </button>
+
+                    <button
+                      id="btn-toggle-ref-lines"
+                      type="button"
+                      className="toggle-chip"
+                      data-active={overlay.masterVisible && overlay.showReferenceLines}
+                      disabled={!overlay.masterVisible}
+                      onClick={() =>
+                        setOverlay((p) => ({ ...p, showReferenceLines: !p.showReferenceLines }))
+                      }
+                    >
+                      <span>Reference lines</span>
+                    </button>
+
+                    <button
+                      id="btn-toggle-full-pose"
+                      type="button"
+                      className="toggle-chip"
+                      data-active={overlay.masterVisible && overlay.showFullPoseDebug}
+                      disabled={!overlay.masterVisible}
+                      onClick={() =>
+                        setOverlay((p) => ({ ...p, showFullPoseDebug: !p.showFullPoseDebug }))
+                      }
+                    >
+                      <span>Full pose</span>
+                    </button>
+                  </div>
+
+                  <div className="section-label">Tracked signals</div>
+                  <TelemetryPlot
+                    title={`Tossing wrist height (${analysis.tossingSide})`}
+                    unit="% frame"
+                    accentColor="#D4FF2A"
+                    analysis={analysis}
+                    metric="wrist"
+                    currentTimeSec={currentTimeSec}
+                    onSeek={(t) => requestSeek(t, true)}
+                  />
+
+                  <TelemetryPlot
+                    title={
+                      analysis.legEvidenceSource === 'left'
+                        ? 'Left knee angle (2D)'
+                        : analysis.legEvidenceSource === 'right'
+                          ? 'Right knee angle (2D)'
+                          : 'Knee angle (2D)'
+                    }
+                    unit="deg"
+                    accentColor="#4CC9F0"
+                    analysis={analysis}
+                    metric="knee"
+                    currentTimeSec={currentTimeSec}
+                    onSeek={(t) => requestSeek(t, true)}
+                  />
+
+                  <div className="section-label">Sampling &amp; model info</div>
+                  <div className="kv-grid">
+                    <div className="kv-cell">
+                      <div className="kv-label">Unique frames</div>
+                      <div className="kv-value">
+                        {analysis.cadence.uniqueDecodedFrameCount}
+                        {analysis.cadence.duplicateFramesSkipped > 0
+                          ? ` (${analysis.cadence.duplicateFramesSkipped} dup skipped)`
+                          : ''}
+                      </div>
+                    </div>
+                    <div className="kv-cell">
+                      <div className="kv-label">Player tracked</div>
+                      <div className="kv-value">
+                        {Math.round(analysis.cadence.poseDetectionRate * 100)}%
+                      </div>
+                    </div>
+                    <div className="kv-cell">
+                      <div className="kv-label">Frame spacing</div>
+                      <div className="kv-value" style={{ fontSize: 12 }}>
+                        {analysis.cadence.medianIntervalMs !== null
+                          ? `${Math.round(analysis.cadence.medianIntervalMs)} ms med (${Math.round(analysis.cadence.minIntervalMs ?? 0)}–${Math.round(analysis.cadence.maxIntervalMs ?? 0)})`
+                          : '—'}
+                      </div>
+                    </div>
+                    <div className="kv-cell">
+                      <div className="kv-label">Timestamp mode</div>
+                      <div className="kv-value" style={{ fontSize: 11.5 }}>
+                        {analysis.cadence.timestampPrecision === 'exact_media_time'
+                          ? 'Media PTS'
+                          : 'Approx. seek'}
+                      </div>
+                    </div>
+                    <div className="kv-cell">
+                      <div className="kv-label">Leg tracked</div>
+                      <div className="kv-value" style={{ textTransform: 'capitalize' }}>
+                        {analysis.legEvidenceSource}
+                      </div>
+                    </div>
+                    <div className="kv-cell">
+                      <div className="kv-label">Device engine</div>
+                      <div className="kv-value">{analysis.delegateUsed}</div>
+                    </div>
+                  </div>
+
+                  {analysis.qualityIssues.length > 0 && (
+                    <>
+                      <div className="section-label">Notes on this clip</div>
+                      {analysis.qualityIssues.map((issue) => (
+                        <div
+                          key={issue.code}
+                          className={`alert-box ${
+                            issue.severity === 'error'
+                              ? 'alert-box-error'
+                              : issue.severity === 'warning'
+                                ? 'alert-box-warn'
+                                : 'alert-box-info'
+                          }`}
+                        >
+                          <div>
+                            <strong style={{ display: 'block', marginBottom: 2 }}>{issue.title}</strong>
+                            <span>{issue.detail}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </>
+                  )}
+
+                  <ul className="limitation-list">
+                    {analysis.limitations.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Clean bottom clip actions */}
+          {!showCleanNoPersonState && (
+            <div style={{ display: 'flex', gap: 8, paddingTop: 4 }}>
+              <button type="button" className="btn btn-sm" style={{ flex: 1 }} onClick={onRetrim}>
+                <Scissors size={13} />
+                <span>Adjust clip</span>
+              </button>
+              <button type="button" className="btn btn-sm" style={{ flex: 1 }} onClick={onNewVideo}>
+                <Film size={13} />
+                <span>New serve</span>
+              </button>
+            </div>
           )}
         </div>
       </aside>

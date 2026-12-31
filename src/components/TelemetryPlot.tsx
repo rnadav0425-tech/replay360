@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react';
+import { DEFAULT_MAX_CONTINUOUS_GAP_SEC } from '../measurements/filtering';
 import type { ServeTimingAnalysis } from '../types/analysis';
 
 interface TelemetryPlotProps {
@@ -11,6 +12,11 @@ interface TelemetryPlotProps {
   onSeek: (timestampSec: number) => void;
 }
 
+/**
+ * Renders real measured signals over time with EXPLICIT visual breaks and subtle shaded
+ * regions whenever tracking drops out — never draws a misleading straight line across
+ * missing/occluded evidence.
+ */
 export function TelemetryPlot({
   title,
   unit,
@@ -22,7 +28,7 @@ export function TelemetryPlot({
 }: TelemetryPlotProps) {
   const { series, tossWristPeak, legExtensionOnset } = analysis;
   const width = 340;
-  const height = 112;
+  const height = 114;
   const padL = 34;
   const padR = 10;
   const padT = 12;
@@ -30,40 +36,40 @@ export function TelemetryPlot({
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const validPoints = series
-    .map((pt) => {
-      const val =
-        metric === 'wrist'
-          ? pt.smoothedWristElevation !== null
-            ? pt.smoothedWristElevation * 100
-            : null
-          : pt.smoothedKneeAngleDeg;
-      return { t: pt.timestampSec, v: val };
-    })
-    .filter((p): p is { t: number; v: number } => p.v !== null);
+  const rawPoints = series.map((pt) => {
+    const val =
+      metric === 'wrist'
+        ? pt.smoothedWristElevation !== null
+          ? pt.smoothedWristElevation * 100
+          : null
+        : pt.smoothedKneeAngleDeg;
+    return { t: pt.timestampSec, v: val };
+  });
+
+  const validValues = rawPoints.filter((p): p is { t: number; v: number } => p.v !== null);
 
   const tMin = series.length > 0 ? series[0].timestampSec : 0;
   const tMax = series.length > 1 ? series[series.length - 1].timestampSec : tMin + 1;
   const tSpan = Math.max(0.05, tMax - tMin);
 
-  if (validPoints.length < 2) {
+  if (validValues.length < 2) {
     return (
       <div className="telemetry-box">
         <div className="telemetry-head">
           <span>{title}</span>
           <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-            No valid signal
+            No signal
           </span>
         </div>
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '14px 0' }}>
-          Insufficient landmark visibility to plot this measurement.
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '12px 0' }}>
+          Not enough visible frames to plot this curve.
         </div>
       </div>
     );
   }
 
-  let vMin = Math.min(...validPoints.map((p) => p.v));
-  let vMax = Math.max(...validPoints.map((p) => p.v));
+  let vMin = Math.min(...validValues.map((p) => p.v));
+  let vMax = Math.max(...validValues.map((p) => p.v));
   if (metric === 'knee') {
     vMin = Math.min(vMin - 6, 110);
     vMax = Math.max(vMax + 6, 180);
@@ -77,7 +83,35 @@ export function TelemetryPlot({
   const xFor = (t: number) => padL + ((t - tMin) / tSpan) * plotW;
   const yFor = (v: number) => padT + (1 - (v - vMin) / vSpan) * plotH;
 
-  const polylinePoints = validPoints.map((p) => `${xFor(p.t).toFixed(1)},${yFor(p.v).toFixed(1)}`).join(' ');
+  // Split into contiguous visual polyline segments & record explicit missing/occluded gap bands
+  const segments: Array<Array<{ t: number; v: number }>> = [];
+  const gapBands: Array<{ startT: number; endT: number }> = [];
+  let currentSeg: Array<{ t: number; v: number }> = [];
+  let lastValidT: number | null = null;
+
+  for (const pt of rawPoints) {
+    if (pt.v === null) {
+      if (currentSeg.length > 0) {
+        segments.push(currentSeg);
+        currentSeg = [];
+      }
+      continue;
+    }
+
+    if (lastValidT !== null && pt.t - lastValidT > DEFAULT_MAX_CONTINUOUS_GAP_SEC) {
+      gapBands.push({ startT: lastValidT, endT: pt.t });
+      if (currentSeg.length > 0) {
+        segments.push(currentSeg);
+        currentSeg = [];
+      }
+    }
+
+    currentSeg.push({ t: pt.t, v: pt.v });
+    lastValidT = pt.t;
+  }
+  if (currentSeg.length > 0) {
+    segments.push(currentSeg);
+  }
 
   const handleClick = (e: MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -93,7 +127,7 @@ export function TelemetryPlot({
       <div className="telemetry-head">
         <span>{title}</span>
         <span className="mono" style={{ color: accentColor, fontSize: 11 }}>
-          {unit} · click to seek
+          {unit} · tap to seek
         </span>
       </div>
 
@@ -132,6 +166,22 @@ export function TelemetryPlot({
           );
         })}
 
+        {/* Shaded missing/occluded tracking gaps */}
+        {gapBands.map((gap, idx) => {
+          const x1 = xFor(gap.startT);
+          const x2 = xFor(gap.endT);
+          return (
+            <rect
+              key={`gap-${idx}`}
+              x={x1}
+              y={padT}
+              width={Math.max(2, x2 - x1)}
+              height={plotH}
+              fill="rgba(245, 185, 66, 0.14)"
+            />
+          );
+        })}
+
         {/* Toss peak vertical marker */}
         {tossWristPeak.detected && tossWristPeak.timestampSec !== null && (
           <line
@@ -158,15 +208,28 @@ export function TelemetryPlot({
           />
         )}
 
-        {/* Smoothed real data polyline */}
-        <polyline
-          points={polylinePoints}
-          fill="none"
-          stroke={accentColor}
-          strokeWidth="2"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
+        {/* Gap-broken smoothed real data segments */}
+        {segments.map((seg, idx) =>
+          seg.length >= 2 ? (
+            <polyline
+              key={`seg-${idx}`}
+              points={seg.map((p) => `${xFor(p.t).toFixed(1)},${yFor(p.v).toFixed(1)}`).join(' ')}
+              fill="none"
+              stroke={accentColor}
+              strokeWidth="2"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          ) : (
+            <circle
+              key={`pt-${idx}`}
+              cx={xFor(seg[0].t)}
+              cy={yFor(seg[0].v)}
+              r="2.2"
+              fill={accentColor}
+            />
+          ),
+        )}
 
         {/* Live playhead */}
         <line
@@ -199,6 +262,12 @@ export function TelemetryPlot({
           {tMax.toFixed(2)}s
         </text>
       </svg>
+
+      {gapBands.length > 0 && (
+        <div style={{ fontSize: 11, color: 'var(--status-warn)' }}>
+          Shaded amber bands indicate missing tracking gaps (line intentionally broken).
+        </div>
+      )}
     </div>
   );
 }

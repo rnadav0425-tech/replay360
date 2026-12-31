@@ -1,137 +1,110 @@
 # Replay 360 — Independent Review Guide (`REVIEW.md`)
 
-> **For Independent Reviewer (ChatGPT):** Start here. This file summarizes the exact scope, branch, source files, verified test evidence, honest gaps, and critical technical questions for the current milestone.
+> **For Independent Reviewer (ChatGPT):** Start here. This document records the Milestone 1.5 updates on branch `review/m1-serve-timing` (Pull Request #1), including before-and-after regression evidence, frame-ID decoding verification, UI refinements, remaining untested gaps, and the local blind-validation workflow.
 
 ---
 
-## 1. Milestone & Branch Metadata
+## 1. Milestone, Branch & Repository Status
 
-- **Current Milestone:** `Milestone 1 — Tennis Serve Timing Lab (Tossing Wrist Peak vs. Leg Extension Onset)`
-- **Target Base Branch:** `main` (approved milestones only; do not merge without founder approval)
+- **Current Milestone:** `Milestone 1.5 — Detector Reliability, Timestamp Integrity, Athlete UX & Local Blind Validation`
+- **Target Base Branch:** `main` (do not merge without explicit founder approval)
 - **Active Review Branch:** `review/m1-serve-timing`
-- **Repository Visibility Policy:** Private repository (`replay360` or `replay360-app`). Never commit athlete videos, private extracted frames, API keys, or tokens.
-- **Online Preview Status:** Not deployed yet (awaiting founder approval on hosting provider and access controls).
+- **Pull Request:** https://github.com/rnadav0425-tech/replay360/pull/1
+- **Repository Visibility:** **PUBLIC** (`https://github.com/rnadav0425-tech/replay360`). *(Corrected from Milestone 1 docs, which assumed private visibility.)* Personal athlete footage must never be committed to this repository; exports use an explicit allowlist in `scripts/export-sanitized-bundle.mjs`.
+- **Online Preview Status:** Not deployed (no external hosting enabled without founder approval).
 
 ---
 
-## 2. Architecture & Relevant Source Files
+## 2. Before-and-After Regression Results (5 Independent Review Failures)
 
-| Module | File(s) | Responsibility |
+All five synthetic cases identified during independent review were added as permanent Vitest regressions in `tests/serveTimingDetector.test.ts` **before** modifying the detector, executed to confirm reproduction, and then fixed at the algorithmic level:
+
+| # | Regression Scenario | Original M1 Failure (Recorded Before Fix) | Milestone 1.5 Behavior (Verified Passing) |
+| --- | --- | --- | --- |
+| 1 | Tossing wrist occluded (`visibility = 0`) for `±0.31s` around true `1.0s` peak | **FAIL:** Reported `tossWristPeak.detected === true` (high-confidence peak at edge of gap) | **PASS:** Gap-breaking smoothing + occlusion-edge guard returns `detected: false`, `confidence: 'unavailable'`, `unavailableCode: 'peak_occluded_in_gap'`, `timing.available: false` |
+| 2 | Tossing wrist moves continuously downward across clip | **FAIL:** Reported `tossWristPeak.detected === true` at frame 0 | **PASS:** Requires prior upward rise inside contiguous segment -> returns `detected: false`, `timestampSec: null`, `unavailableCode: 'wrist_continuously_descending'` |
+| 3 | Tossing wrist moves continuously upward through final frame | **FAIL:** Reported `tossWristPeak.detected === true` at final frame | **PASS:** Requires post-peak descent or supported deceleration plateau -> returns `detected: false`, `timestampSec: null`, `unavailableCode: 'wrist_still_rising_at_end'` |
+| 4 | Left leg fixed at `118°`, right leg fixed at `174°`, only visibility swaps at `1.30s` | **FAIL:** Composite knee angle jumped `118° -> 174°`, reporting a false high-confidence leg extension | **PASS:** Left & right knees tracked completely independently -> neither leg moves -> returns `detected: false`, `timestampSec: null` |
+| 5 | No-person clip + manual markers placed at `0.90s` & `1.10s` | **FAIL:** Upgraded `status` from `'insufficient_data'` to `'complete'` and stamped `confidence: 'high'` on both markers | **PASS:** Automatic `status` stays `'insufficient_data'`, `no_person_detected` warning preserved, markers use `confidence: 'manual'`, timing provenance is `'manually_marked'` (`200 ms`), and resetting both markers restores exact original state |
+
+---
+
+## 3. Automated Test Suite Results (`npm run test:run`)
+
+- **Total:** `7 test files passed, 41 / 41 tests passed` (Vitest 5.1.2 + jsdom + React Testing Library)
+- **Lint (`npm run lint`):** `0 errors, 0 warnings` (`oxlint src tests scripts`)
+- **Production Build (`npm run build`):**
+  - `prebuild` verified `public/models/pose_landmarker_full.task` against pinned SHA-256 `4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad`.
+  - Verified `dist/models/pose_landmarker_full.task` (`9.0 MB`), `dist/wasm/*` (`27 MB`), and `10` self-hosted `@fontsource` Latin `.woff2` font files (0 external Google Fonts requests).
+
+### Breakdown of New Tests Added in Milestone 1.5
+- `tests/serveTimingDetector.test.ts` (+12 new tests, 22 total):
+  - 5 permanent independent-review regressions above
+  - 7 unseen biomechanical stress tests: multiple plausible tossing peaks (aborted toss + real toss -> `ambiguous_multiple_peaks`), single-leg visibility (`legEvidenceSource: 'right'`), uneven knee bend angles (`132°` front / `106°` back -> `both`), isolated 1-frame knee tracking spike (ignored), long `0.43s` trophy-position pause (detects opening after pause, not at initial bend), second knee bend during landing (prefers serve drive over landing rebound), and too-close-to-tell timing (`"These moments are too close to tell which came first."`).
+- `tests/filtering.test.ts` (+1 new test, 4 total): Confirms Gaussian smoothing never bleeds across a `0.30s` occlusion gap.
+- `tests/frameExtractor.test.ts` (2 tests): Verifies 16×16 luma frame deduplication signatures.
+- `tests/uiWorkflows.test.tsx` (4 React integration tests):
+  - Clean single recovery card on no-person clip (`We couldn't see a player clearly enough`, zero repetitive unavailable cards)
+  - Partial analysis UI (shows supported moment + explains missing moment)
+  - Blind Validation Mode (hides estimates behind blind gate -> marks both -> reveals comparison table & `Copy report`)
+  - Manual override on no-person clip (preserves warning, shows `Manually marked` & `Replay both in slow motion`)
+
+---
+
+## 4. Video Timestamp Investigation & Live Browser QA Evidence
+
+### Root Cause of M1's 48-Frame Inflation
+In Milestone 1, seeking at 40 Hz (`25 ms` steps) on a 1.2s 24 fps clip (~29 source frames) reported `48` analyzed samples (`39.9 Hz`, `25/25/25 ms`) because Chromium reported requested `video.currentTime` positions even when consecutive seeks decoded the same underlying 24 fps frame.
+
+### Live Browser QA Results (Milestone 1.5, Chromium, Production Bundle `dist/`)
+All screenshots in `docs/screenshots/m15-*.png` are authentic live captures (zero fabricated successful serve screenshots):
+
+| Check | Result | Exact Verified Evidence |
 | --- | --- | --- |
-| Domain Types | `src/types/analysis.ts` | Strongly-typed models for video metadata, pose samples, VFR cadence, events, quality issues, overlays |
-| Video Loader | `src/video/videoLoader.ts` | File format/size validation, local `<video>` metadata & aspect extraction, object URL lifecycle |
-| Frame Extractor | `src/video/frameExtractor.ts` | Real decoded frame stepping with actual browser timestamps, VFR deduplication, cooperative yielding, `AbortSignal`, plus automatic sequential `requestVideoFrameCallback` fallback for non-seekable MP4s |
-| Pose Engine | `src/pose/poseEngine.ts`, `src/pose/landmarks.ts` | Self-hosted `@mediapipe/tasks-vision` `PoseLandmarker` (`pose_landmarker_full.task`), single `GET` fetch into `modelAssetBuffer` with in-memory cache, software-WebGL detection (avoids headless GPU decoder crashes), explicit `PoseModelLoadError` with zero fake fallback |
-| Measurements | `src/measurements/filtering.ts`, `src/measurements/geometry.ts` | Time-domain visibility-weighted Gaussian smoother (VFR-safe), irregular-timestamp finite differences, aspect-corrected 2D joint angles, exact `object-fit: contain` viewport coordinate mapping |
-| Serve Timing Detector | `src/analysis/serveTimingDetector.ts`, `src/analysis/pipeline.ts` | Tossing wrist peak detection, knee-flexion trough + leg-extension onset detection, temporal uncertainty quantification, honest gating (`no_person_detected`, `lower_body_unreliable`, `tossing_wrist_unreliable`, `minimal_knee_flexion`, `frame_edge_clipping`), manual override recalculation |
-| Evidence Interpreter | `src/coaching/evidenceInterpreter.ts` | Separates CV measurements from neutral human-readable cards; strictly prevents fabricating faults or coaching prescriptions |
-| Overlay Renderer | `src/visualization/overlayRenderer.ts` | High-DPI `<canvas>` renderer aligned to `computeContainedVideoRect`, context-aware minimal annotations (tossing arm, wrist path, knee angle arcs, reference lines, optional full-pose debug), instant `Hide All` |
-| UI Screens | `src/App.tsx`, `src/components/StartScreen.tsx`, `SetupScreen.tsx`, `ReviewScreen.tsx`, `VideoStage.tsx`, `TelemetryPlot.tsx`, `FilmingGuide.tsx`, `MethodPrivacyScreen.tsx`, `TopNav.tsx`, `BrandLogo.tsx` | Multi-screen dark sports-lab experience (desktop 70/30 split + mobile responsive stack) |
-| Privacy & Hygiene | `src/privacy/privacyGuard.ts`, `scripts/sync-assets.mjs`, `scripts/export-sanitized-bundle.mjs` | Zero-upload guarantees, object-URL revocation, local WASM/model asset sync, sanitized archive fallback |
+| Desktop Start (`1440×900`) & Collapsible `"How to film"` | **PASS** | `"Review your serve"`, `"Choose video"`, `"Record"`, zero `"Milestone 1"` / `"Planned"` cards, upgraded proportional anatomical court SVG illustration, 0 console errors (`docs/screenshots/m15-desktop-start.png`, `m15-desktop-start-guide.png`) |
+| Narrow Phone Start (`375×812`) | **PASS** | `"Choose video"` prominently near top (`y=267px`), `body` width `375px` (`0px` overflow), 0 console errors (`docs/screenshots/m15-mobile-start.png`) |
+| Redesigned Setup Screen (`1440×900`) | **PASS** | Unified draggable trim timeline (`#unified-trim-timeline`, `#trim-handle-start`, `#trim-handle-end`, `Replay selected serve`), Right/Left hand toggle, Blind test checkbox, no movement selector or unused note (`docs/screenshots/m15-desktop-setup.png`) |
+| Controlled **24 fps** Frame-ID Video (`f24s.webm`, `ffprobe` source frames = **24**) | **PASS** | **Before (M1):** 48 samples @ 39.9 Hz. **After (M1.5):** **`Unique frames: 24`**, **`Frame spacing: 42 ms med (41–42)`**, **`Timestamp mode: Media PTS`**, `Player tracked: 0%`, `Device engine: CPU`, 0 console errors on run (`docs/screenshots/m15-desktop-noperson.png`) |
+| Clean No-Person Recovery, Manual Marking, Real Thumbnails, `Show me`, `Replay both` + Live Loop Toggle & Reset | **PASS** | Single recovery card rendered; marking `0.38s` (`Sample 9/24`) and `0.71s` (`Sample 17/24`) extracted real local JPEG thumbnails (`2811` & `2707` chars), displayed `Manually marked` + preserved automatic no-person warning, `Show me` jumped back to `0.38s · Sample 9/24`, `Replay both` + live `Loop` toggle worked while playing, and `Reset` restored `#no-person-card` cleanly (`docs/screenshots/m15-desktop-review-manual.png`) |
+| Model Failure Mode (`/?simulateModelError=1`) | **PASS** | Explicit `#analysis-error-alert`, zero fake fallback (`docs/screenshots/m15-desktop-model-error.png`) |
+| Controlled **30 fps, 60 fps, VFR** & Live Same-Video Re-run in Remote Sandbox Browser | **BLOCKED BY SANDBOX PROXY** | Controlled `f30s.webm` (`30` frames), `f60tiny.webm` (`36` frames), and `fvfrtiny.webm` (`20` frames, `33–67 ms` VFR) were built and verified with `ffprobe`, but the remote browser sandbox returned intermittent HTTP `403 (Forbidden)` on `/models/pose_landmarker_full.task` during the Wave 2 session before analysis could execute. *(Blind Validation UI & reset workflows are verified via React Testing Library in `tests/uiWorkflows.test.tsx`; live multi-rate browser verification on 30/60/VFR + real phone recordings remains to be verified directly on the founder's device.)* |
+| Real Tennis Serve Validation | **BLOCKED (AWAITING FOOTAGE)** | No real filmed serve videos were available in the workspace; no fabricated serve test was substituted. |
 
 ---
 
-## 3. Honest Capability Status
+## 5. Local Blind Validation Workflow (For Founder's Own Serves)
 
-### Implemented & Verified
-- Local video validation & explicit rejection of unsupported, empty, oversized, or undecodable files
-- Portrait/landscape aspect-preserving preview & single-serve start/end trimming
-- Dominant racket hand selection (`Right-Handed` -> tracks left wrist; `Left-Handed` -> tracks right wrist)
-- Self-hosted MediaPipe Pose Landmarker WASM + `pose_landmarker_full.task` loading locally with zero external video uploads
-- Live progress bar, cooperative yielding, `AbortController` cancellation, and session memory/URL cleanup on video replacement
-- Review Lab centerpiece UI: slow motion (`0.1x`, `0.25x`, `0.5x`, `1x`), analyzed-frame stepping, timeline event markers, loop window, zoom/pan, fullscreen, keyboard shortcuts, individual overlay toggles + `Hide All` (`H`), clickable SVG telemetry plots, and manual timestamp override + reset
-- Honest failure/gating paths: no-person video, missing lower body, missing wrist, minimal knee flexion, top-edge clipping, unsupported file, and pose model load failure (`?simulateModelError=1`)
-
-### Implemented — Experimental (Awaiting Real Serve Footage Validation)
-- **Tossing wrist peak & leg extension onset thresholds** (`src/analysis/serveTimingDetector.ts`):
-  - Verified mathematically on controlled synthetic biomechanical trajectories (both `leg_after_toss_peak` and `leg_before_toss_peak`, left/right hand, VFR timestamps, occlusions).
-  - **NOT YET validated on real filmed tennis serves** because no real serve videos were available in the workspace during Milestone 1. Real-world threshold calibration (e.g., `MIN_KNEE_FLEXION_EXTENSION_DEG = 10`, `KNEE_EXTENSION_VELOCITY_THRESHOLD = 22 deg/s`, `MIN_WRIST_RISE_EXCURSION = 0.08`) is required in Milestone 2 using real footage.
-
-### Unfinished / Intentionally Not Built Yet
-- Personalized coaching feedback, fault diagnosis, and drill prescriptions
-- Technique scoring (explicitly withheld until a validated methodology exists)
-- Tennis ball tracking and racket-head tracking (requires dedicated CV models beyond human pose landmarks)
-- Synchronized side-by-side serve comparison
-- Long-term athlete memory / progress history
-- Other tennis strokes (forehand, backhand, volley) and other sports
+To validate Replay 360 honestly on real serves without uploading personal footage to GitHub:
+1. Run Replay 360 locally (`npm install && npm run setup:assets && npm run dev`) or open it on your computer/phone on your local network (`npm run dev -- --host`).
+2. Keep your practice clips **outside** this Git repo (or inside `.gitignore`-excluded `local-test-videos/`).
+3. Record or select **3 short clips**:
+   - **Clip 1:** Clearly visible open side-view serve (full body from shoes to headroom above tossing hand, ideally 60 fps).
+   - **Clip 2:** A second clearly visible side-view serve with noticeably different timing (e.g., earlier knee drive or higher/slower toss).
+   - **Clip 3:** One intentionally difficult clip where the tossing wrist or legs are partly blocked, cropped, or leave the frame.
+4. On the **Trim** screen, check **"Mark moments first (blind test)"**, trim to one serve, and tap **Analyze serve**.
+5. Before seeing Replay 360’s estimates, scrub/step to where you visually see **"Tossing hand at its highest"** and **"Knees begin to straighten"** and tap **Mark**.
+6. Tap **Reveal estimate & compare**, classify whether any mismatch was a **detector error on clear footage** or **ambiguous footage / occlusion**, and tap **Copy report** to paste the sanitized text-only Markdown summary (zero video bytes!) into chat or review notes.
 
 ---
 
-## 4. Actual Test Results (Milestone 1)
-
-### A. Automated Unit & Edge-Case Tests (`npm run test:run`)
-- **Result:** `5 test files passed, 22 / 22 tests passed` (Vitest 5.1.2 + jsdom)
-- `tests/filtering.test.ts` (3/3): VFR null-gap preservation, exact derivative on irregular timestamps, median calculation
-- `tests/geometry.test.ts` (3/3): Aspect-corrected 90° and 180° joint angles on 16:9 frames; portrait-in-landscape pillarbox & landscape-in-portrait letterbox projection
-- `tests/serveTimingDetector.test.ts` (10/10):
-  - Leg extension AFTER toss wrist peak -> `leg_after_toss_peak`, positive `deltaMs > 200`
-  - Leg extension BEFORE toss wrist peak -> `leg_before_toss_peak`, negative `deltaMs < -200` (proves changing movement timing changes output)
-  - Left-handed player -> tracks right tossing wrist
-  - Variable frame rate (`18ms / 52ms / 28ms` intervals) -> flags `isVariableCadence: true`, detects both events cleanly
-  - No person (`landmarks: []`) -> `insufficient_data`, `no_person_detected`, `deltaMs: null`
-  - Missing lower body -> `partial`, `lower_body_unreliable`, refuses to fabricate leg extension
-  - Missing tossing wrist -> `partial`, `tossing_wrist_unreliable`, refuses to fabricate toss peak
-  - Minimal knee flexion (`4°` bend) -> flags `minimal_knee_flexion`, refuses to hallucinate onset
-  - Top-edge wrist clipping (`y = 0.015`) -> flags `frame_edge_clipping`
-  - Manual user override + reset -> updates `origin: 'user_adjusted'`, flips `deltaMs`, resets cleanly to auto
-- `tests/videoLoader.test.ts` (4/4): Rejects `.txt` / `.jpg`, rejects 0-byte file, rejects >500 MB file, accepts valid MP4 & empty-MIME mobile `.MOV`
-- `tests/poseEngine.test.ts` (2/2): Throws `PoseModelLoadError` on simulated failure and on HTTP 404 model fetch without fake fallback
-
-### B. Build & Lint
-- `npm run lint` (`oxlint src tests scripts`): **0 errors, 0 warnings**
-- `npm run build` (`tsc -b && vite build`): **Clean build** (`dist/assets/index-*.js`, `490.10 kB` / `149.08 kB` gzip)
-
-### C. Live Browser QA Verification (`http://localhost:5173`, Chromium)
-All screenshots below are sanitized non-identifying synthetic/UI captures saved in `docs/screenshots/`:
-
-1. **Desktop Start Screen (`1440×900`) — PASS:** Clean dark sports-lab layout, Replay 360 SVG logo, drag-and-drop upload, illustrated SVG filming guide, honest scope strip, 0 console errors. (`docs/screenshots/m1-desktop-start.png`)
-2. **Unsupported File (`unsupported_sample.txt`) — PASS:** Rejected immediately with `#upload-error-alert` (`Unsupported file format`), stayed on Start screen, zero fake output.
-3. **Multi-Frame Synthetic No-Person Video (`empty_court_small.webm`, 1.2s, 24fps VP8) — PASS:**
-   - Real MediaPipe Pose Landmarker (`Full, Float16`, `CPU` WASM delegate) ran locally across **48 decoded frames** (`39.9 Hz` effective rate, `±25 ms` uncertainty, `Frame dt 25/25/25 ms`).
-   - Reported **0% (0 of 48)** pose tracked, displayed `#insufficient-data-banner` ("No athlete reliably detected in this footage"), produced zero fake numbers or coaching advice, and `Next` frame-stepping advanced cleanly (`Frame 1/48 -> 2/48 -> 3/48`).
-   - Manual override (`#btn-override-toss`) updated `Tossing Wrist Peak` immediately to `User-adjusted` and rendered the `T` timeline marker.
-   - 0 console errors. (`docs/screenshots/m1-desktop-setup.png`, `docs/screenshots/m1-desktop-review-noperson.png`, `docs/screenshots/m1-desktop-measurements.png`)
-4. **Pose Model Load Failure (`/?simulateModelError=1`) — PASS:** Displayed explicit `#analysis-error-alert` explaining model failure with zero fake fallback. (`docs/screenshots/m1-desktop-model-error.png`)
-5. **Method & Privacy Screen — PASS:** Rendered local CV pipeline, privacy guarantees, and honest status matrix cleanly. (`docs/screenshots/m1-desktop-method.png`)
-6. **Mobile Layout (`390×844`) — PASS (after bug fix):** Initial QA caught header nav horizontal overflow (`Method & Privacy` clipped at `x=422px`). Fixed in `src/styles/theme.css` using a clean 2-row responsive studio header; re-verified `375px` body width with zero horizontal overflow. (`docs/screenshots/m1-mobile-start.png`)
-
-### D. Real Runtime Bugs Caught & Fixed During Live QA
-1. **Mobile header overflow (`390×844`):** Fixed via 2-row responsive flex-wrap header below `760px`.
-2. **Model preflight `HEAD` HTTP 403:** Replaced `HEAD` preflight with a single standard `GET` fetch into `modelAssetBuffer` + HTML-fallback size guard + in-memory cache across runs.
-3. **Software-WebGL GPU crash & single-keyframe MP4 demuxer seek error:** Added `hasHardwareWebGL2()` software-renderer guard (routing SwiftShader/llvmpipe cleanly to CPU WASM) and added a sequential `requestVideoFrameCallback` playback fallback in `src/video/frameExtractor.ts` whenever random demuxer seeking fails.
-
----
-
-## 5. Known Limitations & Gaps to Validate Next
-1. **No real tennis serve footage tested yet** — automated thresholds and MediaPipe tracking stability under real serve motion blur, outdoor sun/shadows, and clothing occlusion have not yet been validated on real human serves.
-2. **External font stylesheet in `index.html`:** Currently loads Google Fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`) on initial page load (zero video data is ever sent, and system fallbacks exist, though self-hosting font files is an easy future hardening step for strict zero-third-party-origin environments).
-3. **Single-keyframe MP4 seeking in headless Linux Chromium:** Verified that multi-keyframe WebM/MP4 clips decode cleanly across all frames; real iPhone/Android MP4s/MOVs should be tested across Safari iOS, Chrome Android, and desktop Chrome/Safari in Milestone 2.
-
----
-
-## 6. How to Reproduce Locally
-```bash
-npm install
-npm run setup:assets
-npm run test:run
-npm run lint
-npm run build
-npm run dev
-```
-1. Open `http://localhost:5173`.
-2. Upload an unsupported `.txt` file -> confirm clear rejection on Start screen.
-3. Open `http://localhost:5173/?simulateModelError=1`, upload any MP4/WebM, click **Analyze Serve Locally** -> confirm explicit error with no fake fallback.
-4. Open `http://localhost:5173`, upload a real side-view tennis serve video (or empty-court video), trim around one serve, pick dominant hand, click **Analyze Serve Locally**, and inspect **Observations**, **Measurements**, and **Adjust & Verify**.
+## 6. Key Source Files Updated in Milestone 1.5
+- `src/types/analysis.ts`
+- `src/measurements/filtering.ts`
+- `src/analysis/serveTimingDetector.ts`
+- `src/analysis/pipeline.ts`
+- `src/video/frameExtractor.ts`
+- `src/pose/poseEngine.ts`
+- `src/coaching/evidenceInterpreter.ts`
+- `src/visualization/overlayRenderer.ts`
+- `src/components/StartScreen.tsx`, `SetupScreen.tsx`, `ReviewScreen.tsx`, `VideoStage.tsx`, `TelemetryPlot.tsx`, `FilmingGuide.tsx`, `TopNav.tsx`, `MethodPrivacyScreen.tsx`
+- `src/App.tsx`, `src/main.tsx`, `src/styles/theme.css`, `index.html`
+- `scripts/sync-assets.mjs`, `scripts/export-sanitized-bundle.mjs`
+- `tests/serveTimingDetector.test.ts`, `tests/filtering.test.ts`, `tests/frameExtractor.test.ts`, `tests/uiWorkflows.test.tsx`, `tests/setup.ts`
 
 ---
 
 ## 7. Specific Questions for Independent Reviewer (ChatGPT)
-1. **Signal Processing & Biomechanics (`src/analysis/serveTimingDetector.ts`, `src/measurements/filtering.ts`):**
-   - Are there edge cases in `detectTossingWristPeak` (e.g., player raising the tossing arm twice during a routine, or trophy pause vs. active lift) that could pick the wrong peak on real serve videos?
-   - In `detectLegExtensionOnset`, is the combination of knee-angle opening velocity (`>= 22 deg/s`) and rise-from-trough (`>= 2.5 deg`) sufficiently robust against pinpoint-stance foot slides or slight camera sway, or should we fuse hip-midpoint upward velocity into the onset confirmation?
-2. **Coordinate Alignment (`src/measurements/geometry.ts`, `src/visualization/overlayRenderer.ts`):**
-   - Are there any edge cases with rotated portrait mobile videos (EXIF/track rotation metadata in iOS `.MOV` files) where `video.videoWidth/videoHeight` vs canvas `drawImage` orientation could diverge across Safari and Chrome?
-3. **Frame Extraction (`src/video/frameExtractor.ts`):**
-   - Does the seek-first + `requestVideoFrameCallback` fallback design have any subtle race conditions on Safari iOS or high-frame-rate (120fps / 240fps) slow-motion clips?
-4. **Privacy & Honesty Audit:**
-   - Do any UI strings, observation cards, or error paths overstate certainty, imply causality, or leak user video/note data externally?
+1. **Wrist Peak Morphology & Ambiguity (`src/analysis/serveTimingDetector.ts`):** Do the rise/descent/plateau criteria (`MIN_WRIST_RISE_BEFORE_PEAK = 0.06`, `MIN_WRIST_DESCENT_AFTER_PEAK = 0.022`, `MIN_PLATEAU_DURATION_SEC = 0.08`) and occlusion-gap edge checks have any remaining blind spots on real serves (for instance, a very fast straight-arm trophy hold followed immediately by arm drop)?
+2. **Independent Per-Leg Knee Tracking (`detectSingleLegExtension`):** Are there realistic serve stances (pinpoint slide-up vs. platform stance) where the front and back knees begin opening more than `0.18s` apart, and how should single-leg vs. dual-leg selection behave there?
+3. **Frame Extraction (`src/video/frameExtractor.ts`):** Does pausing and resuming inside `requestVideoFrameCallback` introduce any timing or playback quirks on iOS Safari (particularly 60fps/120fps `.MOV` recordings), and is the fallback trigger (`uniqueDecodedFrameCount < 4 || decodingIncomplete`) well-calibrated?
+4. **Public Repo & Allowlist Hygiene:** Are there any remaining privacy leaks, overly broad claims, or build/asset reproducibility risks on a public repository?

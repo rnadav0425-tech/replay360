@@ -6,33 +6,47 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const outDir = path.join(rootDir, 'exports');
-const outFile = path.join(outDir, 'replay360-m1-sanitized.tar.gz');
+const outFile = path.join(outDir, 'replay360-source-bundle.tar.gz');
 
-fs.mkdirSync(outDir, { recursive: true });
-
-const excludes = [
-  'node_modules',
-  'dist',
-  'exports',
-  'public/wasm',
-  'public/models',
-  'local-test-videos',
-  'private-footage',
-  '.git',
-  '*.mp4',
-  '*.mov',
-  '*.MOV',
-  '*.webm',
-  '*.m4v',
-  '.env',
-  '.env.*',
+/**
+ * Explicit allowlist of approved repository source, test, config, and documentation paths.
+ * Never relies on an exclusion blacklist, preventing untracked personal videos, private notes,
+ * or environment files from ever entering an exported archive.
+ */
+const APPROVED_PATHS = [
+  '.gitignore',
+  '.oxlintrc.json',
+  'ANALYSIS.md',
+  'CHANGELOG.md',
+  'PROJECT_BRIEF.md',
+  'README.md',
+  'REVIEW.md',
+  'index.html',
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'tsconfig.app.json',
+  'tsconfig.node.json',
+  'vite.config.ts',
+  'public/favicon.svg',
+  'scripts/sync-assets.mjs',
+  'scripts/export-sanitized-bundle.mjs',
+  'src',
+  'tests',
+  'docs/screenshots',
 ];
 
-const args = ['-czf', outFile, ...excludes.flatMap((ex) => ['--exclude', ex]), '.'];
+const existingApproved = APPROVED_PATHS.filter((relPath) =>
+  fs.existsSync(path.join(rootDir, relPath)),
+);
 
-execFileSync('tar', args, { cwd: rootDir, stdio: 'inherit' });
+fs.mkdirSync(outDir, { recursive: true });
+execFileSync('tar', ['-czf', outFile, ...existingApproved], {
+  cwd: rootDir,
+  stdio: 'inherit',
+});
 
 const stat = fs.statSync(outFile);
 console.log(
-  `[export-sanitized] Created ${outFile} (${(stat.size / 1024).toFixed(1)} KB) — zero videos, zero secrets, zero binaries.`,
+  `[export-allowlist] Created ${outFile} (${(stat.size / 1024).toFixed(1)} KB) from ${existingApproved.length} explicitly allowlisted paths.`,
 );

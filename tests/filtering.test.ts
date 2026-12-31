@@ -35,4 +35,17 @@ describe('VFR time-domain filtering', () => {
     expect(computeMedian([33, 16, 50])).toBe(33);
     expect(computeMedian([10, 20, 30, 40])).toBe(25);
   });
+
+  it('never smooths across an occlusion gap larger than maxGapSec', () => {
+    const samples = [
+      { timestampSec: 0.0, value: 0.2, weight: 1 },
+      { timestampSec: 0.03, value: 0.2, weight: 1 },
+      // 0.30s occlusion gap
+      { timestampSec: 0.33, value: 0.8, weight: 1 },
+      { timestampSec: 0.36, value: 0.8, weight: 1 },
+    ];
+    const smoothed = smoothTimeSeriesGaussian(samples, 0.08, 0.4, 0.14);
+    expect(smoothed[1]!).toBeCloseTo(0.2, 5);
+    expect(smoothed[2]!).toBeCloseTo(0.8, 5);
+  });
 });

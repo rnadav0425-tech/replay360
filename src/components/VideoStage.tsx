@@ -33,9 +33,17 @@ interface VideoStageProps {
   analysis: ServeTimingAnalysis;
   focus: ObservationFocus;
   currentTimeSec: number;
-  seekRequest: { timestampSec: number; nonce: number; pause?: boolean } | null;
+  overlayVisibility: OverlayVisibility;
+  hideAutomaticMarkers?: boolean;
+  seekRequest: {
+    timestampSec: number;
+    nonce: number;
+    pause?: boolean;
+    playLoopWindow?: boolean;
+  } | null;
   onTimeChange: (timestampSec: number) => void;
   onSelectFocus: (focus: ObservationFocus) => void;
+  onToggleMasterOverlay: () => void;
 }
 
 const SPEED_OPTIONS = [0.1, 0.25, 0.5, 1] as const;
@@ -45,9 +53,12 @@ export function VideoStage({
   analysis,
   focus,
   currentTimeSec,
+  overlayVisibility,
+  hideAutomaticMarkers = false,
   seekRequest,
   onTimeChange,
   onSelectFocus,
+  onToggleMasterOverlay,
 }: VideoStageProps) {
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -64,34 +75,39 @@ export function VideoStage({
   const panStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
 
-  const [overlay, setOverlay] = useState<OverlayVisibility>({
-    masterVisible: true,
-    showTossingArm: true,
-    showWristTrajectory: true,
-    showLegAngles: true,
-    showReferenceLines: true,
-    showFullPoseDebug: false,
-  });
-
-  // Compute loop boundaries around the detected events (or full trim window)
+  // Compute loop window spanning both detected moments with generous lead-in/out (~0.35s)
   const loopBounds = useMemo(() => {
     const tToss = analysis.tossWristPeak.timestampSec;
     const tLeg = analysis.legExtensionOnset.timestampSec;
     if (tToss !== null && tLeg !== null) {
-      const lo = Math.max(analysis.trimWindow.startSec, Math.min(tToss, tLeg) - 0.3);
-      const hi = Math.min(analysis.trimWindow.endSec, Math.max(tToss, tLeg) + 0.35);
-      if (hi - lo >= 0.2) {
+      const lo = Math.max(analysis.trimWindow.startSec, Math.min(tToss, tLeg) - 0.35);
+      const hi = Math.min(analysis.trimWindow.endSec, Math.max(tToss, tLeg) + 0.38);
+      if (hi - lo >= 0.25) {
         return { startSec: lo, endSec: hi };
       }
     }
     return analysis.trimWindow;
-  }, [analysis.tossWristPeak.timestampSec, analysis.legExtensionOnset.timestampSec, analysis.trimWindow]);
+  }, [
+    analysis.tossWristPeak.timestampSec,
+    analysis.legExtensionOnset.timestampSec,
+    analysis.trimWindow,
+  ]);
+
+  const loopBoundsRef = useRef(loopBounds);
+  const loopEventsRef = useRef(loopEvents);
+  const trimWindowRef = useRef(analysis.trimWindow);
+  useEffect(() => {
+    loopBoundsRef.current = loopBounds;
+    loopEventsRef.current = loopEvents;
+    trimWindowRef.current = analysis.trimWindow;
+  }, [loopBounds, loopEvents, analysis.trimWindow]);
 
   const currentFrameIdx = useMemo(
     () => findNearestFrameIndex(analysis.frames, currentTimeSec),
     [analysis.frames, currentTimeSec],
   );
-  const currentFrame = currentFrameIdx !== null ? analysis.frames[currentFrameIdx] ?? null : null;
+  const currentFrame =
+    currentFrameIdx !== null ? analysis.frames[currentFrameIdx] ?? null : null;
 
   // Observe viewport size changes (desktop resize, mobile rotate, fullscreen)
   useEffect(() => {
@@ -111,6 +127,10 @@ export function VideoStage({
     const canvas = canvasRef.current;
     if (!canvas || viewportSize.width === 0 || viewportSize.height === 0) return;
 
+    const effectiveVisibility: OverlayVisibility = hideAutomaticMarkers
+      ? { ...overlayVisibility, masterVisible: false }
+      : overlayVisibility;
+
     renderAnalysisOverlay({
       canvas,
       containerWidth: viewportSize.width,
@@ -120,11 +140,20 @@ export function VideoStage({
       analysis,
       currentFrame,
       focus,
-      visibility: overlay,
+      visibility: effectiveVisibility,
     });
-  }, [viewportSize, video.width, video.height, analysis, currentFrame, focus, overlay]);
+  }, [
+    viewportSize,
+    video.width,
+    video.height,
+    analysis,
+    currentFrame,
+    focus,
+    overlayVisibility,
+    hideAutomaticMarkers,
+  ]);
 
-  // Apply playback rate
+  // Apply playback rate live
   useEffect(() => {
     const el = videoRef.current;
     if (el) {
@@ -132,21 +161,33 @@ export function VideoStage({
     }
   }, [playbackRate]);
 
-  // Handle imperative seek requests from right panel cards or telemetry charts
+  // Handle imperative seek or "Replay both" slow-mo loop requests cleanly
   useEffect(() => {
     if (!seekRequest) return;
     const el = videoRef.current;
-    const clamped = Math.max(0, Math.min(video.durationSec, seekRequest.timestampSec));
-    if (el) {
-      if (seekRequest.pause && !el.paused) {
-        el.pause();
-      }
-      el.currentTime = clamped;
+    if (!el) return;
+
+    if (seekRequest.playLoopWindow) {
+      loopEventsRef.current = true;
+      el.playbackRate = 0.25;
+      const start = loopBoundsRef.current.startSec;
+      el.currentTime = start;
+      onTimeChange(start);
+      void el.play().catch(() => {
+        // Autoplay restriction fallback if triggered without user gesture
+      });
+      return;
     }
+
+    const clamped = Math.max(0, Math.min(video.durationSec, seekRequest.timestampSec));
+    if (seekRequest.pause && !el.paused) {
+      el.pause();
+    }
+    el.currentTime = clamped;
     onTimeChange(clamped);
   }, [seekRequest, video.durationSec, onTimeChange]);
 
-  // Sync playhead smoothly via rAF while playing, enforcing trim or event loop bounds
+  // Smooth rAF playhead sync that cleanly honors loop toggling EVEN WHILE ALREADY PLAYING
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
@@ -154,13 +195,13 @@ export function VideoStage({
     let rafId = 0;
     const tick = () => {
       if (!el.paused) {
-        const bounds = loopEvents ? loopBounds : analysis.trimWindow;
-        if (el.currentTime >= bounds.endSec - 0.008) {
-          if (loopEvents) {
+        const bounds = loopEventsRef.current ? loopBoundsRef.current : trimWindowRef.current;
+        if (el.currentTime >= bounds.endSec - 0.01) {
+          if (loopEventsRef.current) {
             el.currentTime = bounds.startSec;
           } else {
             el.pause();
-            setIsPlaying(false);
+            return;
           }
         }
         onTimeChange(el.currentTime);
@@ -190,7 +231,7 @@ export function VideoStage({
       el.removeEventListener('pause', onPause);
       el.removeEventListener('seeked', onSeeked);
     };
-  }, [loopEvents, loopBounds, analysis.trimWindow, onTimeChange]);
+  }, [onTimeChange]);
 
   const seekTo = useCallback(
     (t: number, pauseFirst: boolean = false) => {
@@ -211,18 +252,20 @@ export function VideoStage({
     const el = videoRef.current;
     if (!el) return;
     if (el.paused) {
-      const bounds = loopEvents ? loopBounds : analysis.trimWindow;
+      const bounds = loopEventsRef.current ? loopBoundsRef.current : trimWindowRef.current;
       if (el.currentTime < bounds.startSec || el.currentTime >= bounds.endSec - 0.03) {
         el.currentTime = bounds.startSec;
       }
       el.playbackRate = playbackRate;
-      void el.play();
+      void el.play().catch(() => {
+        // Ignore browser play rejection
+      });
     } else {
       el.pause();
     }
-  }, [loopEvents, loopBounds, analysis.trimWindow, playbackRate]);
+  }, [playbackRate]);
 
-  const stepAnalyzedFrame = useCallback(
+  const stepAnalyzedSample = useCallback(
     (delta: -1 | 1) => {
       if (analysis.frames.length === 0) return;
       const idx = currentFrameIdx ?? 0;
@@ -234,12 +277,12 @@ export function VideoStage({
 
   const replayFromStart = useCallback(() => {
     const el = videoRef.current;
-    const bounds = loopEvents ? loopBounds : analysis.trimWindow;
     if (!el) return;
+    const bounds = loopEventsRef.current ? loopBoundsRef.current : trimWindowRef.current;
     el.currentTime = bounds.startSec;
     el.playbackRate = playbackRate;
-    void el.play();
-  }, [loopEvents, loopBounds, analysis.trimWindow, playbackRate]);
+    void el.play().catch(() => {});
+  }, [playbackRate]);
 
   const toggleFullscreen = useCallback(() => {
     const el = stageWrapperRef.current;
@@ -251,7 +294,7 @@ export function VideoStage({
     }
   }, []);
 
-  // Keyboard shortcuts (ignored when typing in inputs/textareas)
+  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -267,12 +310,12 @@ export function VideoStage({
         togglePlay();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        stepAnalyzedFrame(-1);
+        stepAnalyzedSample(-1);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        stepAnalyzedFrame(1);
+        stepAnalyzedSample(1);
       } else if (e.key.toLowerCase() === 'h') {
-        setOverlay((prev) => ({ ...prev, masterVisible: !prev.masterVisible }));
+        onToggleMasterOverlay();
       } else if (e.key.toLowerCase() === 'l') {
         setLoopEvents((prev) => !prev);
       } else if (e.key.toLowerCase() === 'r') {
@@ -292,14 +335,14 @@ export function VideoStage({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [togglePlay, stepAnalyzedFrame, replayFromStart, toggleFullscreen]);
+  }, [togglePlay, stepAnalyzedSample, onToggleMasterOverlay, replayFromStart, toggleFullscreen]);
 
   // Timeline pointer scrubbing
   const scrubFromClientX = (clientX: number) => {
     const rail = timelineRef.current;
     if (!rail) return;
     const rect = rail.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
     const span = Math.max(0.05, analysis.trimWindow.endSec - analysis.trimWindow.startSec);
     seekTo(analysis.trimWindow.startSec + frac * span, true);
   };
@@ -315,7 +358,7 @@ export function VideoStage({
     scrubFromClientX(e.clientX);
   };
 
-  // Zoom & Pan interactions
+  // Zoom & Pan
   const adjustZoom = (nextZoom: number) => {
     const clamped = Math.max(1, Math.min(3, Number(nextZoom.toFixed(2))));
     setZoom(clamped);
@@ -353,110 +396,22 @@ export function VideoStage({
 
   const playheadPct = pctInTrim(currentTimeSec);
   const tossPct =
-    analysis.tossWristPeak.detected && analysis.tossWristPeak.timestampSec !== null
+    !hideAutomaticMarkers &&
+    analysis.tossWristPeak.detected &&
+    analysis.tossWristPeak.timestampSec !== null
       ? pctInTrim(analysis.tossWristPeak.timestampSec)
       : null;
   const legPct =
-    analysis.legExtensionOnset.detected && analysis.legExtensionOnset.timestampSec !== null
+    !hideAutomaticMarkers &&
+    analysis.legExtensionOnset.detected &&
+    analysis.legExtensionOnset.timestampSec !== null
       ? pctInTrim(analysis.legExtensionOnset.timestampSec)
       : null;
 
+  const approxTag = analysis.cadence.timestampPrecision === 'approximate_seek' ? '~' : '';
+
   return (
     <div ref={stageWrapperRef} className="video-workspace">
-      {/* Top overlay toggle bar */}
-      <div className="stage-toolbar">
-        <div className="overlay-toggles" role="group" aria-label="Diagram overlay controls">
-          <button
-            id="btn-toggle-all-overlays"
-            type="button"
-            className="toggle-chip"
-            data-active={!overlay.masterVisible}
-            onClick={() =>
-              setOverlay((prev) => ({ ...prev, masterVisible: !prev.masterVisible }))
-            }
-            title="Hide or show all annotations (Shortcut: H)"
-          >
-            {overlay.masterVisible ? <Eye size={13} /> : <EyeOff size={13} />}
-            <span>{overlay.masterVisible ? 'Hide All (H)' : 'Overlays Hidden (H)'}</span>
-          </button>
-
-          <button
-            id="btn-toggle-toss-arm"
-            type="button"
-            className="toggle-chip"
-            data-active={overlay.masterVisible && overlay.showTossingArm}
-            disabled={!overlay.masterVisible}
-            onClick={() => setOverlay((p) => ({ ...p, showTossingArm: !p.showTossingArm }))}
-          >
-            <span className="toggle-chip-dot" style={{ background: 'var(--accent-lime)' }} />
-            <span>Tossing Arm</span>
-          </button>
-
-          <button
-            id="btn-toggle-wrist-path"
-            type="button"
-            className="toggle-chip"
-            data-active={overlay.masterVisible && overlay.showWristTrajectory}
-            disabled={!overlay.masterVisible}
-            onClick={() =>
-              setOverlay((p) => ({ ...p, showWristTrajectory: !p.showWristTrajectory }))
-            }
-          >
-            <span>Wrist Path</span>
-          </button>
-
-          <button
-            id="btn-toggle-leg-angles"
-            type="button"
-            className="toggle-chip"
-            data-active={overlay.masterVisible && overlay.showLegAngles}
-            disabled={!overlay.masterVisible}
-            onClick={() => setOverlay((p) => ({ ...p, showLegAngles: !p.showLegAngles }))}
-          >
-            <span className="toggle-chip-dot" style={{ background: 'var(--accent-cyan)' }} />
-            <span>Knee Angles</span>
-          </button>
-
-          <button
-            id="btn-toggle-ref-lines"
-            type="button"
-            className="toggle-chip"
-            data-active={overlay.masterVisible && overlay.showReferenceLines}
-            disabled={!overlay.masterVisible}
-            onClick={() =>
-              setOverlay((p) => ({ ...p, showReferenceLines: !p.showReferenceLines }))
-            }
-          >
-            <span>Ref Lines</span>
-          </button>
-
-          <button
-            id="btn-toggle-full-pose"
-            type="button"
-            className="toggle-chip"
-            data-active={overlay.masterVisible && overlay.showFullPoseDebug}
-            disabled={!overlay.masterVisible}
-            onClick={() =>
-              setOverlay((p) => ({ ...p, showFullPoseDebug: !p.showFullPoseDebug }))
-            }
-            title="Optional verification layer showing full MediaPipe skeleton"
-          >
-            <span>Full Pose</span>
-          </button>
-        </div>
-
-        <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-          Focus:{' '}
-          <strong style={{ color: 'var(--text-primary)' }}>
-            {focus === 'timing'
-              ? 'Synchronized Timing'
-              : focus === 'toss_peak'
-                ? 'Toss Wrist Peak'
-                : 'Leg Extension'}
-          </strong>
-        </span>
-      </div>
-
       {/* Main video + aligned canvas viewport */}
       <div
         ref={viewportRef}
@@ -486,26 +441,33 @@ export function VideoStage({
           <canvas ref={canvasRef} id="review-overlay-canvas" className="stage-canvas" />
         </div>
 
-        {/* Crisp minimal live telemetry HUD */}
+        {/* Clean minimal timestamp HUD (distinguishes analyzed samples from source frames) */}
         <div className="stage-hud-readout" aria-live="off">
-          <span>{currentTimeSec.toFixed(3)}s</span>
+          <span>
+            {approxTag}
+            {currentTimeSec.toFixed(2)}s
+          </span>
           <span style={{ color: 'var(--text-muted)' }}>·</span>
           <span style={{ color: 'var(--text-secondary)' }}>
-            Frame {currentFrameIdx !== null ? currentFrameIdx + 1 : 0}/{analysis.frames.length}
+            Sample {currentFrameIdx !== null ? currentFrameIdx + 1 : 0}/{analysis.frames.length}
           </span>
-          {currentFrame?.compositeKneeAngleDeg !== null &&
-            currentFrame?.compositeKneeAngleDeg !== undefined && (
-              <>
-                <span style={{ color: 'var(--text-muted)' }}>·</span>
-                <span style={{ color: 'var(--accent-cyan)' }}>
-                  Knee {Math.round(currentFrame.compositeKneeAngleDeg)}°
-                </span>
-              </>
-            )}
         </div>
 
-        {/* Zoom & fullscreen controls */}
+        {/* Clean right corner controls: Hide markings + Zoom + Fullscreen */}
         <div className="stage-zoom-controls">
+          {!hideAutomaticMarkers && (
+            <button
+              id="btn-toggle-all-overlays"
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{ height: 28, padding: '0 8px', fontSize: 11.5 }}
+              onClick={onToggleMasterOverlay}
+              title="Show or hide diagram markings (H)"
+            >
+              {overlayVisibility.masterVisible ? <Eye size={13} /> : <EyeOff size={13} />}
+              <span>{overlayVisibility.masterVisible ? 'Hide' : 'Show'}</span>
+            </button>
+          )}
           <button
             id="btn-zoom-out"
             type="button"
@@ -517,7 +479,10 @@ export function VideoStage({
           >
             <ZoomOut size={14} />
           </button>
-          <span className="mono" style={{ fontSize: 11, padding: '0 4px', color: 'var(--text-secondary)' }}>
+          <span
+            className="mono"
+            style={{ fontSize: 11, padding: '0 3px', color: 'var(--text-secondary)' }}
+          >
             {zoom.toFixed(1)}x
           </span>
           <button
@@ -536,7 +501,7 @@ export function VideoStage({
             type="button"
             className="btn btn-icon btn-ghost"
             onClick={toggleFullscreen}
-            title="Toggle fullscreen (Shortcut: F)"
+            title="Fullscreen (F)"
             aria-label="Toggle fullscreen"
           >
             <Maximize2 size={14} />
@@ -579,7 +544,7 @@ export function VideoStage({
                 type="button"
                 className="timeline-marker timeline-marker-toss"
                 style={{ left: `${tossPct}%` }}
-                title={`Tossing Wrist Peak (${analysis.tossWristPeak.timestampSec?.toFixed(3)}s)`}
+                title={`Tossing hand highest (${analysis.tossWristPeak.timestampSec?.toFixed(2)}s)`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectFocus('toss_peak');
@@ -598,7 +563,7 @@ export function VideoStage({
                 type="button"
                 className="timeline-marker timeline-marker-leg"
                 style={{ left: `${legPct}%` }}
-                title={`Leg Extension Onset (${analysis.legExtensionOnset.timestampSec?.toFixed(3)}s)`}
+                title={`Knees begin to straighten (${analysis.legExtensionOnset.timestampSec?.toFixed(2)}s)`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectFocus('leg_extension');
@@ -607,7 +572,7 @@ export function VideoStage({
                   }
                 }}
               >
-                L
+                K
               </button>
             )}
 
@@ -632,9 +597,9 @@ export function VideoStage({
               id="btn-step-prev"
               type="button"
               className="btn btn-sm"
-              onClick={() => stepAnalyzedFrame(-1)}
-              title="Previous analyzed frame (←)"
-              aria-label="Previous analyzed frame"
+              onClick={() => stepAnalyzedSample(-1)}
+              title="Previous analyzed sample (←)"
+              aria-label="Previous analyzed sample"
             >
               <ChevronLeft size={14} />
               <span>Prev</span>
@@ -644,9 +609,9 @@ export function VideoStage({
               id="btn-step-next"
               type="button"
               className="btn btn-sm"
-              onClick={() => stepAnalyzedFrame(1)}
-              title="Next analyzed frame (→)"
-              aria-label="Next analyzed frame"
+              onClick={() => stepAnalyzedSample(1)}
+              title="Next analyzed sample (→)"
+              aria-label="Next analyzed sample"
             >
               <span>Next</span>
               <ChevronRight size={14} />
@@ -657,31 +622,33 @@ export function VideoStage({
               type="button"
               className="btn btn-sm"
               onClick={replayFromStart}
-              title="Replay serve segment (R)"
+              title="Replay serve (R)"
             >
               <RotateCcw size={13} />
               <span>Replay</span>
             </button>
 
-            <button
-              id="btn-loop-events"
-              type="button"
-              className="btn btn-sm"
-              style={
-                loopEvents
-                  ? {
-                      borderColor: 'var(--accent-lime-border)',
-                      color: 'var(--accent-lime)',
-                      background: 'var(--accent-lime-dim)',
-                    }
-                  : undefined
-              }
-              onClick={() => setLoopEvents((prev) => !prev)}
-              title="Loop timing window between events (L)"
-            >
-              <Repeat size={13} />
-              <span>{loopEvents ? 'Looping Window' : 'Loop Window'}</span>
-            </button>
+            {!hideAutomaticMarkers && (
+              <button
+                id="btn-loop-events"
+                type="button"
+                className="btn btn-sm"
+                style={
+                  loopEvents
+                    ? {
+                        borderColor: 'var(--accent-lime-border)',
+                        color: 'var(--accent-lime)',
+                        background: 'var(--accent-lime-dim)',
+                      }
+                    : undefined
+                }
+                onClick={() => setLoopEvents((prev) => !prev)}
+                title="Loop around both moments (L)"
+              >
+                <Repeat size={13} />
+                <span>{loopEvents ? 'Looping' : 'Loop'}</span>
+              </button>
+            )}
           </div>
 
           <div className="transport-group">

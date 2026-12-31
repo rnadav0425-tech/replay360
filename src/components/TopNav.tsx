@@ -1,4 +1,4 @@
-import { BookOpen, Film, PlayCircle, ShieldCheck } from 'lucide-react';
+import { Film, PlayCircle, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import type { AppScreen } from '../types/analysis';
 
@@ -37,7 +37,7 @@ export function TopNav({
             onClick={() => onNavigate('start')}
           >
             <Film size={14} />
-            <span>Upload</span>
+            <span>New Serve</span>
           </button>
 
           {hasVideo && (
@@ -48,23 +48,23 @@ export function TopNav({
               data-active={currentScreen === 'setup'}
               onClick={() => onNavigate('setup')}
             >
-              <span>Trim &amp; Setup</span>
+              <span>Trim</span>
             </button>
           )}
 
-          <button
-            id="nav-tab-review"
-            type="button"
-            className="nav-tab"
-            data-active={currentScreen === 'review'}
-            disabled={!hasAnalysis}
-            onClick={() => onNavigate('review')}
-            title={hasAnalysis ? 'Open serve review workspace' : 'Analyze a serve video first'}
-          >
-            <PlayCircle size={14} />
-            <span>Review Lab</span>
-            {hasAnalysis && <span className="nav-tab-dot" aria-hidden="true" />}
-          </button>
+          {hasAnalysis && (
+            <button
+              id="nav-tab-review"
+              type="button"
+              className="nav-tab"
+              data-active={currentScreen === 'review'}
+              onClick={() => onNavigate('review')}
+            >
+              <PlayCircle size={14} />
+              <span>Review</span>
+              <span className="nav-tab-dot" aria-hidden="true" />
+            </button>
+          )}
 
           <button
             id="nav-tab-method"
@@ -73,8 +73,7 @@ export function TopNav({
             data-active={currentScreen === 'method'}
             onClick={() => onNavigate('method')}
           >
-            <BookOpen size={14} />
-            <span>Method &amp; Privacy</span>
+            <span>Privacy</span>
           </button>
         </nav>
       </div>
@@ -82,10 +81,10 @@ export function TopNav({
       <div className="top-nav-right">
         <div
           className="privacy-indicator"
-          title="Video decoding and pose inference run locally in your browser. Zero video uploads."
+          title="Video processing stays on your device. Zero video uploads."
         >
           <ShieldCheck size={14} />
-          <span>On-Device · No Upload</span>
+          <span>On-Device</span>
         </div>
       </div>
     </header>

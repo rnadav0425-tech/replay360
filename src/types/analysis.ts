@@ -6,9 +6,15 @@ export type AppScreen = 'start' | 'setup' | 'review' | 'method';
 
 export type ObservationFocus = 'timing' | 'toss_peak' | 'leg_extension';
 
-export type ConfidenceLevel = 'high' | 'medium' | 'low' | 'unavailable';
+export type ConfidenceLevel = 'high' | 'medium' | 'low' | 'manual' | 'unavailable';
 
 export type EventOrigin = 'auto' | 'user_adjusted';
+
+export type TimestampPrecision = 'exact_media_time' | 'approximate_seek';
+
+export type TimingProvenance = 'estimated' | 'manually_marked' | 'mixed' | 'unavailable';
+
+export type LegEvidenceSource = 'left' | 'right' | 'both' | 'none';
 
 export interface VideoMetadata {
   fileName: string;
@@ -30,7 +36,8 @@ export interface TrimWindow {
 export interface AthleteContext {
   dominantHand: DominantHand;
   movement: SupportedMovement;
-  userNote: string;
+  /** Optional blind-validation mode: mark moments visually before revealing estimates */
+  blindValidationMode?: boolean;
 }
 
 export interface PoseLandmark {
@@ -51,9 +58,12 @@ export interface PoseFrameSample {
   /** Tossing wrist elevation normalized by torso length relative to hip midpoint */
   tossingWristNormalizedHeight: number | null;
   tossingWristNearTopEdge: boolean;
-  /** 2D interior knee angles in degrees (180 = straight leg, smaller = more flexion) */
+  /** Independent 2D interior knee angles in degrees (180 = straight leg, smaller = more flexion) */
   leftKneeAngleDeg: number | null;
+  leftKneeVisibility: number;
   rightKneeAngleDeg: number | null;
+  rightKneeVisibility: number;
+  /** Display-only convenience value for the active tracked leg (never used to detect transitions across leg switches) */
   compositeKneeAngleDeg: number | null;
   lowerBodyVisibility: number;
   hipMidY: number | null;
@@ -66,6 +76,13 @@ export interface SmoothedSeriesPoint {
   rawWristElevation: number | null;
   smoothedWristElevation: number | null;
   wristVelocityPerSec: number | null;
+  rawLeftKneeAngleDeg: number | null;
+  smoothedLeftKneeAngleDeg: number | null;
+  leftKneeVelocityDegPerSec: number | null;
+  rawRightKneeAngleDeg: number | null;
+  smoothedRightKneeAngleDeg: number | null;
+  rightKneeVelocityDegPerSec: number | null;
+  /** Primary tracked leg series for plotting (preserving null gaps) */
   rawKneeAngleDeg: number | null;
   smoothedKneeAngleDeg: number | null;
   kneeAngularVelocityDegPerSec: number | null;
@@ -81,21 +98,47 @@ export interface DetectedEvent {
   confidence: ConfidenceLevel;
   metricValue: number | null;
   metricUnit: string;
+  /** Local temporal spacing around this event in ms (sampling resolution, NOT validated accuracy) */
+  localSamplingGapMs: number | null;
+  /** Real locally extracted JPEG data URL thumbnail of the video frame at this moment */
+  thumbnailDataUrl?: string | null;
   summary: string;
   reasonIfUnavailable?: string;
+  unavailableCode?:
+    | 'no_person'
+    | 'insufficient_visibility'
+    | 'peak_occluded_in_gap'
+    | 'wrist_continuously_descending'
+    | 'wrist_still_rising_at_end'
+    | 'ambiguous_multiple_peaks'
+    | 'minimal_motion'
+    | 'frame_edge_clipping'
+    | 'no_sustained_opening';
+  /** Candidate timestamps when ambiguous multiple peaks are found */
+  candidateTimestampsSec?: number[];
 }
 
 export interface CadenceMetrics {
+  /** Number of timestamps requested/sampled during decoding */
+  requestedSampleCount: number;
+  /** Number of visually unique decoded video frames actually analyzed (excluding duplicate seeks) */
+  uniqueDecodedFrameCount: number;
+  /** Duplicate pictures skipped because seeking returned the same video frame */
+  duplicateFramesSkipped: number;
+  /** Backwards-compatible alias equal to uniqueDecodedFrameCount */
   analyzedFrameCount: number;
   poseDetectedFrameCount: number;
   poseDetectionRate: number;
   analyzedDurationSec: number;
+  expectedTrimDurationSec: number;
+  decodingIncomplete: boolean;
+  extractionMethod: 'seek_dedup' | 'rvfc_sequential' | 'test';
+  timestampPrecision: TimestampPrecision;
   minIntervalMs: number | null;
   medianIntervalMs: number | null;
   maxIntervalMs: number | null;
   effectiveSampleRateHz: number | null;
   isVariableCadence: boolean;
-  temporalUncertaintyMs: number | null;
 }
 
 export type QualitySeverity = 'info' | 'warning' | 'error';
@@ -105,13 +148,19 @@ export interface QualityIssue {
     | 'no_person_detected'
     | 'sparse_pose_detection'
     | 'tossing_wrist_unreliable'
+    | 'peak_occluded_in_gap'
+    | 'wrist_continuously_descending'
+    | 'wrist_still_rising_at_end'
+    | 'ambiguous_multiple_peaks'
     | 'lower_body_unreliable'
     | 'minimal_knee_flexion'
     | 'minimal_wrist_rise'
     | 'frame_edge_clipping'
     | 'low_sample_rate'
     | 'short_clip'
-    | 'variable_cadence';
+    | 'variable_cadence'
+    | 'decoding_incomplete'
+    | 'approximate_timestamps';
   severity: QualitySeverity;
   title: string;
   detail: string;
@@ -120,25 +169,37 @@ export interface QualityIssue {
 export type TimingRelationCategory =
   | 'leg_after_toss_peak'
   | 'leg_before_toss_peak'
-  | 'approximately_simultaneous'
+  | 'too_close_to_tell'
   | 'unavailable';
 
 export interface TimingComparison {
   available: boolean;
-  /** legExtensionOnset - tossWristPeak in milliseconds (positive = legs extend after wrist peak) */
+  provenance: TimingProvenance;
+  /** legExtensionOnset - tossWristPeak in milliseconds (positive = legs straighten after wrist peak) */
   deltaMs: number | null;
-  uncertaintyMs: number | null;
+  /** Local sampling resolution bound around the two events (NOT a validated accuracy guarantee) */
+  localResolutionMs: number | null;
   category: TimingRelationCategory;
   headline: string;
   neutralExplanation: string;
 }
 
+export interface BlindValidationMarkers {
+  tossPeakSec: number | null;
+  legExtensionSec: number | null;
+  revealed: boolean;
+  classification: 'unclassified' | 'detector_error' | 'ambiguous_footage' | 'match';
+  note: string;
+}
+
 export interface ServeTimingAnalysis {
   analysisId: string;
   createdAtIso: string;
+  /** Immutable automatic CV analysis status — never upgraded by user manual markers */
   status: 'complete' | 'partial' | 'insufficient_data';
   dominantHand: DominantHand;
   tossingSide: 'left' | 'right';
+  legEvidenceSource: LegEvidenceSource;
   trimWindow: TrimWindow;
   delegateUsed: 'GPU' | 'CPU' | 'TEST';
   modelName: string;
@@ -147,6 +208,7 @@ export interface ServeTimingAnalysis {
   series: SmoothedSeriesPoint[];
   autoTossWristPeak: DetectedEvent;
   autoLegExtensionOnset: DetectedEvent;
+  autoTiming: TimingComparison;
   tossWristPeak: DetectedEvent;
   legExtensionOnset: DetectedEvent;
   timing: TimingComparison;
@@ -155,6 +217,7 @@ export interface ServeTimingAnalysis {
     maxKneeAngleDegAfterTrough: number | null;
     extensionRangeDeg: number | null;
     troughTimestampSec: number | null;
+    legUsed: LegEvidenceSource;
   };
   qualityIssues: QualityIssue[];
   limitations: string[];

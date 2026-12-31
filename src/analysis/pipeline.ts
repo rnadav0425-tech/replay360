@@ -1,6 +1,13 @@
 import { analyzeServeTiming, type RawPoseObservation } from './serveTimingDetector';
-import { createPoseEngine, type PoseEngineConfig } from '../pose/poseEngine';
-import { extractVideoFrames } from '../video/frameExtractor';
+import {
+  createPoseEngine,
+  type PoseEngineConfig,
+  type PoseEngineInstance,
+} from '../pose/poseEngine';
+import {
+  captureLocalFrameThumbnail,
+  extractVideoFrames,
+} from '../video/frameExtractor';
 import type {
   AnalysisProgress,
   DominantHand,
@@ -20,10 +27,11 @@ export interface RunServeAnalysisParams {
 
 /**
  * End-to-end local browser analysis pipeline:
- * 1. Initialize self-hosted MediaPipe Pose Landmarker (no external network requests).
- * 2. Decode real frames across the trimmed serve window with actual video timestamps.
- * 3. Run real pose inference on each decoded frame.
- * 4. Compute smoothed trajectories, toss wrist peak, leg extension onset, and timing uncertainty.
+ * 1. Initialize self-hosted MediaPipe Pose Landmarker (zero external network requests).
+ * 2. Decode unique frames across the trimmed serve window using genuine presentation timestamps
+ *    (resetting both observations AND the pose tracker if fallback decoding triggers).
+ * 3. Compute gap-aware smoothed trajectories, independent per-leg knee curves, and timing order.
+ * 4. Extract real local frame thumbnails for detected moments so the athlete can visually verify.
  */
 export async function runServeAnalysisPipeline(
   params: RunServeAnalysisParams,
@@ -35,19 +43,22 @@ export async function runServeAnalysisPipeline(
     fraction: 0.05,
     currentFrame: 0,
     totalFramesEstimate: 0,
-    message: 'Initializing local MediaPipe Pose Landmarker (WASM)...',
+    message: 'Loading pose model on your device...',
   });
 
-  const poseEngine = await createPoseEngine(poseConfig);
+  let poseEngine: PoseEngineInstance = await createPoseEngine(poseConfig);
   const observations: RawPoseObservation[] = [];
 
   try {
-    await extractVideoFrames({
+    const extractionSummary = await extractVideoFrames({
       objectUrl: video.objectUrl,
       trimWindow,
       signal,
-      onReset: () => {
+      onReset: async () => {
+        // Reset BOTH collected observations AND the MediaPipe VIDEO temporal tracker
         observations.length = 0;
+        poseEngine.close();
+        poseEngine = await createPoseEngine({ ...poseConfig, forceFreshInstance: true });
       },
       onFrame: ({ canvas, actualTimestampSec, sampleIndex, estimatedTotalSamples }) => {
         const landmarks = poseEngine.detectFrame(canvas, actualTimestampSec * 1000);
@@ -57,13 +68,13 @@ export async function runServeAnalysisPipeline(
         });
 
         const fraction =
-          0.12 + 0.8 * Math.min(1, (sampleIndex + 1) / Math.max(1, estimatedTotalSamples));
+          0.12 + 0.78 * Math.min(1, (sampleIndex + 1) / Math.max(1, estimatedTotalSamples));
         onProgress?.({
           stage: 'extracting_frames',
           fraction,
           currentFrame: sampleIndex + 1,
           totalFramesEstimate: estimatedTotalSamples,
-          message: `Analyzing frame ${sampleIndex + 1} of ~${estimatedTotalSamples} (${actualTimestampSec.toFixed(2)}s)...`,
+          message: `Checking frame ${sampleIndex + 1} (${actualTimestampSec.toFixed(2)}s)...`,
         });
       },
     });
@@ -74,10 +85,10 @@ export async function runServeAnalysisPipeline(
 
     onProgress?.({
       stage: 'computing_timing',
-      fraction: 0.96,
+      fraction: 0.93,
       currentFrame: observations.length,
       totalFramesEstimate: observations.length,
-      message: 'Computing VFR-smoothed trajectories and timing relationship...',
+      message: 'Measuring toss peak and leg straightening...',
     });
 
     const result = analyzeServeTiming({
@@ -87,14 +98,36 @@ export async function runServeAnalysisPipeline(
       trimWindow,
       delegateUsed: poseEngine.delegateUsed,
       modelName: poseEngine.modelName,
+      extractionMeta: extractionSummary,
     });
+
+    // Extract real local video thumbnails for detected moments (non-blocking if a browser rejects seek)
+    if (!signal?.aborted) {
+      const [tossThumb, legThumb] = await Promise.all([
+        result.tossWristPeak.detected && result.tossWristPeak.timestampSec !== null
+          ? captureLocalFrameThumbnail(video.objectUrl, result.tossWristPeak.timestampSec)
+          : Promise.resolve(null),
+        result.legExtensionOnset.detected && result.legExtensionOnset.timestampSec !== null
+          ? captureLocalFrameThumbnail(video.objectUrl, result.legExtensionOnset.timestampSec)
+          : Promise.resolve(null),
+      ]);
+
+      if (tossThumb) {
+        result.tossWristPeak = { ...result.tossWristPeak, thumbnailDataUrl: tossThumb };
+        result.autoTossWristPeak = { ...result.autoTossWristPeak, thumbnailDataUrl: tossThumb };
+      }
+      if (legThumb) {
+        result.legExtensionOnset = { ...result.legExtensionOnset, thumbnailDataUrl: legThumb };
+        result.autoLegExtensionOnset = { ...result.autoLegExtensionOnset, thumbnailDataUrl: legThumb };
+      }
+    }
 
     onProgress?.({
       stage: 'computing_timing',
       fraction: 1,
       currentFrame: observations.length,
       totalFramesEstimate: observations.length,
-      message: 'Analysis complete.',
+      message: 'Ready to review.',
     });
 
     return result;

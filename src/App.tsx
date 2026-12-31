@@ -7,6 +7,7 @@ import { SetupScreen } from './components/SetupScreen';
 import { StartScreen } from './components/StartScreen';
 import { TopNav } from './components/TopNav';
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
+import { captureLocalFrameThumbnail } from './video/frameExtractor';
 import { loadLocalVideoMetadata } from './video/videoLoader';
 import type {
   AnalysisProgress,
@@ -20,11 +21,12 @@ import type {
 const DEFAULT_CONTEXT: AthleteContext = {
   dominantHand: 'right',
   movement: 'tennis_serve',
-  userNote: '',
+  blindValidationMode: false,
 };
 
 export function App() {
   const [screen, setScreen] = useState<AppScreen>('start');
+  const [startGuideOpen, setStartGuideOpen] = useState(false);
   const [video, setVideo] = useState<VideoMetadata | null>(null);
   const [trimWindow, setTrimWindow] = useState<TrimWindow>({ startSec: 0, endSec: 0 });
   const [athleteContext, setAthleteContext] = useState<AthleteContext>(DEFAULT_CONTEXT);
@@ -39,31 +41,37 @@ export function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const currentObjectUrlRef = useRef<string | null>(null);
+  // Monotonic run guard preventing stale async results or rapid re-runs from leaking across sessions
+  const activeRunIdRef = useRef<number>(0);
 
-  // Clean up object URL and any active analysis on unmount
   useEffect(() => {
     return () => {
+      activeRunIdRef.current += 1;
       abortControllerRef.current?.abort();
       releaseVideoObjectUrl(currentObjectUrlRef.current);
     };
   }, []);
 
-  const clearCurrentSession = useCallback(() => {
+  const clearCurrentSession = useCallback((openGuide: boolean = false) => {
+    activeRunIdRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     releaseVideoObjectUrl(currentObjectUrlRef.current);
     currentObjectUrlRef.current = null;
     setVideo(null);
+    setTrimWindow({ startSec: 0, endSec: 0 });
+    setAthleteContext(DEFAULT_CONTEXT);
     setAnalysis(null);
     setIsAnalyzing(false);
     setProgress(null);
     setAnalysisError(null);
     setUploadError(null);
+    setStartGuideOpen(openGuide);
     setScreen('start');
   }, []);
 
   const handleSelectFile = useCallback(async (file: File) => {
-    // Abort any running analysis and clear previous results immediately
+    const loadToken = ++activeRunIdRef.current;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsAnalyzing(false);
@@ -71,11 +79,16 @@ export function App() {
     setAnalysisError(null);
     setAnalysis(null);
     setUploadError(null);
+    setStartGuideOpen(false);
     setIsLoadingVideo(true);
 
     try {
       const metadata = await loadLocalVideoMetadata(file);
-      // Release old object URL once the new one succeeds
+      if (activeRunIdRef.current !== loadToken) {
+        releaseVideoObjectUrl(metadata.objectUrl);
+        return;
+      }
+
       releaseVideoObjectUrl(currentObjectUrlRef.current);
       currentObjectUrlRef.current = metadata.objectUrl;
 
@@ -84,8 +97,14 @@ export function App() {
         startSec: 0,
         endSec: metadata.durationSec,
       });
+      // Reset per-clip options cleanly while preserving dominant hand convenience? Reset fully for strict isolation!
+      setAthleteContext((prev) => ({
+        ...DEFAULT_CONTEXT,
+        dominantHand: prev.dominantHand,
+      }));
       setScreen('setup');
     } catch (err) {
+      if (activeRunIdRef.current !== loadToken) return;
       const msg =
         err instanceof Error
           ? err.message
@@ -93,13 +112,29 @@ export function App() {
       setUploadError(msg);
       setScreen('start');
     } finally {
-      setIsLoadingVideo(false);
+      if (activeRunIdRef.current === loadToken) {
+        setIsLoadingVideo(false);
+      }
     }
+  }, []);
+
+  // Changing trim window or dominant hand after a review invalidates stale results immediately
+  const handleChangeTrim = useCallback((next: TrimWindow) => {
+    setTrimWindow(next);
+    setAnalysis(null);
+    setAnalysisError(null);
+  }, []);
+
+  const handleChangeContext = useCallback((next: AthleteContext) => {
+    setAthleteContext(next);
+    setAnalysis(null);
+    setAnalysisError(null);
   }, []);
 
   const handleStartAnalysis = useCallback(async () => {
     if (!video) return;
 
+    const runId = ++activeRunIdRef.current;
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -112,7 +147,7 @@ export function App() {
       fraction: 0.03,
       currentFrame: 0,
       totalFramesEstimate: 0,
-      message: 'Preparing local MediaPipe Pose Landmarker...',
+      message: 'Loading pose model on your device...',
     });
 
     try {
@@ -121,16 +156,21 @@ export function App() {
         trimWindow,
         dominantHand: athleteContext.dominantHand,
         signal: controller.signal,
-        onProgress: setProgress,
+        onProgress: (p) => {
+          if (activeRunIdRef.current === runId) {
+            setProgress(p);
+          }
+        },
       });
 
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && activeRunIdRef.current === runId) {
         setAnalysis(result);
         setScreen('review');
       }
     } catch (err) {
+      if (activeRunIdRef.current !== runId) return;
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setAnalysisError('Analysis was cancelled. Adjust your trim or parameters to run again.');
+        setAnalysisError('Analysis cancelled. Adjust your clip or tap Analyze serve to run again.');
       } else {
         const msg =
           err instanceof Error
@@ -139,29 +179,59 @@ export function App() {
         setAnalysisError(msg);
       }
     } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
+      if (activeRunIdRef.current === runId) {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setIsAnalyzing(false);
       }
-      setIsAnalyzing(false);
     }
   }, [video, trimWindow, athleteContext.dominantHand]);
 
   const handleCancelAnalysis = useCallback(() => {
+    activeRunIdRef.current += 1;
     abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsAnalyzing(false);
+    setAnalysisError('Analysis cancelled. Adjust your clip or tap Analyze serve to run again.');
   }, []);
 
   const handleOverrideEvent = useCallback(
-    (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => {
+    async (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => {
+      // Apply timestamp change immediately for snappy UX
       setAnalysis((prev) => {
         if (!prev) return prev;
         return applyUserEventOverride(prev, target, timestampSec);
       });
+
+      // Capture fresh local thumbnail for the manually marked frame
+      if (timestampSec !== null && video) {
+        const currentUrl = video.objectUrl;
+        const thumb = await captureLocalFrameThumbnail(currentUrl, timestampSec);
+        if (thumb && currentObjectUrlRef.current === currentUrl) {
+          setAnalysis((prev) => {
+            if (!prev) return prev;
+            const currentEvent =
+              target === 'toss_peak' ? prev.tossWristPeak : prev.legExtensionOnset;
+            if (currentEvent.timestampSec !== timestampSec) return prev;
+            return applyUserEventOverride(prev, target, timestampSec, thumb);
+          });
+        }
+      }
     },
-    [],
+    [video],
   );
 
   const handleNavigate = useCallback(
     (nextScreen: AppScreen) => {
+      // Switching away while analyzing cancels the in-flight run cleanly so no stale result pops up later
+      if (isAnalyzing && nextScreen !== 'setup') {
+        activeRunIdRef.current += 1;
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        setIsAnalyzing(false);
+      }
+
       if (nextScreen === 'review' && !analysis) return;
       if (nextScreen === 'setup' && !video) {
         setScreen('start');
@@ -169,7 +239,7 @@ export function App() {
       }
       setScreen(nextScreen);
     },
-    [analysis, video],
+    [analysis, video, isAnalyzing],
   );
 
   return (
@@ -183,8 +253,10 @@ export function App() {
 
       {screen === 'start' && (
         <StartScreen
+          key={startGuideOpen ? 'start-guide-open' : 'start-default'}
           isLoadingVideo={isLoadingVideo}
           errorMessage={uploadError}
+          defaultGuideOpen={startGuideOpen}
           onSelectFile={handleSelectFile}
           onDismissError={() => setUploadError(null)}
         />
@@ -198,22 +270,27 @@ export function App() {
           isAnalyzing={isAnalyzing}
           progress={progress}
           analysisError={analysisError}
-          onChangeTrim={setTrimWindow}
-          onChangeContext={setAthleteContext}
+          onChangeTrim={handleChangeTrim}
+          onChangeContext={handleChangeContext}
           onStartAnalysis={handleStartAnalysis}
           onCancelAnalysis={handleCancelAnalysis}
-          onRemoveVideo={clearCurrentSession}
+          onRemoveVideo={() => clearCurrentSession(false)}
         />
       )}
 
       {screen === 'review' && video && analysis && (
         <ReviewScreen
+          key={analysis.analysisId}
           video={video}
-          athleteContext={athleteContext}
           analysis={analysis}
+          blindValidationInitial={Boolean(athleteContext.blindValidationMode)}
           onOverrideEvent={handleOverrideEvent}
           onRetrim={() => setScreen('setup')}
-          onNewVideo={clearCurrentSession}
+          onShowFilmingGuide={() => {
+            setStartGuideOpen(true);
+            setScreen('start');
+          }}
+          onNewVideo={() => clearCurrentSession(false)}
         />
       )}
 

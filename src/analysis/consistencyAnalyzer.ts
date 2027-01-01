@@ -365,14 +365,19 @@ export function analyzeConsistencySet(
       const missingToss = !toss.detected;
       const missingLeg = !leg.detected;
       const reasonParts: string[] = [];
+      const cleanReason = (raw: string | undefined, fallback: string) => {
+        const s = (raw ?? fallback).trim().replace(/\.+$/, '');
+        if (!s) return fallback;
+        return s.charAt(0).toLowerCase() + s.slice(1);
+      };
       if (missingToss) {
         reasonParts.push(
-          toss.reasonIfUnavailable ?? 'the tossing hand peak could not be verified',
+          cleanReason(toss.reasonIfUnavailable, 'the tossing hand peak could not be verified'),
         );
       }
       if (missingLeg) {
         reasonParts.push(
-          leg.reasonIfUnavailable ?? 'knee straightening could not be verified',
+          cleanReason(leg.reasonIfUnavailable, 'knee straightening could not be verified'),
         );
       }
       excludedServes.push({

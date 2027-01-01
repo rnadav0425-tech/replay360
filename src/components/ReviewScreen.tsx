@@ -9,6 +9,7 @@ import {
   Copy,
   Crosshair,
   Eye,
+  EyeOff,
   Film,
   Layers,
   Pause,
@@ -17,6 +18,8 @@ import {
   RotateCcw,
   Scissors,
   Sliders,
+  StepBack,
+  StepForward,
   Video,
 } from 'lucide-react';
 import type { VerifiedReferenceDescriptor } from '../analysis/precomputedDemo';
@@ -101,6 +104,13 @@ export function ReviewScreen({
 }: ReviewScreenProps) {
   const [focus, setFocus] = useState<ObservationFocus>('timing');
   const [adjustOpen, setAdjustOpen] = useState(false);
+  const [inlineFixTarget, setInlineFixTarget] = useState<'toss_peak' | 'leg_extension' | null>(
+    null,
+  );
+  const [lastUndoState, setLastUndoState] = useState<{
+    target: 'toss_peak' | 'leg_extension';
+    prevSec: number | null;
+  } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
   const [introReplayActive, setIntroReplayActive] = useState<boolean>(!blindValidationInitial);
@@ -685,14 +695,72 @@ export function ReviewScreen({
                     <strong>Next recording check:</strong>{' '}
                     <span>{coachingGuidance.nextRecordingCheck}</span>
                   </div>
+
+                  {onSelectComparisonFile && (
+                    <div className="coaching-try-again-row">
+                      <button
+                        id="btn-try-it-again"
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={isPreparingComparison}
+                        onClick={() => compareFileInputRef.current?.click()}
+                      >
+                        <Repeat size={13} />
+                        <span>Try it again (compare next serve)</span>
+                      </button>
+                      <span className="coaching-try-again-hint">
+                        Keeps this serve &amp; handedness, then aligns your next attempt side by
+                        side.
+                      </span>
+                    </div>
+                  )}
                 </section>
               )}
+
+              {/* Direct inline Hide marks toggle & quick undo bar right above the two real moments */}
+              <div className="moment-quick-bar">
+                <button
+                  id="btn-inline-toggle-marks"
+                  type="button"
+                  className="btn btn-sm"
+                  aria-pressed={!overlay.masterVisible}
+                  onClick={() =>
+                    setOverlay((prev) => ({ ...prev, masterVisible: !prev.masterVisible }))
+                  }
+                >
+                  {overlay.masterVisible ? <EyeOff size={13} /> : <Eye size={13} />}
+                  <span>{overlay.masterVisible ? 'Hide marks' : 'Show marks'}</span>
+                </button>
+                {lastUndoState && (
+                  <button
+                    id="btn-inline-undo-mark"
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => {
+                      onOverrideEvent(lastUndoState.target, lastUndoState.prevSec);
+                      setLastUndoState(null);
+                    }}
+                  >
+                    <RotateCcw size={12} />
+                    <span>Undo frame edit</span>
+                  </button>
+                )}
+              </div>
 
               {/* Two simple, clickable finding cards */}
               <div className="moment-cards-stack">
                 {momentCards.map((card) => {
                   const isToss = card.id === 'toss_peak';
                   const canReplayMoment = card.detected && card.targetTimestampSec !== null;
+                  const isInlineFixing = inlineFixTarget === card.id;
+                  const stepSec = Math.max(
+                    0.016,
+                    (analysis.cadence.medianIntervalMs ?? 33.33) / 1000,
+                  );
+                  const currentEvent = isToss ? analysis.tossWristPeak : analysis.legExtensionOnset;
+                  const prevOverrideValue =
+                    currentEvent.origin === 'user_adjusted' ? currentEvent.timestampSec : null;
+
                   return (
                     <article
                       key={card.id}
@@ -774,17 +842,105 @@ export function ReviewScreen({
                                 <Scissors size={12} />
                                 <span>Adjust clip</span>
                               </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost"
-                                onClick={() => setAdjustOpen(true)}
-                              >
-                                <Crosshair size={12} />
-                                <span>Mark manually</span>
-                              </button>
-                            )}
+                            ) : null}
+
+                            <button
+                              id={`btn-wrong-frame-${card.id}`}
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              aria-expanded={isInlineFixing}
+                              onClick={() => {
+                                if (isInlineFixing) {
+                                  setInlineFixTarget(null);
+                                } else {
+                                  setInlineFixTarget(card.id);
+                                  handlePauseMoment(
+                                    card.id,
+                                    card.targetTimestampSec ?? currentTimeSec,
+                                  );
+                                }
+                              }}
+                            >
+                              <Crosshair size={12} />
+                              <span>
+                                {card.detected ? 'That frame looks wrong' : 'Mark manually'}
+                              </span>
+                            </button>
                           </div>
+
+                          {isInlineFixing && (
+                            <div
+                              id={`inline-fix-bar-${card.id}`}
+                              className="inline-fix-bar"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span className="inline-fix-caption mono">
+                                Current frame: {currentTimeSec.toFixed(2)}s
+                              </span>
+                              <div className="inline-fix-controls">
+                                <button
+                                  id={`btn-inline-step-back-${card.id}`}
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() =>
+                                    requestPauseOnFrame(
+                                      Math.max(analysis.trimWindow.startSec, currentTimeSec - stepSec),
+                                    )
+                                  }
+                                >
+                                  <StepBack size={12} />
+                                  <span>−1f</span>
+                                </button>
+                                <button
+                                  id={`btn-inline-step-fwd-${card.id}`}
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() =>
+                                    requestPauseOnFrame(
+                                      Math.min(analysis.trimWindow.endSec, currentTimeSec + stepSec),
+                                    )
+                                  }
+                                >
+                                  <StepForward size={12} />
+                                  <span>+1f</span>
+                                </button>
+                                <button
+                                  id={`btn-inline-save-${card.id}`}
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  onClick={() => {
+                                    setLastUndoState({
+                                      target: card.id,
+                                      prevSec: prevOverrideValue,
+                                    });
+                                    onOverrideEvent(card.id, currentTimeSec);
+                                    setInlineFixTarget(null);
+                                  }}
+                                >
+                                  <Check size={12} />
+                                  <span>Use this frame</span>
+                                </button>
+                                {currentEvent.origin === 'user_adjusted' && (
+                                  <button
+                                    id={`btn-inline-reset-${card.id}`}
+                                    type="button"
+                                    className="btn btn-sm btn-ghost"
+                                    onClick={() => {
+                                      setLastUndoState({
+                                        target: card.id,
+                                        prevSec: prevOverrideValue,
+                                      });
+                                      onOverrideEvent(card.id, null);
+                                      setInlineFixTarget(null);
+                                    }}
+                                  >
+                                    <RotateCcw size={12} />
+                                    <span>Reset auto</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </article>

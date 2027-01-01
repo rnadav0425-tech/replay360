@@ -406,7 +406,7 @@ export function buildMomentCards(
 
   const tossCard: MomentCardViewModel = {
     id: 'toss_peak',
-    title: 'Highest point of the tossing hand',
+    title: 'Tossing hand highest',
     detected: toss.detected,
     timestampText: formatMomentTimestamp(toss.timestampSec, precision),
     provenanceLabel: getProvenanceLabel(toss),
@@ -427,7 +427,7 @@ export function buildMomentCards(
 
   const legCard: MomentCardViewModel = {
     id: 'leg_extension',
-    title: 'Knees begin to straighten',
+    title: 'Knees start to straighten',
     detected: leg.detected,
     timestampText: formatMomentTimestamp(leg.timestampSec, precision),
     provenanceLabel: getProvenanceLabel(leg),

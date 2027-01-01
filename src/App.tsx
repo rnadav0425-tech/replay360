@@ -806,6 +806,11 @@ export function App({
           setPracticeSlots((prev) => {
             const slot0 = prev[0];
             if (!slot0) return prev;
+            const currentEvent =
+              target === 'toss_peak'
+                ? slot0.analysis.tossWristPeak
+                : slot0.analysis.legExtensionOnset;
+            if (currentEvent.timestampSec !== timestampSec) return prev;
             return [
               {
                 ...slot0,

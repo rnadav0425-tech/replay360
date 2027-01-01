@@ -1,85 +1,74 @@
 # Replay 360 — Independent Reviewer Guide (`REVIEW.md`)
 
-> **Start here (ChatGPT / Independent Reviewer):** This milestone is delivered in **two separate commits** on branch `review/m1-serve-timing` (Pull Request #1) so each area can be reviewed independently:
-> 1. **Commit 1 (`9f1a16a`):** Demo repair — dual-delivery source selection (approved native `<video>` + official YouTube IFrame Player API), native startup timeout, accurate `play()` error classification, YouTube retry script cleanup, error 150 vs 153 handling, embedded-control first-play watchdog, source-bound persistent segment validation, and local MP4 + YouTube private dev marker.
-> 2. **Commit 2 (HEAD):** **“Check my consistency”** 3-serve practice workflow, original recording-speed guard (`normal` / `slow_motion` / `unknown`), optional athlete-reported result tags (`In`, `Net`, `Long`, `Wide`, `Not sure`), coach-style `"What should I look at on my next serve?"` review, homepage refinement, `Clear session`, and `320px–1280px` mobile/desktop responsiveness.
+> **Three Separately Reviewable Commits on `review/m1-serve-timing` (Pull Request #1, unmerged):**
+> 1. **Commit 1 (`44b36db`):** Demo architecture & local reference workflow — per-source revisioned segments (`segmentsBySource`, `assetId`, `revision`), honest fallback refusing silent downgrade from a verified native clip into an unverified YouTube compilation, clean minimal mobile Watch header, phone-friendly `"Open a reference clip on this device"` (`LocalReferenceViewer`), demo-to-review carryover question, and compact build identifier inside Method & Privacy (absent from homepage).
+> 2. **Commit 2 (`0929132`):** Analysis & consistency bug fixes — content-hashed session `sourceFingerprint` duplicate-serve guard (blocks identical clips across blob URLs/filenames and shifted trims of the same delivery while allowing distinct serves in one long video and identical deltas across different recordings), one shared real-time speed policy (`src/analysis/recordingSpeedPolicy.ts`) enforced across Review, Compare, and Consistency, resolution-aware order vs. gap wording (`"We can see a difference in the gap, but the order is unclear in one serve."`), `rangeMs = null` for a single valid serve, shaded previously-selected trim windows when reusing Serve 1’s video, and clearing old result tags when replacing a serve slot.
+> 3. **Commit 3 (HEAD):** Athlete-first coach UX & QA — confident `"See how your serve comes together"` homepage with prominent `Analyze my serve`, `Record a serve`, and compact original side-view framing SVG; inline `Hide marks`, `That frame looks wrong` (with `-1f/+1f` + instant `Undo`), and `Try it again` follow-up comparison on Review; phase-toggled 3-serve thumbnails (`Tossing hand highest` ↔ `Knees start to straighten`), movement-anchored `0s` shared timeline, actionable cropped/duplicate/Replay-only card labels, and `"Why couldn’t you measure this?"` disclosure on Consistency.
 
 ---
 
-## 1. Honest Verification Table (No Inflated Passes)
+## 1. Honest 13-Row Verification Table (No Inflated Passes)
 
-| Check | Status | Evidence |
-| :--- | :--- | :--- |
-| **Zverev video moves inside Replay360** | **FAIL** | In headless Chromium on this VM, YouTube’s official IFrame API returned `onError` `150/101` on `FxLdbzwcbDQ` with `clock_advanced: false`, and no authorized native Zverev `.mp4` is bundled or configured yet. |
-| **Correct first serve verified** | **FAIL** | No reviewer or browser in this VM has been able to visually watch `FxLdbzwcbDQ` to confirm the first-serve start/end timestamps (`verifiedSegment` remains honestly `null` in `src/analysis/verifiedDemoSegment.json`). |
-| **Three consecutive replays work** | **FAIL** | Verified on a permitted non-Zverev local MP4 (`sample-serve-side-view.mp4`, 3/3 bounded replays stopping cleanly at `2.25–2.26s`) and in unit tests (`tests/watchZverevPlayer.test.tsx`), but **not** yet verified on genuine Alexander Zverev footage. |
-| **Works when YouTube is blocked** | **FAIL** | When YouTube hosts are aborted at the network layer, Replay 360 automatically shows the clean fallback card (`Try again`, `Watch on YouTube`, `Analyze my serve`), and dual-delivery native failover is unit-tested, **but** without an authorized native Zverev media URL configured (`VITE_ZVEREV_NATIVE_VIDEO_URL`), visitors cannot watch Zverev while YouTube is blocked. |
-| **Three-serve consistency review works** | **PASS** | Verified end-to-end in headless Chromium on the production preview (`http://localhost:4173/`) with 3 real local serve clips (2 normal-speed + 1 cropped lower-body clip), optional `In`/`Long` tags, shared timeline, excluded-serve note (not counted as `0 ms`), median (`+0.32s`), range (`0.00s` within `~40 ms` resolution), direct `Compare Serve 1 (In) vs Serve 2 (Long)`, `Clear session`, and 5 automated tests in `tests/consistencyFlow.test.tsx`. |
-| **Tested on a physical phone** | **NOT TESTED** | Verified in headless Chromium at `320px`, `375px`, `390px`, `430px`, and `1280px` (`0px` horizontal overflow on every width), which is **not** a physical iPhone or Android device test. |
+| # | Check | Status | Evidence |
+| :--- | :--- | :--- | :--- |
+| 1 | **Genuine Zverev footage moves inside the app** | **FAIL** | In headless Chromium on `http://localhost:4173/`, clicking Play on default `ZVEREV_VIEWING_DEMO` (`FxLdbzwcbDQ`) transitioned from `ready` → `unavailable` with YouTube `onError` `150/101` and zero clock advance; no authorized native Zverev `.mp4` is supplied yet. |
+| 2 | **Verified first serve only** | **FAIL** | `src/analysis/verifiedDemoSegment.json` remains honestly `null` because no authorized Zverev first-serve `.mp4` or unrestricted browser playback has visually confirmed the segment yet. |
+| 3 | **Three successful bounded replays** | **FAIL** | Bounded 3× replay works in unit tests (`tests/watchZverevPlayer.test.tsx`) and on local MP4 playback (`LocalReferenceViewer` / `MarkServeDevTool`), but **not** yet on genuine Alexander Zverev footage. |
+| 4 | **Two accurate moment jumps** | **FAIL** | Per-source revisioned moment jumps are implemented and unit-tested, but cannot be verified on genuine Zverev footage until verified footage is supplied. |
+| 5 | **Playback with YouTube blocked** | **FAIL** | When YouTube is blocked/restricted, Replay 360 surfaces clean recovery (`Try again`, `Watch on YouTube`, `Open a reference clip on this device`, `Analyze my serve`) and refuses silent downgrade; however, without an authorized native Zverev media URL (`VITE_ZVEREV_NATIVE_VIDEO_URL`), Zverev footage itself cannot play when YouTube is blocked. |
+| 6 | **Personal video analysis** | **PASS** | Verified live in real Chromium + MediaPipe WASM on `http://localhost:4173/` across 8 real upload cases: Corrupt MP4 (`151 ms` clean reject), MPEG-2 unsupported codec (`86 ms` clean reject), empty court (`no_person` in `4.69s`), cropped upper body (`8.40s`, toss verified / knees unavailable), portrait 9:16 (`9.39s`), left-handed (`9.92s`), 60 fps (`15.92s`), and landscape right-handed (`10.58s`). Zero personal video/filename network leaks (`privacy_leaks: []`). |
+| 7 | **Evidence matches the athlete’s actual frames** | **PASS** | Real locally extracted JPEG thumbnails match each detected moment (`1.52s` tossing hand / `1.84s` knees on 25 fps landscape, `1.56s / 1.88s` portrait, `1.50s / 1.83s` 60 fps); cropped clip produced toss thumbnail only (`knee_thumb: false`); inline `Hide marks` and `That frame looks wrong` + `+1f` + `Use this frame` + `Undo frame edit` verified live in Chromium. |
+| 8 | **Duplicate serves rejected** | **PASS** | Verified in `tests/consistencyFlow.test.tsx` (Regression 1) and live in Chromium: uploading the exact same file into Serve 1 & Serve 2 flagged Serve 2 as a duplicate (`"Only one distinct serve was found — duplicates were excluded"`, `rangeMs: null`). Distinct serves from one 5.1s multi-serve clip showed shaded `Serve 1` window and defaulted Serve 2 to unused `3.83s–5.08s`. |
+| 9 | **Slow-motion comparisons handled honestly** | **PASS** | Verified in `tests/comparisonSync.test.ts` (Regression 2) and live in Chromium: pairing a normal serve with a serve marked `Already slowed` kept visual alignment & replay working while displaying `VISUAL ALIGNMENT ONLY · REAL-TIME COMPARISON WITHHELD`, zero `"seconds sooner/later"` claims, and the `0.25×` playback-speed clarification. |
+| 10 | **Three distinct serves reviewed** | **PASS** | Verified in `tests/consistencyFlow.test.tsx` (including Regression 3 resolution-aware order wording) and live in Chromium: phase toggle switched all thumbnails between `Tossing hand highest` and `Knees start to straighten`, cropped Serve 3 displayed `"Knees out of frame — replace this serve"`, and movement-aligned timeline toggled cleanly between `0s = tossing hand` and `0s = knees`. |
+| 11 | **Replacement results reset** | **PASS** | Verified in `tests/consistencyFlow.test.tsx` and live in Chromium: tagging Serve 2 `Long` (`data-active="true"`) and replacing Serve 2 with a different video cleared `Long` automatically (`data-active="false"`), while editing frame markers on the same serve preserved its tag. |
+| 12 | **Mobile layout** | **PASS** | Verified in headless Chromium across `320×568`, `375×812`, `390×844`, `430×932`, and `1280×860`: `scrollWidth === innerWidth` (`0px` horizontal overflow) and `navClipped: false` on every width across Start, Watch, Local Reference, and Consistency screens. |
+| 13 | **Physical-phone testing** | **NOT TESTED** | All browser QA ran in headless desktop Chromium at mobile viewport widths, which is **not** a physical iPhone or Android device test. |
 
 ---
 
 ## 2. Repository, Branch & Preview Reality Check
 
 - **Repository (PUBLIC):** `https://github.com/rnadav0425-tech/replay360`
-- **Default branch (`main`):** `92feb8f` (*initial repo setup only — no app code merged*)
-- **Review branch (`review/m1-serve-timing`):** Commit 1 `9f1a16a` + Commit 2 (HEAD), open Pull Request #1 (`https://github.com/rnadav0425-tech/replay360/pull/1`, unmerged)
-- **Shareable HTTPS Preview URL:** **None exists yet.** GitHub Deployments (`[]`), GitHub Pages (`404`), and `.github/workflows` are not enabled. The Vite preview server (`http://localhost:4173/`) runs only inside the remote Linux VM and is **not reachable** from the founder’s computer or phone. To test locally on your own computer/phone today, run:
-  ```bash
-  git checkout review/m1-serve-timing && git pull
-  npm install && npm run setup:assets
-  npm run preview:mark-serve
-  # Then open http://localhost:4173/ (or http://localhost:4173/?markServe=1 for the private local dev marker)
-  ```
-  If you want a shareable HTTPS preview URL (e.g. Cloudflare Pages, Vercel, or GitHub Pages on a branch preview), please approve which hosting provider and privacy level you prefer before we configure or publish anything.
+- **Default branch (`main`):** `92feb8f` (*initial setup only — no app code merged*)
+- **Review branch (`review/m1-serve-timing`):** Commits `44b36db`, `0929132`, and HEAD; Pull Request #1 (`https://github.com/rnadav0425-tech/replay360/pull/1`, unmerged)
+- **Build Identifier Location:** Displayed inside **Privacy / Method** (`#method-build-info`, e.g., `review/m1-serve-timing · <short-sha> · <UTC build time>`), never on the public homepage.
+- **Shareable HTTPS Preview URL:** **None exists yet** (`has_pages: false`, zero deployments). `http://localhost:4173/` runs inside the remote VM and is not reachable from the founder’s phone or laptop. Awaiting founder yes/no approval to enable a free (`$0`) HTTPS preview host for `review/m1-serve-timing`.
 
 ---
 
-## 3. Authorized Alexander Zverev Footage Audit & Licensing Route
+## 3. Authorized Alexander Zverev Footage & Licensing Route
 
-- **Project assets check:** `public/` contains only `favicon.svg`, `models/`, and `wasm/` — no Zverev video exists in the repo, and zero old players (`Zarina Diyas` / `Sample player`) exist in `src/`, `public/`, or `dist/`.
-- **YouTube candidate audit (`FxLdbzwcbDQ`):**
-  - **Source:** `https://www.youtube.com/watch?v=FxLdbzwcbDQ`
-  - **Creator:** Jason Frausto / `TennisUnleashed` (`https://www.youtube.com/@TennisUnleashed`, `TennisUnleashed.net`)
-  - **Title:** *Alexander Zverev Slow Motion 1st Serve, Kick Serve and Groundstrokes | Cincinnati 2014*
-  - **oEmbed check:** HTTP `200 OK`; video ID, watch URL, creator, title, and embedded player all match the same recording (`referrerpolicy="strict-origin-when-cross-origin"` now explicitly enforced on the player iframe).
-  - **Playback test result:** Pressing Play in headless Chromium on the VM returned YouTube `onError` `150` (equivalent to `101`, an embedding/playback restriction reported by YouTube in this browser environment—not claimed as conclusive proof of a cloud-IP block; error `153` is handled separately for referrer/origin config).
-- **Approved External Media Host Configuration (outside public GitHub):**
-  - When permission covers website playback without GitHub redistribution, configure at build/deploy time:
-    - `VITE_ZVEREV_NATIVE_VIDEO_URL` — direct HTTPS URL to the authorized browser-compatible `.mp4` (must support HTTP `Range` seeking)
-    - `VITE_ZVEREV_NATIVE_POSTER_URL` — optional real poster frame from that authorized footage
-    - `VITE_ZVEREV_VERIFIED_SEGMENT_JSON` (or [`src/analysis/verifiedDemoSegment.json`](./src/analysis/verifiedDemoSegment.json)) — verified `{ sourceKey, startSec, endSec, prompts }` bound strictly to that exact source
-- **Ready-to-Send Direct Licensing Request (Founder Action):**
-  - **Creator:** Jason Frausto (`TennisUnleashed` / `TennisUnleashed.net`, `https://www.youtube.com/@TennisUnleashed`)
-  - **Source clip:** `https://www.youtube.com/watch?v=FxLdbzwcbDQ` (*Alexander Zverev Slow Motion 1st Serve, Kick Serve and Groundstrokes | Cincinnati 2014*)
-  - **Short message you can send:**
-    > Hi Jason — I’m building Replay 360, a tennis serve review web app, and I’d love to feature a short (~10-second) 1st-serve clip from your Cincinnati 2014 Alexander Zverev slow-motion video (`youtu.be/FxLdbzwcbDQ`) with full TennisUnleashed attribution and a link back to your channel. Would you be open to licensing a short MP4 of that 1st serve for inline playback on our website (hosted privately on our media server, not redistributed on GitHub), and what would your licensing fee and terms be?
+- **Creator / Source:** Jason Frausto / **TennisUnleashed** (`https://www.tennisunleashed.net/`, `https://www.youtube.com/@TennisUnleashed`), clip `https://www.youtube.com/watch?v=FxLdbzwcbDQ` (*Alexander Zverev Slow Motion 1st Serve, Kick Serve and Groundstrokes | Cincinnati 2014*).
+- **Live Embed Result on This Build:** Pressing Play on `http://localhost:4173/` returned YouTube `onError` `150/101` (classified strictly as an embedding/playback restriction in this environment, never claimed as conclusive proof of a cloud-IP block).
+- **Private Local Playback Option (No Terminal/JSON Required):** On any phone or laptop, tap **Watch Zverev’s serve footage → Open a reference clip on this device** (`LocalReferenceViewer`) to play, mark start/end, preview, step `-1f/+1f`, change speed (`0.25×/0.5×/1×`), replace, or clear an authorized local MP4 strictly in local browser memory without uploading or publishing it.
+- **Approved External Media Config (Outside Public GitHub):** Set `VITE_ZVEREV_NATIVE_VIDEO_URL`, `VITE_ZVEREV_NATIVE_ASSET_ID`, `VITE_ZVEREV_NATIVE_REVISION`, optional `VITE_ZVEREV_NATIVE_POSTER_URL`, and per-source entry in `src/analysis/verifiedDemoSegment.json` (`segmentsBySource`).
 
 ---
 
-## 4. Automated Checks & Before/After Workflow Comparison
+## 4. Real-Chromium Upload Matrix & Automated Verification
 
-- **`npm run lint`:** `0` warnings, `0` errors (`oxlint`, 48 files, 116 rules)
-- **`npm run test:run`:** **13 test files, `95 / 95` passed** (Vitest)
-  - [`tests/watchZverevPlayer.test.tsx`](./tests/watchZverevPlayer.test.tsx) (`13` tests): native startup timeout, `NotSupportedError` vs `NotAllowedError` play rejection, YouTube script retry cleanup & shared script preservation, error 150 vs 153, source-selection & invalid/stale segment rejection, embedded-control first-play watchdog, stale callback guard + audio stop on unmount, blocked embed → native failover, 3 consecutive bounded replays + both moment jumps, strict `isLocalMarkServeAllowed` security gate, and local MP4 `MarkServeDevTool` (frame step, sanitized export with zero `blob:` / filename leakage, `Clear file`).
-  - [`tests/consistencyFlow.test.tsx`](./tests/consistencyFlow.test.tsx) (`5` tests): 3 distinct recordings median/range, cropped recording excluded (never `0 ms`), slow-motion & unknown-speed real-world ms withholding, within-frame-resolution tie reporting, `In` vs `Long` direct compare shortcut, mid-analysis cancellation preserving Serve 1, manual edit recomputation, and `Clear session` blob URL revocation.
-- **`npm run build`:** Passed (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`, `0` old sample clips in `dist/`).
+- **`npm run lint`:** `0` warnings, `0` errors (`oxlint`, 51 files, 116 rules)
+- **`npm run test:run`:** **13 test files, `105 / 105` passed** (Vitest)
+- **`npm run build`:** Passed (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`)
 
-### Review Workflow: Before vs. Now
-| Aspect | Previous Version (`b63a6c5`) | New Version (Commits `9f1a16a` + HEAD) |
-| :--- | :--- | :--- |
-| **Homepage copy** | 3-line multi-feature explanation | Crisp one-line sports video tool lead (*"Replay your serve in slow motion and see how your tossing arm and legs move together."*) |
-| **Zverev demo engine** | YouTube-only; native had no startup timeout; failed YT script tag blocked retries; `isLocalMarkServeAllowed` allowed remote `DEV` | Dual-delivery (`native` preferred → `youtube` failover), native startup timeout + accurate error classification, owned YT script cleanup on retry, strict loopback+flag dev marker supporting **Local MP4** + frame stepping + YouTube |
-| **Single-serve review** | Single timing observation + generic multi-clip note | Coach-style **"What should I look at on my next serve?"** separating **Camera measured**, **Show me**, optional **You reported** (`In`/`Net`/`Long`/`Wide`/`Not sure`), and neutral **Optional practice experiment** |
-| **Multi-serve consistency** | Manual 1-vs-1 compare only | Full **Check my consistency** 3-serve practice set (separate files OR multiple serve windows from Serve 1's video), recording-speed guard, shared timeline, cropped/missing serve notes, expandable median/range/resolution drawer, and `Clear session` |
+| Upload Test Case (Real Chromium + MediaPipe WASM) | Outcome | Measured Timings | Time to Useful Result |
+| :--- | :--- | :--- | :--- |
+| Corrupt `.mp4` | Clean rejection alert | — | `151 ms` |
+| Unsupported codec (MPEG-2 `.mp4`) | Clean rejection alert | — | `86 ms` |
+| Empty court (no person) | `"We couldn’t see a player clearly enough"` | — | `4.69s` |
+| Cropped upper body (no knees) | Toss verified, knees unavailable | Toss `1.52s` · Knees `Couldn't verify` | `8.40s` |
+| Portrait 9:16 serve | Both moments + real thumbs | Toss `1.56s` · Knees `1.88s` (`+0.32s`) | `9.39s` |
+| Left-handed serve (flipped) | Right wrist tracked + both thumbs | Toss `1.52s` · Knees `1.84s` (`+0.32s`) | `9.92s` |
+| 60 fps serve | Both moments + real thumbs | Toss `1.50s` · Knees `1.83s` (`+0.33s`) | `15.92s` |
+| Landscape right-handed serve | Both moments + real thumbs | Toss `1.52s` · Knees `1.84s` (`+0.32s`) | `10.58s` |
+
+- **Network Privacy Check:** Zero personal video bytes, thumbnails, or filenames were transmitted off-device (`privacy_leaks: []`). Only on-demand YouTube player requests (when tapping Watch) and MediaPipe’s default WASM runtime log ping (`odml.pa.googleapis.com/v1/log`, containing no user video or filename data) were observed.
 
 ---
 
-## 5. Desktop & Mobile Screenshots (Production Preview `http://localhost:4173/`)
+## 5. Clean Public-Safe Screenshots
 
-- [`docs/screenshots/m23-desktop-start.png`](./docs/screenshots/m23-desktop-start.png) — Refined Desktop `1280px` Start screen
-- [`docs/screenshots/m23-mobile320-start.png`](./docs/screenshots/m23-mobile320-start.png) — Narrow `320px` Phone Start screen (`0px` overflow)
-- [`docs/screenshots/m23-mobile375-watch.png`](./docs/screenshots/m23-mobile375-watch.png) — `375px` Phone Watch screen (`0px` overflow)
-- [`docs/screenshots/m23-desktop-mark-local-mp4.png`](./docs/screenshots/m23-desktop-mark-local-mp4.png) — Private Local Dev Tool (`Mark this serve` — Local MP4 mode with frame stepping & sanitized JSON)
-- [`docs/screenshots/m23-desktop-review-coach.png`](./docs/screenshots/m23-desktop-review-coach.png) — Coach-style Review screen (`What should I look at on my next serve?`, optional `In` result tag, `Check my consistency`, `Clear session`)
-- [`docs/screenshots/m23-desktop-consistency.png`](./docs/screenshots/m23-desktop-consistency.png) — 3-Serve **Check my consistency** view (Serve 1 `In`, Serve 2 `Long`, Serve 3 cropped missing-moment note, shared timeline, expandable median/range)
+- [`docs/screenshots/m24-start-1280.png`](./docs/screenshots/m24-start-1280.png) — Desktop `1280px` Start screen (`"See how your serve comes together"` + framing guide SVG)
+- [`docs/screenshots/m24-start-375.png`](./docs/screenshots/m24-start-375.png) — Mobile `375px` Start screen (`0px` overflow)
+- [`docs/screenshots/m24-watch-375.png`](./docs/screenshots/m24-watch-375.png) — Mobile `375px` minimal Watch header & Local Reference entry

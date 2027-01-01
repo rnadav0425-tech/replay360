@@ -2,6 +2,26 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.11.0-m2.4] — Milestone: Working Tennis Serve Prototype (Three Separately Reviewable Commits — Pending Founder Approval)
+
+### Commit 1 (`44b36db`) — Demo Architecture, Per-Source Revisioned Segments, Local Reference Viewer & Build ID
+- **Per-Source Revisioned Segments (`src/analysis/verifiedDemoSegment.json`, `src/analysis/viewingDemoConfig.ts`):** Keyed verified segments per source + stable `assetId` + `revision` (`segmentsBySource`) so replacing an MP4 under the same URL never inherits stale annotations and YouTube timestamps never bleed onto a native clip.
+- **Honest Fallback & Minimal Mobile Watch Header (`src/components/WatchZverevScreen.tsx`):** Refused silent downgrade from a verified native first-serve clip into an unverified YouTube compilation (offers explicit opt-in instead), simplified the Watch header for phones, added native `-1f/+1f` & `0.25×/0.5×/1×` controls without resetting the clip, and passed one carryover learning question (`DEMO_CARRYOVER_QUESTION`) into `ReviewScreen`.
+- **Phone-Friendly Local Reference Viewer (`src/components/LocalReferenceViewer.tsx`):** Added a normal local-only `"Open a reference clip on this device"` workflow (no terminal, JSON, localhost flag, or publisher controls; never mislabels an arbitrary file as Alexander Zverev).
+- **Build Identifier (`vite.config.ts`, `src/components/MethodPrivacyScreen.tsx`):** Injected `branch · commit · UTC build time` inside Method & Privacy only (never on the public homepage).
+
+### Commit 2 (`0929132`) — Analysis & Consistency Bug Fixes + Permanent Regression Tests
+- **Duplicate Serve Guard (`src/video/videoLoader.ts`, `src/analysis/consistencyAnalyzer.ts`, `src/components/SetupScreen.tsx`):** Computed content-based session `sourceFingerprint` (size + duration + dimensions + sampled bytes hash, never filename/objectUrl alone), rejected exact and shifted-trim duplicates of the same delivery, allowed distinct serves in one long practice clip (with shaded previously-selected windows and automatic unused-window suggestion), and never flagged different recordings with identical deltas.
+- **One Shared Real-Time Speed Policy (`src/analysis/recordingSpeedPolicy.ts`, `src/analysis/comparisonSync.ts`, `src/components/CompareScreen.tsx`, `src/coaching/evidenceInterpreter.ts`):** Enforced one rule across Review, Compare, and Consistency so pairing a normal serve with a `slow_motion` or `unknown` serve keeps visual alignment & replay working while withholding raw millisecond differences and `"sooner/later"` claims, with the `0.25×` playback-speed clarification.
+- **Resolution-Aware Order vs. Gap & Result-Tag Reset (`src/analysis/consistencyAnalyzer.ts`, `src/App.tsx`):** Replaced hardcoded `25 ms` order checks with each serve’s `localResolutionMs` (`"We can see a difference in the gap, but the order is unclear in one serve."`), set `rangeMs = null` when only 1 distinct serve is usable, added `"The timing we measured was similar even though you marked different results."`, and cleared old `In/Net/Long/Wide` tags whenever replacing a serve slot with a different attempt.
+
+### Commit 3 (HEAD) — Athlete-First UX Polish & Real-Chromium Upload Matrix QA
+- **Homepage (`src/components/StartScreen.tsx`):** Confident `"See how your serve comes together"` headline, prominent `Analyze my serve` + `Record a serve`, separate honest Zverev viewing option, and a compact original court-side framing SVG.
+- **Personal Review (`src/components/ReviewScreen.tsx`, `src/App.tsx`):** Surfaced inline `Hide marks`, inline `That frame looks wrong` (`-1f/+1f` + `Use this frame` + instant `Undo` with late-thumbnail race guard), and `Try it again` follow-up comparison.
+- **3-Serve Coach Consistency (`src/components/ConsistencyScreen.tsx`):** Added phase toggle switching all 3 real thumbnails between `Tossing hand highest` and `Knees start to straighten`, movement-aligned `0s` shared timeline with alignment toggle, actionable cropped/duplicate/Replay-only card labels, and `"Why couldn’t you measure this?"` disclosure (`105 / 105` tests passing, `0` lint warnings, real-Chromium 8-clip upload matrix verified).
+
+---
+
 ## [0.10.0-m2.3] — Milestone: Dual-Delivery Zverev Demo Repair & “Check My Consistency” 3-Serve Workflow (Two Separate Commits — Pending Founder Approval)
 
 ### Commit 1 (`9f1a16a`) — Demo Repair, Native Timeout, YouTube Retry Cleanup & Local MP4 Dev Marker

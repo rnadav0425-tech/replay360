@@ -14,10 +14,12 @@ import {
 } from 'lucide-react';
 import {
   analyzeConsistencySet,
-  formatRecordingSpeedLabel,
   formatServeResultTag,
+  type ExcludedServeNote,
 } from '../analysis/consistencyAnalyzer';
+import { isRealTimeTimingAllowed } from '../analysis/recordingSpeedPolicy';
 import type {
+  ComparisonSyncAnchor,
   PracticeServeSlot,
   ServeResultTag,
 } from '../types/analysis';
@@ -42,10 +44,36 @@ const RESULT_TAG_OPTIONS: Array<{ id: ServeResultTag; label: string }> = [
   { id: 'not_sure', label: 'Not sure' },
 ];
 
-function formatDeltaCompact(ms: number): string {
+function formatDeltaCompact(ms: number, resolutionMs = 40): string {
+  if (Math.abs(ms) <= resolutionMs) return '~0.00s';
   const abs = (Math.abs(ms) / 1000).toFixed(2);
-  if (Math.abs(ms) < 25) return '0.00s';
   return ms > 0 ? `+${abs}s` : `-${abs}s`;
+}
+
+function buildShortActionableSlotMessage(
+  slot: PracticeServeSlot,
+  excluded: ExcludedServeNote | undefined,
+): string | null {
+  if (!excluded) return null;
+  if (excluded.reasonKind === 'duplicate_serve') {
+    return `Same serve as ${excluded.duplicateOfLabel ?? 'another slot'} — replace this serve`;
+  }
+  if (excluded.reasonKind === 'possible_duplicate') {
+    return `Overlaps ${excluded.duplicateOfLabel ?? 'another slot'} — preview or re-trim`;
+  }
+  if (excluded.reasonKind === 'non_normal_speed') {
+    return 'Replay only — real-time timing withheld';
+  }
+  if (excluded.missingLeg && !excluded.missingToss) {
+    return 'Knees out of frame — replace this serve';
+  }
+  if (excluded.missingToss && !excluded.missingLeg) {
+    return 'Tossing hand unclear — replace this serve';
+  }
+  if (excluded.missingToss && excluded.missingLeg) {
+    return `${slot.label} couldn’t be verified — replace or mark manually`;
+  }
+  return null;
 }
 
 export function ConsistencyScreen({
@@ -59,6 +87,8 @@ export function ConsistencyScreen({
   onBackToReview,
 }: ConsistencyScreenProps) {
   const report = analyzeConsistencySet(slots);
+  const [thumbPhase, setThumbPhase] = useState<ComparisonSyncAnchor>('toss_peak');
+  const [timelineAnchor, setTimelineAnchor] = useState<ComparisonSyncAnchor>('toss_peak');
   const [selectedPair, setSelectedPair] = useState<Array<0 | 1 | 2>>(() => {
     const filledIndices = slots
       .map((s, idx) => (s ? (idx as 0 | 1 | 2) : null))
@@ -66,6 +96,7 @@ export function ConsistencyScreen({
     return filledIndices.slice(0, 2);
   });
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [whyOpen, setWhyOpen] = useState(false);
 
   const fileInputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
 
@@ -97,11 +128,20 @@ export function ConsistencyScreen({
       ? ([selectedPair[0], selectedPair[1]] as [0 | 1 | 2, 0 | 1 | 2])
       : null;
 
-  // Shared timeline scale across all filled normal-speed serves with timing
-  const timelineMaxSec = Math.max(
-    1.5,
-    ...report.usableIntervals.map((u) => Math.max(u.tossRelativeSec, u.legRelativeSec) + 0.3),
-  );
+  // Movement-anchored shared timeline (0s = chosen movement, NEVER arbitrary trim start!)
+  // For each usable serve:
+  //   - When anchored at tossing hand (0s): tossing hand is at 0s, knees are at +deltaSec
+  //   - When anchored at knees (0s): knees are at 0s, tossing hand is at -deltaSec
+  const anchoredOffsetsSec = report.usableIntervals.map((item) => {
+    const deltaSec = item.deltaMs / 1000;
+    return timelineAnchor === 'toss_peak' ? deltaSec : -deltaSec;
+  });
+  const minOffsetSec = Math.min(-0.15, ...anchoredOffsetsSec.map((v) => v - 0.08));
+  const maxOffsetSec = Math.max(0.15, ...anchoredOffsetsSec.map((v) => v + 0.08));
+  const spanSec = Math.max(0.3, maxOffsetSec - minOffsetSec);
+  const offsetToPct = (sec: number) =>
+    Math.min(96, Math.max(4, ((sec - minOffsetSec) / spanSec) * 100));
+  const zeroLinePct = offsetToPct(0);
 
   return (
     <main className="page-container consistency-page">
@@ -140,6 +180,31 @@ export function ConsistencyScreen({
             onClick={onBackToReview}
           >
             Back to Review
+          </button>
+        </div>
+      </div>
+
+      {/* Phase toggle switching all serve thumbnails between tossing hand & knee straightening */}
+      <div className="consistency-phase-bar" role="group" aria-label="Thumbnail moment phase">
+        <span className="consistency-phase-label">Show frame at:</span>
+        <div className="consistency-phase-pills">
+          <button
+            id="btn-phase-toss"
+            type="button"
+            className="speed-pill"
+            data-active={thumbPhase === 'toss_peak'}
+            onClick={() => setThumbPhase('toss_peak')}
+          >
+            Tossing hand highest
+          </button>
+          <button
+            id="btn-phase-knees"
+            type="button"
+            className="speed-pill"
+            data-active={thumbPhase === 'leg_extension'}
+            onClick={() => setThumbPhase('leg_extension')}
+          >
+            Knees start to straighten
           </button>
         </div>
       </div>
@@ -188,7 +253,7 @@ export function ConsistencyScreen({
                   <span className="badge">Not added</span>
                 </div>
                 <p className="consistency-empty-copy">
-                  Add another serve from a separate recording, or choose a different serve window
+                  Add another serve from a separate recording, or choose an unused serve window
                   from your Serve 1 video.
                 </p>
                 <div className="consistency-empty-actions">
@@ -228,14 +293,31 @@ export function ConsistencyScreen({
           }
 
           const speed = slot.recordingSpeed ?? slot.analysis.recordingSpeed ?? 'normal';
+          const normalSpeed = isRealTimeTimingAllowed(speed);
           const isManual =
             slot.analysis.timing.provenance === 'manually_marked' ||
             slot.analysis.timing.provenance === 'mixed';
-          const thumb =
-            slot.analysis.tossWristPeak.thumbnailDataUrl ??
-            slot.analysis.legExtensionOnset.thumbnailDataUrl ??
-            null;
-          const usable = slot.analysis.timing.available && slot.analysis.timing.deltaMs !== null;
+          const excludedNote = report.excludedServes.find((e) => e.slotIndex === idx);
+          const actionableShort = buildShortActionableSlotMessage(slot, excludedNote);
+
+          const phaseEvent =
+            thumbPhase === 'toss_peak'
+              ? slot.analysis.tossWristPeak
+              : slot.analysis.legExtensionOnset;
+          const thumb = phaseEvent.thumbnailDataUrl ?? null;
+          const phaseLabel =
+            thumbPhase === 'toss_peak' ? 'Tossing hand highest' : 'Knees start to straighten';
+          const usable =
+            normalSpeed &&
+            !excludedNote &&
+            slot.analysis.timing.available &&
+            slot.analysis.timing.deltaMs !== null;
+          const localRes = Math.max(
+            slot.analysis.timing.localResolutionMs ??
+              slot.analysis.cadence.medianIntervalMs ??
+              40,
+            20,
+          );
 
           return (
             <article
@@ -259,11 +341,12 @@ export function ConsistencyScreen({
                   <span>{slot.label}</span>
                 </button>
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                  {speed !== 'normal' && (
-                    <span className="badge badge-warn">{formatRecordingSpeedLabel(speed)}</span>
+                  {!normalSpeed && <span className="badge badge-warn">Replay only</span>}
+                  {excludedNote?.reasonKind === 'duplicate_serve' && (
+                    <span className="badge badge-warn">Duplicate</span>
                   )}
                   {isManual && <span className="badge badge-lime">Manually marked</span>}
-                  {speed === 'normal' && !usable && (
+                  {normalSpeed && excludedNote?.reasonKind === 'missing_moments' && (
                     <span className="badge badge-warn">Missing moment</span>
                   )}
                 </div>
@@ -277,33 +360,46 @@ export function ConsistencyScreen({
                 title={`Open ${slot.label} in Review`}
               >
                 {thumb ? (
-                  <img
-                    src={thumb}
-                    alt={`${slot.label} frame preview`}
-                    className="consistency-thumb-img"
-                  />
+                  <>
+                    <img
+                      src={thumb}
+                      alt={`${slot.label} — ${phaseLabel}`}
+                      className="consistency-thumb-img"
+                    />
+                    <span className="consistency-thumb-phase-chip">
+                      {phaseLabel}
+                      {phaseEvent.timestampSec !== null
+                        ? ` · ${phaseEvent.timestampSec.toFixed(2)}s`
+                        : ''}
+                    </span>
+                  </>
                 ) : (
                   <div className="consistency-thumb-placeholder">
                     <Film size={20} />
-                    <span>Tap to inspect replay</span>
+                    <span>
+                      {phaseEvent.detected
+                        ? 'Tap to inspect replay'
+                        : `${phaseLabel} not verified`}
+                    </span>
                   </div>
                 )}
               </button>
 
               <div className="consistency-slot-metric">
-                {speed !== 'normal' ? (
-                  <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>
-                    Visual replay only ({formatRecordingSpeedLabel(speed).toLowerCase()})
+                {actionableShort ? (
+                  <span style={{ color: 'var(--status-warn)', fontSize: 12.5 }}>
+                    <AlertCircle size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                    {actionableShort}
                   </span>
                 ) : usable && slot.analysis.timing.deltaMs !== null ? (
                   <>
                     <strong className="mono" style={{ fontSize: 15, color: 'var(--text-primary)' }}>
-                      {formatDeltaCompact(slot.analysis.timing.deltaMs)}
+                      {formatDeltaCompact(slot.analysis.timing.deltaMs, localRes)}
                     </strong>
                     <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {slot.analysis.timing.deltaMs > 25
+                      {slot.analysis.timing.deltaMs > localRes
                         ? 'knees after tossing hand'
-                        : slot.analysis.timing.deltaMs < -25
+                        : slot.analysis.timing.deltaMs < -localRes
                           ? 'knees before tossing hand'
                           : 'too close to separate'}
                     </span>
@@ -311,7 +407,7 @@ export function ConsistencyScreen({
                 ) : (
                   <span style={{ color: 'var(--status-warn)', fontSize: 12.5 }}>
                     <AlertCircle size={13} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-                    Couldn’t verify both moments
+                    Couldn’t verify both moments — replace or mark manually
                   </span>
                 )}
               </div>
@@ -372,29 +468,60 @@ export function ConsistencyScreen({
         })}
       </section>
 
-      {/* Shared timeline across usable normal-speed serves */}
+      {/* Movement-anchored shared timeline (0s = chosen movement, NOT arbitrary trim start) */}
       {report.usableIntervals.length > 0 && (
         <section id="consistency-shared-timeline" className="panel" style={{ padding: 16 }}>
           <div className="consistency-timeline-head">
-            <span className="section-label" style={{ margin: 0 }}>
-              Shared timing timeline (normal-speed serves)
-            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="section-label" style={{ margin: 0 }}>
+                Movement-aligned timeline (0s ={' '}
+                {timelineAnchor === 'toss_peak'
+                  ? 'tossing hand highest'
+                  : 'knees start to straighten'}
+                )
+              </span>
+              <div className="consistency-phase-pills" role="group" aria-label="Timeline 0s alignment">
+                <button
+                  id="btn-timeline-anchor-toss"
+                  type="button"
+                  className="speed-pill"
+                  data-active={timelineAnchor === 'toss_peak'}
+                  onClick={() => setTimelineAnchor('toss_peak')}
+                >
+                  Align at tossing hand (0s)
+                </button>
+                <button
+                  id="btn-timeline-anchor-knees"
+                  type="button"
+                  className="speed-pill"
+                  data-active={timelineAnchor === 'leg_extension'}
+                  onClick={() => setTimelineAnchor('leg_extension')}
+                >
+                  Align at knees (0s)
+                </button>
+              </div>
+            </div>
+
             <div className="consistency-legend">
               <span>
                 <i className="legend-dot legend-dot-lime" /> Tossing hand highest
               </span>
               <span>
-                <i className="legend-dot legend-dot-cyan" /> Knees begin to straighten
+                <i className="legend-dot legend-dot-cyan" /> Knees start to straighten
               </span>
             </div>
           </div>
 
           <div className="consistency-timeline-rows">
             {report.usableIntervals.map((item) => {
-              const tossPct = Math.min(96, Math.max(4, (item.tossRelativeSec / timelineMaxSec) * 100));
-              const legPct = Math.min(96, Math.max(4, (item.legRelativeSec / timelineMaxSec) * 100));
+              const deltaSec = item.deltaMs / 1000;
+              const tossOffsetSec = timelineAnchor === 'toss_peak' ? 0 : -deltaSec;
+              const legOffsetSec = timelineAnchor === 'toss_peak' ? deltaSec : 0;
+              const tossPct = offsetToPct(tossOffsetSec);
+              const legPct = offsetToPct(legOffsetSec);
               const barLeft = Math.min(tossPct, legPct);
               const barWidth = Math.max(1.5, Math.abs(legPct - tossPct));
+
               return (
                 <div key={item.slotIndex} className="consistency-timeline-row">
                   <div className="consistency-timeline-label">
@@ -411,6 +538,11 @@ export function ConsistencyScreen({
                     )}
                   </div>
                   <div className="consistency-timeline-track">
+                    <span
+                      className="consistency-zero-line"
+                      style={{ left: `${zeroLinePct}%` }}
+                      title="0.00s alignment anchor"
+                    />
                     <div
                       className="consistency-timeline-span"
                       style={{ left: `${barLeft}%`, width: `${barWidth}%` }}
@@ -418,16 +550,16 @@ export function ConsistencyScreen({
                     <span
                       className="consistency-marker consistency-marker-lime"
                       style={{ left: `${tossPct}%` }}
-                      title={`Tossing hand: ${item.tossRelativeSec.toFixed(2)}s into clip`}
+                      title={`Tossing hand (${tossOffsetSec >= 0 ? '+' : ''}${tossOffsetSec.toFixed(2)}s relative to 0s)`}
                     />
                     <span
                       className="consistency-marker consistency-marker-cyan"
                       style={{ left: `${legPct}%` }}
-                      title={`Knees straighten: ${item.legRelativeSec.toFixed(2)}s into clip`}
+                      title={`Knees straighten (${legOffsetSec >= 0 ? '+' : ''}${legOffsetSec.toFixed(2)}s relative to 0s)`}
                     />
                   </div>
                   <span className="mono consistency-timeline-val">
-                    {formatDeltaCompact(item.deltaMs)}
+                    {formatDeltaCompact(item.deltaMs, item.localResolutionMs)}
                   </span>
                 </div>
               );
@@ -436,39 +568,64 @@ export function ConsistencyScreen({
         </section>
       )}
 
-      {/* Excluded / missing serve notes (never counted as 0 ms) */}
+      {/* Excluded / missing / duplicate serve actions + collapsible "Why couldn't you measure this?" */}
       {report.excludedServes.length > 0 && (
-        <section id="consistency-excluded-notes" className="consistency-excluded-list">
-          {report.excludedServes.map((note) => (
-            <div key={note.slotIndex} className="alert-box alert-box-warn">
-              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-              <div style={{ flex: 1 }}>
-                <span>{note.explanation}</span>
-                {note.reasonKind === 'missing_moments' && (
-                  <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => onInspectSlot(note.slotIndex)}
-                    >
-                      Mark {note.label} manually
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => fileInputRefs.current[note.slotIndex]?.click()}
-                    >
-                      Replace {note.label}
-                    </button>
+        <section id="consistency-excluded-notes" className="collapsible-panel">
+          <button
+            id="btn-why-not-measured"
+            type="button"
+            className="collapsible-trigger"
+            aria-expanded={whyOpen}
+            onClick={() => setWhyOpen((o) => !o)}
+          >
+            <span className="collapsible-trigger-left">
+              <AlertCircle size={15} style={{ color: 'var(--status-warn)' }} />
+              <span>
+                Why couldn’t you measure{' '}
+                {report.excludedServes.map((n) => n.label).join(' & ')}?
+              </span>
+            </span>
+            {whyOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+          </button>
+
+          {whyOpen && (
+            <div className="collapsible-body consistency-excluded-list">
+              {report.excludedServes.map((note) => (
+                <div key={note.slotIndex} className="alert-box alert-box-warn">
+                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <div style={{ flex: 1 }}>
+                    <span>{note.explanation}</span>
+                    {(note.reasonKind === 'missing_moments' ||
+                      note.reasonKind === 'duplicate_serve' ||
+                      note.reasonKind === 'possible_duplicate') && (
+                      <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onInspectSlot(note.slotIndex)}
+                        >
+                          {note.reasonKind === 'missing_moments'
+                            ? `Mark ${note.label} manually`
+                            : `Preview ${note.label}`}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => fileInputRefs.current[note.slotIndex]?.click()}
+                        >
+                          Replace {note.label}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
         </section>
       )}
 
-      {/* Secondary expandable details view: 3 measured intervals, median, range, and caveat */}
+      {/* Secondary expandable details view: measured intervals, median, range, and caveat */}
       <section className="collapsible-panel">
         <button
           id="btn-toggle-consistency-details"
@@ -490,7 +647,7 @@ export function ConsistencyScreen({
                 <div className="consistency-stat-box">
                   <span className="section-label">Median interval</span>
                   <strong id="consistency-median-val" className="mono">
-                    {formatDeltaCompact(report.medianMs)}
+                    {formatDeltaCompact(report.medianMs, report.combinedResolutionMs ?? 40)}
                   </strong>
                 </div>
                 <div className="consistency-stat-box">
@@ -506,8 +663,8 @@ export function ConsistencyScreen({
               </div>
             ) : (
               <p className="finding-sub" style={{ margin: 0 }}>
-                Add at least two normal-speed serves with verified moments to compute median and
-                range.
+                Add at least two distinct normal-speed serves with verified moments to compute
+                median and range.
               </p>
             )}
 

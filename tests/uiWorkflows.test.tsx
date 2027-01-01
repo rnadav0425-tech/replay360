@@ -3,10 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { analyzeServeTiming, applyUserEventOverride } from '../src/analysis/serveTimingDetector';
 import { buildValidationReportMarkdown } from '../src/coaching/evidenceInterpreter';
 import { CompareScreen } from '../src/components/CompareScreen';
+import { ConsistencyScreen } from '../src/components/ConsistencyScreen';
+import { MethodPrivacyScreen } from '../src/components/MethodPrivacyScreen';
 import { ReviewScreen } from '../src/components/ReviewScreen';
 import { StartScreen } from '../src/components/StartScreen';
+import { DEMO_CARRYOVER_QUESTION } from '../src/analysis/viewingDemoConfig';
 import { LANDMARK } from '../src/pose/landmarks';
-import type { PoseLandmark, ServeTimingAnalysis, VideoMetadata } from '../src/types/analysis';
+import type {
+  PoseLandmark,
+  PracticeServeSlot,
+  ServeTimingAnalysis,
+  VideoMetadata,
+} from '../src/types/analysis';
 
 // Minimal ResizeObserver mock for jsdom
 class MockResizeObserver {
@@ -147,7 +155,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     const watchBtn = screen.getByRole('button', { name: /Watch Zverev’s serve footage/i });
     expect(watchBtn).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Watch Zverev’s first serve/i })).toBeNull();
-    expect(screen.getByRole('button', { name: /Record on this device/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Record a serve/i })).toBeInTheDocument();
     // External YouTube player must NOT load until visitor taps Watch
     expect(document.querySelector('iframe')).toBeNull();
     expect(screen.queryByText(/Zarina/i)).not.toBeInTheDocument();
@@ -904,5 +912,149 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     playSpy.mockRestore();
     pauseSpy.mockRestore();
   });
+
+  it('Commit 3 UX: StartScreen shows athlete headline + framing SVG without build hashes, while MethodPrivacy shows build ID', () => {
+    const { unmount } = render(
+      <StartScreen
+        isLoadingVideo={false}
+        errorMessage={null}
+        viewingDemo={ZVEREV_VIEWING_DEMO}
+        onSelectFile={vi.fn()}
+        onOpenViewingDemo={vi.fn()}
+        onDismissError={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('heading', { name: /See how your serve comes together/i })).toBeInTheDocument();
+    expect(document.getElementById('btn-choose-video')).toBeInTheDocument();
+    expect(document.getElementById('btn-record-video')).toBeInTheDocument();
+    expect(document.getElementById('start-framing-diagram')).toBeInTheDocument();
+    expect(document.getElementById('method-build-info')).toBeNull();
+    unmount();
+
+    render(<MethodPrivacyScreen />);
+    expect(document.getElementById('method-build-info')).toBeInTheDocument();
+  });
+
+  it('Commit 3 UX: ReviewScreen surfaces Hide marks, That frame looks wrong with Undo, carryover question, and Try it again', () => {
+    const full = makeFullServeAnalysis();
+    const onOverride = vi.fn();
+    const onSelectComparison = vi.fn();
+
+    render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={full}
+        carryoverQuestion={DEMO_CARRYOVER_QUESTION}
+        onOverrideEvent={onOverride}
+        onSelectComparisonFile={onSelectComparison}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+
+    // Carryover question from demo is displayed cleanly
+    expect(document.getElementById('review-carryover-question')!.textContent).toMatch(/knees/i);
+
+    // Inline Hide marks toggle is directly visible without opening any drawer
+    const hideBtn = document.getElementById('btn-inline-toggle-marks')!;
+    expect(hideBtn.textContent).toMatch(/Hide marks/i);
+    fireEvent.click(hideBtn);
+    expect(hideBtn.textContent).toMatch(/Show marks/i);
+
+    // Inline "That frame looks wrong" opens frame-step + Use this frame + Undo
+    const wrongBtn = document.getElementById('btn-wrong-frame-toss_peak')!;
+    expect(wrongBtn.textContent).toMatch(/That frame looks wrong/i);
+    fireEvent.click(wrongBtn);
+    expect(document.getElementById('inline-fix-bar-toss_peak')).toBeInTheDocument();
+    fireEvent.click(document.getElementById('btn-inline-save-toss_peak')!);
+    expect(onOverride).toHaveBeenCalledWith('toss_peak', expect.any(Number));
+
+    // Undo button appears immediately and restores automatic detection (null)
+    const undoBtn = document.getElementById('btn-inline-undo-mark')!;
+    expect(undoBtn).toBeInTheDocument();
+    fireEvent.click(undoBtn);
+    expect(onOverride).toHaveBeenLastCalledWith('toss_peak', null);
+
+    // Try it again CTA exists inside the coaching card
+    expect(document.getElementById('btn-try-it-again')).toBeInTheDocument();
+  });
+
+  it('Commit 3 UX: ConsistencyScreen toggles all thumbnails between tossing hand & knees and anchors shared timeline at 0s', () => {
+    const a1 = makeFullServeAnalysis();
+    a1.tossWristPeak.thumbnailDataUrl = 'data:image/jpeg;base64,TOSS1';
+    a1.legExtensionOnset.thumbnailDataUrl = 'data:image/jpeg;base64,KNEES1';
+    const a2 = makeFullServeAnalysis();
+    a2.tossWristPeak.thumbnailDataUrl = 'data:image/jpeg;base64,TOSS2';
+    a2.legExtensionOnset.thumbnailDataUrl = 'data:image/jpeg;base64,KNEES2';
+    const a3Cropped = makePartialServeAnalysis();
+
+    const slots: [PracticeServeSlot, PracticeServeSlot, PracticeServeSlot] = [
+      {
+        slotIndex: 0,
+        label: 'Serve 1',
+        video: { ...mockVideo, sourceFingerprint: 'fp-c1' },
+        trimWindow: { startSec: 0, endSec: 2.4 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: 'in',
+        analysis: a1,
+      },
+      {
+        slotIndex: 1,
+        label: 'Serve 2',
+        video: { ...mockVideo, sourceFingerprint: 'fp-c2' },
+        trimWindow: { startSec: 0, endSec: 2.4 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: 'long',
+        analysis: a2,
+      },
+      {
+        slotIndex: 2,
+        label: 'Serve 3',
+        video: { ...mockVideo, sourceFingerprint: 'fp-c3' },
+        trimWindow: { startSec: 0, endSec: 2.4 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: null,
+        analysis: a3Cropped,
+      },
+    ];
+
+    render(
+      <ConsistencyScreen
+        slots={slots}
+        canReuseServe1Video={true}
+        onAddSlotFromFile={vi.fn()}
+        onAddSlotFromExistingVideo={vi.fn()}
+        onInspectSlot={vi.fn()}
+        onUpdateResultTag={vi.fn()}
+        onCompareSlots={vi.fn()}
+        onBackToReview={vi.fn()}
+      />,
+    );
+
+    // Phase toggle switches thumbnails from TOSS to KNEES
+    const thumb1 = document.querySelector('#consistency-slot-1 img') as HTMLImageElement;
+    expect(thumb1.src).toContain('TOSS1');
+    fireEvent.click(document.getElementById('btn-phase-knees')!);
+    expect((document.querySelector('#consistency-slot-1 img') as HTMLImageElement).src).toContain('KNEES1');
+
+    // Cropped slot shows short actionable message directly on card
+    expect(document.getElementById('consistency-slot-3')!.textContent).toMatch(
+      /Knees out of frame — replace this serve/i,
+    );
+
+    // Movement-anchored timeline has 0s anchor toggle
+    expect(document.getElementById('btn-timeline-anchor-toss')).toBeInTheDocument();
+    expect(document.getElementById('btn-timeline-anchor-knees')).toBeInTheDocument();
+    fireEvent.click(document.getElementById('btn-timeline-anchor-knees')!);
+    expect(document.getElementById('consistency-shared-timeline')!.textContent).toMatch(
+      /0s = knees start to straighten/i,
+    );
+  });
 });
+
 

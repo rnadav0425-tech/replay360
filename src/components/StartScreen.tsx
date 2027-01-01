@@ -64,10 +64,10 @@ export function StartScreen({
         <div className="start-primary-col">
           <div className="start-hero-header">
             <h1 id="start-heading" className="start-title">
-              Review your serve
+              See how your serve comes together
             </h1>
             <p className="start-lead">
-              Replay your serve in slow motion and see how your tossing arm and legs move together.
+              Watch your tossing arm and knees move frame by frame—privately on your device.
             </p>
           </div>
 
@@ -82,17 +82,7 @@ export function StartScreen({
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
           >
-            {viewingDemo.posterUrl && (
-              <div className="start-demo-poster">
-                <img
-                  src={viewingDemo.posterUrl}
-                  alt={`${viewingDemo.playerName} serve preview frame`}
-                  className="start-demo-poster-img"
-                />
-              </div>
-            )}
-
-            {/* Primary replay-tool action bar: side-by-side on desktop, stacked on mobile */}
+            {/* Primary athlete actions: Analyze my serve + Record a serve prominently accessible */}
             <div className="start-primary-actions">
               <button
                 id="btn-choose-video"
@@ -106,29 +96,105 @@ export function StartScreen({
               </button>
 
               <button
+                id="btn-record-video"
+                type="button"
+                className="btn btn-lg start-record-btn"
+                disabled={isLoadingVideo}
+                onClick={() => cameraInputRef.current?.click()}
+              >
+                <Camera size={16} />
+                <span>Record a serve</span>
+              </button>
+            </div>
+
+            {/* Separate professional viewing option promising only what actually works */}
+            <div className="start-pro-option-row">
+              <button
                 id="btn-watch-zverev-demo"
                 type="button"
-                className="btn btn-secondary-lime btn-lg"
+                className="btn btn-secondary-lime"
+                style={{ width: '100%' }}
                 disabled={isLoadingVideo}
                 onClick={onOpenViewingDemo}
               >
-                <Play size={16} />
+                <Play size={15} />
                 <span>{watchCtaLabel}</span>
               </button>
             </div>
 
-            <div className="upload-secondary-row">
-              <button
-                id="btn-record-video"
-                type="button"
-                className="btn btn-sm"
-                disabled={isLoadingVideo}
-                onClick={() => cameraInputRef.current?.click()}
+            {/* Compact original court-side framing illustration (not a stock photo or pro stand-in) */}
+            <div
+              id="start-framing-diagram"
+              className="start-framing-strip"
+              aria-label="Side-view filming framing guide"
+            >
+              <svg
+                className="start-framing-svg"
+                viewBox="0 0 280 84"
+                role="img"
+                aria-label="Camera placed to the side showing full player from shoes to tossing hand with headroom above"
               >
-                <Camera size={14} />
-                <span>Record on this device</span>
-              </button>
-              <span className="upload-drop-hint">or drop an MP4, MOV, or WebM clip here</span>
+                {/* Court baseline & frame box */}
+                <rect
+                  x="96"
+                  y="6"
+                  width="174"
+                  height="72"
+                  rx="6"
+                  fill="rgba(16, 20, 25, 0.9)"
+                  stroke="rgba(212, 255, 42, 0.45)"
+                  strokeDasharray="4 3"
+                  strokeWidth="1.2"
+                />
+                <line x1="104" y1="71" x2="262" y2="71" stroke="rgba(255,255,255,0.22)" strokeWidth="1.2" />
+                {/* Headroom margin indicator */}
+                <line x1="104" y1="14" x2="262" y2="14" stroke="rgba(212,255,42,0.25)" strokeDasharray="2 3" strokeWidth="1" />
+                <text x="206" y="13" fill="#b8d94c" fontSize="7.5" fontFamily="Inter, sans-serif">
+                  headroom
+                </text>
+                {/* Clean geometric player silhouette (side view) */}
+                <circle cx="176" cy="31" r="5" fill="#e5ecf4" />
+                <line x1="176" y1="36" x2="174" y2="52" stroke="#e5ecf4" strokeWidth="2.4" strokeLinecap="round" />
+                {/* Tossing arm reaching up (lime dot on wrist) */}
+                <line x1="176" y1="39" x2="192" y2="21" stroke="#d4ff2a" strokeWidth="2.2" strokeLinecap="round" />
+                <circle cx="192" cy="21" r="3" fill="#d4ff2a" />
+                {/* Bent knees (cyan dot) & feet inside frame */}
+                <polyline
+                  points="174,52 183,61 175,70"
+                  fill="none"
+                  stroke="#38bdf8"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <polyline
+                  points="174,52 169,62 165,70"
+                  fill="none"
+                  stroke="#94a3b8"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle cx="183" cy="61" r="2.6" fill="#38bdf8" />
+                {/* Side camera icon + sightlines */}
+                <rect x="12" y="34" width="24" height="16" rx="3" fill="#1b222c" stroke="#94a3b8" strokeWidth="1.2" />
+                <polygon points="36,39 43,35 43,49 36,45" fill="#94a3b8" />
+                <line x1="46" y1="42" x2="94" y2="12" stroke="rgba(212,255,42,0.22)" strokeWidth="1" />
+                <line x1="46" y1="42" x2="94" y2="72" stroke="rgba(212,255,42,0.22)" strokeWidth="1" />
+                <text x="10" y="64" fill="#9aa7b8" fontSize="8" fontFamily="Inter, sans-serif">
+                  Side camera
+                </text>
+                <text x="10" y="74" fill="#7c8a9d" fontSize="7.2" fontFamily="Inter, sans-serif">
+                  15–20 ft away
+                </text>
+              </svg>
+              <div className="start-framing-copy">
+                <strong>Quick framing check</strong>
+                <span>
+                  Film from the side showing shoes to tossing hand with room above. Or drop an MP4,
+                  MOV, or WebM clip anywhere here.
+                </span>
+              </div>
             </div>
 
             <div className="local-privacy-note">

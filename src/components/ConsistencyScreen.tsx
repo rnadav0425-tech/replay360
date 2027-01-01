@@ -1,16 +1,20 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Columns2,
+  Copy,
+  Download,
   Edit3,
+  ExternalLink,
   Film,
   Layers,
   Plus,
   RefreshCw,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   analyzeConsistencySet,
@@ -18,6 +22,10 @@ import {
   type ExcludedServeNote,
 } from '../analysis/consistencyAnalyzer';
 import { getRecordingSpeed, isRealTimeTimingAllowed } from '../analysis/recordingSpeedPolicy';
+import {
+  buildPracticeSetRecapText,
+  renderPracticeRecapCard,
+} from '../visualization/practiceRecap';
 import type {
   ComparisonSyncAnchor,
   PracticeServeSlot,
@@ -86,7 +94,7 @@ export function ConsistencyScreen({
   onCompareSlots,
   onBackToReview,
 }: ConsistencyScreenProps) {
-  const report = analyzeConsistencySet(slots);
+  const report = useMemo(() => analyzeConsistencySet(slots), [slots]);
   const [thumbPhase, setThumbPhase] = useState<ComparisonSyncAnchor>('toss_peak');
   const [timelineAnchor, setTimelineAnchor] = useState<ComparisonSyncAnchor>('toss_peak');
   const [mobileActiveSlot, setMobileActiveSlot] = useState<0 | 1 | 2>(0);
@@ -98,8 +106,103 @@ export function ConsistencyScreen({
   });
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [whyOpen, setWhyOpen] = useState(false);
+  const [setRecapOpen, setSetRecapOpen] = useState(false);
+  const [setRecapIncludeImages, setSetRecapIncludeImages] = useState(false);
+  const [setRecapPreviewUrl, setSetRecapPreviewUrl] = useState<string | null>(null);
+  const [setRecapRendering, setSetRecapRendering] = useState(false);
+  const [setRecapError, setSetRecapError] = useState<string | null>(null);
+  const [setRecapStatus, setSetRecapStatus] = useState<string | null>(null);
 
   const fileInputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
+
+  const setRecapTextModel = useMemo(
+    () =>
+      buildPracticeSetRecapText({
+        slots,
+        report,
+        includeImages: setRecapIncludeImages,
+      }),
+    [slots, report, setRecapIncludeImages],
+  );
+
+  const setRecapCandidateImages = useMemo(
+    () =>
+      slots
+        .filter((s): s is PracticeServeSlot => s !== null)
+        .map((s) => {
+          const ev =
+            thumbPhase === 'toss_peak' ? s.analysis.tossWristPeak : s.analysis.legExtensionOnset;
+          if (!ev.detected || !ev.thumbnailDataUrl) return null;
+          return {
+            label: `${s.label} · ${thumbPhase === 'toss_peak' ? 'Hand highest' : 'Knees straighten'}`,
+            timestampText: ev.timestampSec !== null ? `${ev.timestampSec.toFixed(2)}s` : '—',
+            provenanceText: ev.origin === 'user_adjusted' ? 'Manual' : 'Estimated',
+            dataUrl: ev.thumbnailDataUrl,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .slice(0, 2),
+    [slots, thumbPhase],
+  );
+
+  useEffect(() => {
+    if (!setRecapOpen) return;
+    let cancelled = false;
+    void renderPracticeRecapCard({
+      textModel: setRecapTextModel,
+      images: setRecapCandidateImages,
+      includeImages: setRecapIncludeImages,
+      isReferenceClip: false,
+    }).then((outcome) => {
+      if (cancelled) return;
+      setSetRecapRendering(false);
+      if (outcome.ok) {
+        setSetRecapPreviewUrl(outcome.dataUrl);
+        setSetRecapError(null);
+      } else {
+        setSetRecapPreviewUrl(null);
+        setSetRecapError(outcome.errorMessage);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [setRecapOpen, setRecapTextModel, setRecapCandidateImages, setRecapIncludeImages]);
+
+  const handleDownloadSetRecap = async () => {
+    setSetRecapError(null);
+    const outcome = await renderPracticeRecapCard({
+      textModel: setRecapTextModel,
+      images: setRecapCandidateImages,
+      includeImages: setRecapIncludeImages,
+      isReferenceClip: false,
+    });
+    if (!outcome.ok) {
+      setSetRecapError(outcome.errorMessage);
+      return;
+    }
+    setSetRecapPreviewUrl(outcome.dataUrl);
+    try {
+      const link = document.createElement('a');
+      link.href = outcome.dataUrl;
+      link.download = 'replay360-practice-set-recap.png';
+      link.click();
+      setSetRecapStatus('Download requested — check your device downloads.');
+      window.setTimeout(() => setSetRecapStatus(null), 3500);
+    } catch {
+      setSetRecapError('Automatic download did not start. Tap Open image or Copy text recap.');
+    }
+  };
+
+  const handleCopySetRecapText = async () => {
+    try {
+      await navigator.clipboard.writeText(setRecapTextModel.plainTextSummary);
+      setSetRecapStatus('Text recap copied.');
+      window.setTimeout(() => setSetRecapStatus(null), 2500);
+    } catch {
+      setSetRecapError('Could not access clipboard on this browser.');
+    }
+  };
 
   const handleFileChange = (slotIndex: 0 | 1 | 2) => (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -151,7 +254,7 @@ export function ConsistencyScreen({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
             <span className="section-label" style={{ margin: 0 }}>
               <Layers size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />
-              Practice Set · Check My Consistency ({report.totalFilledCount} of 3)
+              Does my serve start the same way each time? ({report.totalFilledCount} of 3)
             </span>
             {report.totalFilledCount >= 2 && (
               <span
@@ -168,22 +271,55 @@ export function ConsistencyScreen({
           <p id="consistency-summary-sentence" className="consistency-subtitle">
             {report.summarySentence}
           </p>
+          {report.recommendedComparePair && (
+            <p id="consistency-recommended-pair-reason" className="finding-sub" style={{ margin: '6px 0 0', fontSize: 12.5 }}>
+              {report.recommendedComparePair.reason}
+            </p>
+          )}
         </div>
 
         <div className="consistency-header-actions">
-          {validPair && (
+          {report.recommendedComparePair ? (
             <button
-              id="btn-consistency-compare-pair"
+              id="btn-consistency-compare-difference"
               type="button"
               className="btn btn-primary"
-              onClick={() => onCompareSlots(validPair[0], validPair[1])}
+              onClick={() =>
+                onCompareSlots(
+                  report.recommendedComparePair!.slotIndexA,
+                  report.recommendedComparePair!.slotIndexB,
+                )
+              }
             >
               <Columns2 size={15} />
-              <span>
-                Compare Serve {validPair[0] + 1} &amp; Serve {validPair[1] + 1}
-              </span>
+              <span>Compare the difference</span>
             </button>
-          )}
+          ) : null}
+          {validPair &&
+            (!report.recommendedComparePair ||
+              validPair[0] !== report.recommendedComparePair.slotIndexA ||
+              validPair[1] !== report.recommendedComparePair.slotIndexB) && (
+              <button
+                id="btn-consistency-compare-pair"
+                type="button"
+                className={report.recommendedComparePair ? 'btn btn-sm' : 'btn btn-primary'}
+                onClick={() => onCompareSlots(validPair[0], validPair[1])}
+              >
+                <Columns2 size={15} />
+                <span>
+                  Compare Serve {validPair[0] + 1} &amp; Serve {validPair[1] + 1}
+                </span>
+              </button>
+            )}
+          <button
+            id="btn-save-set-recap"
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setSetRecapOpen((o) => !o)}
+          >
+            <Download size={14} />
+            <span>Save set recap</span>
+          </button>
           <button
             id="btn-consistency-back-review"
             type="button"
@@ -194,6 +330,93 @@ export function ConsistencyScreen({
           </button>
         </div>
       </div>
+
+      {setRecapOpen && (
+        <section
+          id="set-recap-preview-modal"
+          className="recap-preview-box panel"
+          role="dialog"
+          aria-label="Practice set recap preview"
+          style={{ padding: 14 }}
+        >
+          <div className="finding-card-top">
+            <strong style={{ fontSize: 13 }}>Practice set recap (stays on this device)</strong>
+            <button
+              id="btn-close-set-recap"
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => setSetRecapOpen(false)}
+              aria-label="Close practice set recap"
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <label className="mark-moment-toggle" style={{ fontSize: 12 }}>
+            <input
+              id="checkbox-set-recap-images"
+              type="checkbox"
+              checked={setRecapIncludeImages}
+              onChange={(e) => setSetRecapIncludeImages(e.target.checked)}
+            />
+            <span>Include extracted serve frames (off by default for privacy)</span>
+          </label>
+          {setRecapRendering && (
+            <p className="finding-sub" style={{ margin: 0, fontSize: 12 }}>
+              Preparing local PNG preview...
+            </p>
+          )}
+          {setRecapPreviewUrl && (
+            <img
+              id="set-recap-preview-img"
+              src={setRecapPreviewUrl}
+              alt="Generated local practice set recap card preview"
+              className="recap-preview-img"
+            />
+          )}
+          {setRecapError && (
+            <div className="alert-box alert-box-warn" role="alert" style={{ padding: '8px 10px', fontSize: 12 }}>
+              <AlertCircle size={14} style={{ flexShrink: 0 }} />
+              <span>{setRecapError}</span>
+            </div>
+          )}
+          {setRecapStatus && (
+            <p className="finding-sub" role="status" style={{ margin: 0, fontSize: 12, color: 'var(--accent-lime)' }}>
+              {setRecapStatus}
+            </p>
+          )}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              id="btn-download-set-recap"
+              type="button"
+              className="btn btn-sm btn-secondary-lime"
+              onClick={() => void handleDownloadSetRecap()}
+            >
+              <Download size={13} />
+              <span>Download PNG</span>
+            </button>
+            <button
+              id="btn-copy-set-recap"
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleCopySetRecapText()}
+            >
+              <Copy size={13} />
+              <span>Copy text recap</span>
+            </button>
+            {setRecapPreviewUrl && (
+              <a
+                href={setRecapPreviewUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-sm btn-ghost"
+              >
+                <ExternalLink size={13} />
+                <span>Open image</span>
+              </a>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Phase toggle switching all serve thumbnails between tossing hand & knee straightening */}
       <div className="consistency-phase-bar" role="group" aria-label="Thumbnail moment phase">
@@ -206,7 +429,7 @@ export function ConsistencyScreen({
             data-active={thumbPhase === 'toss_peak'}
             onClick={() => setThumbPhase('toss_peak')}
           >
-            Tossing hand highest
+            Hand highest
           </button>
           <button
             id="btn-phase-knees"
@@ -662,6 +885,16 @@ export function ConsistencyScreen({
         </section>
       )}
 
+      {/* Evidence-grounded Next check card */}
+      <section id="consistency-next-check" className="panel consistency-next-check-card">
+        <span className="section-label" style={{ margin: 0 }}>
+          Next check
+        </span>
+        <p className="finding-sub" style={{ margin: 0 }}>
+          {report.nextCheckSuggestion}
+        </p>
+      </section>
+
       {/* Secondary expandable details view: measured intervals, median, range, and caveat */}
       <section className="collapsible-panel">
         <button
@@ -671,7 +904,7 @@ export function ConsistencyScreen({
           aria-expanded={detailsOpen}
           onClick={() => setDetailsOpen((o) => !o)}
         >
-          <span>Practice-set numbers (median, range &amp; frame resolution)</span>
+          <span>See measurements</span>
           {detailsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
         </button>
 

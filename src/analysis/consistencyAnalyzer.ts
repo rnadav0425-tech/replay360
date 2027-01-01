@@ -71,6 +71,14 @@ export interface ConsistencyReport {
     slotIndexB: 0 | 1 | 2;
     label: string;
   } | null;
+  /** Transparent pair with the clearest timing difference when evidence supports it */
+  recommendedComparePair: {
+    slotIndexA: 0 | 1 | 2;
+    slotIndexB: 0 | 1 | 2;
+    reason: string;
+  } | null;
+  /** Evidence-grounded next practice step */
+  nextCheckSuggestion: string;
 }
 
 export function formatServeResultTag(tag: ServeResultTag | null): string {
@@ -414,6 +422,12 @@ export function analyzeConsistencySet(
   );
 
   if (usableIntervals.length === 0) {
+    const nextCheckSuggestion =
+      excludedServes.some((e) => e.reasonKind === 'missing_moments')
+        ? 'Move back until your shoes and fully raised tossing hand fit with space above, then record a fresh attempt.'
+        : excludedServes.some((e) => e.reasonKind === 'non_normal_speed')
+          ? 'Film 2–3 serves at normal camera speed (30 or 60 fps) so Replay 360 can measure real-world timing.'
+          : 'Record up to three serves in one continuous side-view video and mark each serve to compare.';
     return {
       totalFilledCount: filled.length,
       usableIntervals,
@@ -430,7 +444,7 @@ export function analyzeConsistencySet(
       hasAnyManualCorrection: false,
       summaryHeadline:
         filled.length === 0
-          ? 'Add serves to check your consistency'
+          ? 'Add serves to see whether your serve starts the same way'
           : 'No normal-speed timing measurements are available to compare yet',
       summarySentence:
         excludedServes.length > 0
@@ -438,6 +452,8 @@ export function analyzeConsistencySet(
           : 'Add up to three normal-speed serves to see what repeats or varies across your practice set.',
       caveatLine,
       resultComparisonSuggestion,
+      recommendedComparePair: null,
+      nextCheckSuggestion,
     };
   }
 
@@ -472,6 +488,11 @@ export function analyzeConsistencySet(
       summarySentence: sentence,
       caveatLine,
       resultComparisonSuggestion,
+      recommendedComparePair: null,
+      nextCheckSuggestion:
+        duplicateNotes.length > 0
+          ? 'Replace the duplicate serve slot with a genuinely different attempt from your session.'
+          : 'Add one or two more distinct serves from this same side angle to see what repeats.',
     };
   }
 
@@ -486,14 +507,32 @@ export function analyzeConsistencySet(
   const distinguishableSpread = rangeMs > combinedResolutionMs;
   const hasAllThreeUsable = usableIntervals.length === 3;
 
-  const hasClearAfter = usableIntervals.some((u) => u.orderClass === 'knees_after_toss');
-  const hasClearBefore = usableIntervals.some((u) => u.orderClass === 'knees_before_toss');
+  const afterServes = usableIntervals.filter((u) => u.orderClass === 'knees_after_toss');
+  const beforeServes = usableIntervals.filter((u) => u.orderClass === 'knees_before_toss');
+  const hasClearAfter = afterServes.length > 0;
+  const hasClearBefore = beforeServes.length > 0;
   const unclearOrderCount = usableIntervals.filter((u) => u.orderClass === 'order_unclear').length;
   const orderSwitched = hasClearAfter && hasClearBefore;
 
+  // Transparent recommended comparison pair ONLY when evidence supports a clear timing difference
+  let recommendedComparePair: ConsistencyReport['recommendedComparePair'] = null;
+  if (distinguishableSpread && usableIntervals.length >= 2) {
+    const minServe = usableIntervals.reduce((best, cur) => (cur.deltaMs < best.deltaMs ? cur : best));
+    const maxServe = usableIntervals.reduce((best, cur) => (cur.deltaMs > best.deltaMs ? cur : best));
+    if (minServe.slotIndex !== maxServe.slotIndex) {
+      const a = Math.min(minServe.slotIndex, maxServe.slotIndex) as 0 | 1 | 2;
+      const b = Math.max(minServe.slotIndex, maxServe.slotIndex) as 0 | 1 | 2;
+      recommendedComparePair = {
+        slotIndexA: a,
+        slotIndexB: b,
+        reason: 'These are the two serves with the clearest difference in timing.',
+      };
+    }
+  }
+
   const countLabel = hasAllThreeUsable
-    ? 'all three serves'
-    : `${usableIntervals.length} distinct serves`;
+    ? 'all 3 serves'
+    : `${usableIntervals.length} usable serves`;
   const rangeSec = (rangeMs / 1000).toFixed(2);
   const medianDesc = describeIntervalSec(medianMs, combinedResolutionMs);
 
@@ -506,30 +545,62 @@ export function analyzeConsistencySet(
 
   let summaryHeadline: string;
   let summarySentence: string;
+  let nextCheckSuggestion: string;
 
   if (!distinguishableSpread) {
     if (hasDifferingResults) {
       summaryHeadline = 'The timing we measured was similar even though you marked different results.';
       summarySentence = `We can’t separate these timings at this frame rate (~${combinedResolutionMs} ms resolution; ${rangeSec}s spread across ${countLabel}, centered near ${medianDesc}). Look at toss placement, balance, or contact in slow motion rather than assuming timing caused the difference.`;
+      nextCheckSuggestion =
+        'Compare an In serve against a miss in slow motion to look at toss location or balance rather than changing your knee timing.';
+    } else if (hasClearAfter && !hasClearBefore && unclearOrderCount === 0) {
+      summaryHeadline = hasAllThreeUsable
+        ? 'Your tossing hand peaked first in all 3 serves.'
+        : 'Your tossing hand peaked first in both usable serves.';
+      summarySentence = `We can’t separate these timings at this frame rate (~${combinedResolutionMs} ms resolution; ${rangeSec}s spread across ${countLabel}, centered near ${medianDesc}).`;
+      nextCheckSuggestion =
+        'Your start sequence stayed steady in this set. Record another short 3-serve set or pick one practice focus (like toss consistency or balance) to test next.';
+    } else if (hasClearBefore && !hasClearAfter && unclearOrderCount === 0) {
+      summaryHeadline = hasAllThreeUsable
+        ? 'Your knees started straightening first in all 3 serves.'
+        : 'Your knees started straightening first in both usable serves.';
+      summarySentence = `We can’t separate these timings at this frame rate (~${combinedResolutionMs} ms resolution; ${rangeSec}s spread across ${countLabel}, centered near ${medianDesc}).`;
+      nextCheckSuggestion =
+        'Your start sequence stayed steady in this set. Record another short 3-serve set or pick one practice focus to test next.';
     } else {
       summaryHeadline = `Timing stayed within frame resolution across ${countLabel}`;
       summarySentence = `We can’t separate these timings at this frame rate (~${combinedResolutionMs} ms resolution; ${rangeSec}s spread across ${countLabel}, centered near ${medianDesc}).`;
+      nextCheckSuggestion =
+        'Film another short set at 60 fps from this same side angle to inspect finer timing differences.';
     }
   } else if (orderSwitched) {
-    summaryHeadline = `Movement order switched across ${countLabel} (${rangeSec}s spread)`;
-    summarySentence = `In at least one serve your knees straightened clearly after the tossing-hand peak, while in another they started clearly before it (range: ${rangeSec}s, median: ${medianDesc}). Tap any two serves to compare them in slow motion.`;
+    const firstAfter = afterServes[0];
+    const firstBefore = beforeServes[0];
+    const pairLow = Math.min(firstAfter.slotIndex, firstBefore.slotIndex) + 1;
+    const pairHigh = Math.max(firstAfter.slotIndex, firstBefore.slotIndex) + 1;
+    summaryHeadline = `The order changed between Serve ${pairLow} and Serve ${pairHigh}.`;
+    summarySentence = `In ${firstAfter.label}, your tossing hand peaked before your knees straightened; in ${firstBefore.label}, your knees started straightening first (${rangeSec}s spread across ${countLabel}). Tap Compare the difference to watch both side by side.`;
+    nextCheckSuggestion =
+      'Record another short 3-serve set from this exact side angle to check whether the order change repeats.';
   } else if (unclearOrderCount > 0) {
     summaryHeadline =
       unclearOrderCount === 1
         ? 'We can see a difference in the gap, but the order is unclear in one serve.'
         : `We can see a difference in the gap, but the order is unclear in ${unclearOrderCount} serves.`;
     summarySentence = `Across ${countLabel}, the gap varied by ${rangeSec}s (median: ${medianDesc}), but ${unclearOrderCount === 1 ? 'one serve' : `${unclearOrderCount} serves`} had moments too close to separate at this frame rate—so Replay 360 does not claim the order switched.`;
+    nextCheckSuggestion =
+      'Record another 3-serve set at 60 fps from this same side angle to check whether the gap difference repeats.';
   } else {
-    summaryHeadline =
-      usableIntervals.length === 2
-        ? `Two serves were clear enough to compare (${rangeSec}s spread)`
-        : `Same movement order across ${countLabel}, with a ${rangeSec}s spread`;
-    summarySentence = `Your movement order repeated across ${countLabel} (median: ${medianDesc}), with a ${rangeSec}s range from shortest to longest gap. Tap any two serves below to inspect them side by side.`;
+    summaryHeadline = hasClearAfter
+      ? hasAllThreeUsable
+        ? 'Your tossing hand peaked first in all 3 serves.'
+        : 'Your tossing hand peaked first in both usable serves.'
+      : hasAllThreeUsable
+        ? 'Your knees started straightening first in all 3 serves.'
+        : 'Your knees started straightening first in both usable serves.';
+    summarySentence = `The same order repeated across ${countLabel} with a ${rangeSec}s spread from shortest to longest gap (median: ${medianDesc}). Tap Compare the difference to watch the two most different serves side by side.`;
+    nextCheckSuggestion =
+      'Record another short 3-serve set from this same side viewpoint to check whether that timing difference repeats.';
   }
 
   if (!hasAllThreeUsable && excludedServes.length > 0) {
@@ -554,5 +625,7 @@ export function analyzeConsistencySet(
     summarySentence,
     caveatLine,
     resultComparisonSuggestion,
+    recommendedComparePair,
+    nextCheckSuggestion,
   };
 }

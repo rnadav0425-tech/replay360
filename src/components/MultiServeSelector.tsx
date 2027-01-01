@@ -62,12 +62,11 @@ export function MultiServeSelector({
 
   const duration = Math.max(0.5, video.durationSec);
 
-  // Sample a lightweight capped filmstrip (<= 10 frames) once per recording
+  // Sample a lightweight capped filmstrip (<= 12 frames) once per recording
   useEffect(() => {
     const controller = new AbortController();
     const targetCount = duration >= 20 ? 12 : duration >= 10 ? 10 : 8;
-    setFilmstrip([]);
-    setSamplingProgress({ done: 0, total: targetCount });
+    const accumulated: FilmstripThumb[] = [];
 
     void sampleVideoFilmstrip({
       objectUrl: video.objectUrl,
@@ -77,8 +76,9 @@ export function MultiServeSelector({
       signal: controller.signal,
       onProgress: (done, total, latest) => {
         if (controller.signal.aborted) return;
+        accumulated.push(latest);
         setSamplingProgress({ done, total });
-        setFilmstrip((prev) => [...prev, latest]);
+        setFilmstrip([...accumulated]);
       },
     }).finally(() => {
       if (!controller.signal.aborted) {

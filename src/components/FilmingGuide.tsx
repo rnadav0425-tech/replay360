@@ -105,126 +105,96 @@ export function FilmingGuide() {
             </text>
           </g>
 
-          {/* Distance arrow */}
-          <line x1="140" y1="201" x2="354" y2="201" stroke="#9AA7B5" strokeWidth="1.2" />
-          <polygon points="140,201 148,197 148,205" fill="#9AA7B5" />
-          <polygon points="354,201 346,197 346,205" fill="#9AA7B5" />
-          <rect x="200" y="190" width="94" height="21" rx="5" fill="#141921" stroke="rgba(255,255,255,0.14)" />
+          {/* Unified framing rule callout instead of conflicting fixed distances */}
+          <rect x="150" y="190" width="194" height="21" rx="5" fill="#141921" stroke="rgba(255,255,255,0.14)" />
           <text
             x="247"
             y="204"
             textAnchor="middle"
             fill="#F2F5F8"
             fontFamily="JetBrains Mono, monospace"
-            fontSize="10"
+            fontSize="9.5"
           >
-            6–8m · 20–25ft
+            FIT SHOES + RAISED HAND
           </text>
 
           {/* Clean proportional anatomical tennis server silhouette in trophy load */}
           <g>
-            {/* Shadow on court */}
             <ellipse cx="442" cy="216" rx="34" ry="4.5" fill="rgba(0,0,0,0.45)" />
-
-            {/* Back leg (subtle depth) */}
-            <path
-              d="M436 150 L424 181 L416 212"
-              stroke="#35687A"
-              strokeWidth="10"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+            <path d="M436 150 L424 181 L416 212" stroke="#35687A" strokeWidth="10" strokeLinecap="round" strokeLinejoin="round" />
             <ellipse cx="419" cy="214" rx="9" ry="3.5" fill="#35687A" />
-
-            {/* Front leg (highlighted cyan for knee bend) */}
-            <path
-              d="M446 150 L463 179 L455 212"
-              stroke="#24313E"
-              strokeWidth="11"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M446 150 L463 179 L455 212"
-              stroke="#4CC9F0"
-              strokeWidth="3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+            <path d="M446 150 L463 179 L455 212" stroke="#24313E" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M446 150 L463 179 L455 212" stroke="#4CC9F0" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
             <circle cx="463" cy="179" r="5" fill="#4CC9F0" stroke="#0B0D10" strokeWidth="1.5" />
             <ellipse cx="458" cy="214" rx="10" ry="3.8" fill="#E2E8F0" />
-
-            {/* Torso / athletic shirt */}
-            <path
-              d="M434 106 C434 101 452 101 455 108 L451 152 L433 152 Z"
-              fill="#27313D"
-              stroke="#C9D4DF"
-              strokeWidth="1.5"
-              strokeLinejoin="round"
-            />
-
-            {/* Head looking slightly up toward toss */}
+            <path d="M434 106 C434 101 452 101 455 108 L451 152 L433 152 Z" fill="#27313D" stroke="#C9D4DF" strokeWidth="1.5" strokeLinejoin="round" />
             <circle cx="447" cy="91" r="10.5" fill="#27313D" stroke="#F2F5F8" strokeWidth="1.6" />
-
-            {/* Racket arm cocked behind shoulder */}
-            <path
-              d="M436 112 L414 121 L406 104"
-              stroke="#8E9BA8"
-              strokeWidth="6.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            {/* Tennis racket */}
+            <path d="M436 112 L414 121 L406 104" stroke="#8E9BA8" strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round" />
             <line x1="406" y1="104" x2="399" y2="88" stroke="#A3AEBC" strokeWidth="2.5" strokeLinecap="round" />
-            <ellipse
-              cx="395"
-              cy="76"
-              rx="8.5"
-              ry="13"
-              transform="rotate(-20 395 76)"
-              stroke="#D0D8E2"
-              strokeWidth="2"
-              fill="rgba(255,255,255,0.04)"
-            />
-
-            {/* Tossing arm extended upward (lime highlight) */}
-            <path
-              d="M451 111 L465 86 L474 58"
-              stroke="#2A341C"
-              strokeWidth="8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M451 111 L465 86 L474 58"
-              stroke="#D4FF2A"
-              strokeWidth="3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+            <ellipse cx="395" cy="76" rx="8.5" ry="13" transform="rotate(-20 395 76)" stroke="#D0D8E2" strokeWidth="2" fill="rgba(255,255,255,0.04)" />
+            <path d="M451 111 L465 86 L474 58" stroke="#2A341C" strokeWidth="8" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M451 111 L465 86 L474 58" stroke="#D4FF2A" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
             <circle cx="474" cy="58" r="5" fill="#D4FF2A" stroke="#0B0D10" strokeWidth="1.5" />
-
-            {/* Ball rising above wrist (clearly separate from wrist!) */}
             <circle cx="481" cy="43" r="3.5" fill="#D4FF2A" opacity="0.55" />
           </g>
 
-          {/* Clean side callouts */}
           <line x1="482" y1="58" x2="534" y2="58" stroke="rgba(212,255,42,0.55)" strokeWidth="1.1" />
           <text x="539" y="61" fill="#D4FF2A" fontFamily="JetBrains Mono, monospace" fontSize="9.5" fontWeight="600">
             TOSS WRIST
           </text>
-
           <line x1="471" y1="179" x2="534" y2="179" stroke="rgba(76,201,240,0.55)" strokeWidth="1.1" />
           <text x="539" y="182" fill="#4CC9F0" fontFamily="JetBrains Mono, monospace" fontSize="9.5" fontWeight="600">
             KNEE BEND
           </text>
-
-          {/* Sun / Light cue */}
           <circle cx="52" cy="46" r="9" stroke="#F5B942" strokeWidth="1.5" fill="rgba(245,185,66,0.12)" />
           <text x="69" y="49" fill="#A3AEBC" fontFamily="JetBrains Mono, monospace" fontSize="9.5">
             LIGHT BEHIND CAMERA
           </text>
         </svg>
+      </div>
+
+      {/* Visual comparison: Good framing vs Cropped wrist vs Hidden knees */}
+      <div className="guide-framing-compare" aria-label="Good framing versus common framing errors">
+        <div className="guide-framing-tile is-good">
+          <svg viewBox="0 0 100 90" aria-hidden="true">
+            <rect x="6" y="6" width="88" height="78" rx="5" fill="#0B0D10" stroke="#D4FF2A" strokeWidth="1.4" />
+            <line x1="14" y1="78" x2="86" y2="78" stroke="rgba(255,255,255,0.22)" />
+            <circle cx="50" cy="30" r="5" fill="#E5ECF4" />
+            <line x1="50" y1="35" x2="50" y2="55" stroke="#E5ECF4" strokeWidth="3" strokeLinecap="round" />
+            <line x1="50" y1="38" x2="64" y2="18" stroke="#D4FF2A" strokeWidth="2.6" strokeLinecap="round" />
+            <circle cx="64" cy="18" r="3.5" fill="#D4FF2A" />
+            <polyline points="50,55 58,66 51,77" fill="none" stroke="#38BDF8" strokeWidth="2.6" strokeLinecap="round" />
+            <circle cx="58" cy="66" r="3" fill="#38BDF8" />
+          </svg>
+          <strong>Good framing</strong>
+          <span>Shoes + knees + space above raised hand.</span>
+        </div>
+
+        <div className="guide-framing-tile is-bad">
+          <svg viewBox="0 0 100 90" aria-hidden="true">
+            <rect x="6" y="18" width="88" height="66" rx="5" fill="#0B0D10" stroke="#F87171" strokeWidth="1.4" />
+            <rect x="6" y="2" width="88" height="15" rx="3" fill="rgba(248,113,113,0.16)" stroke="#F87171" strokeDasharray="3 2" />
+            <circle cx="50" cy="32" r="5" fill="#E5ECF4" />
+            <line x1="50" y1="37" x2="50" y2="57" stroke="#E5ECF4" strokeWidth="3" strokeLinecap="round" />
+            <line x1="50" y1="40" x2="65" y2="10" stroke="#F87171" strokeWidth="2.4" strokeDasharray="3 2" strokeLinecap="round" />
+            <polyline points="50,57 58,68 51,79" fill="none" stroke="#38BDF8" strokeWidth="2.4" strokeLinecap="round" />
+          </svg>
+          <strong>Cropped wrist</strong>
+          <span>Top edge cuts off tossing hand peak.</span>
+        </div>
+
+        <div className="guide-framing-tile is-bad">
+          <svg viewBox="0 0 100 90" aria-hidden="true">
+            <rect x="6" y="6" width="88" height="58" rx="5" fill="#0B0D10" stroke="#F87171" strokeWidth="1.4" />
+            <rect x="6" y="65" width="88" height="20" rx="3" fill="rgba(248,113,113,0.16)" stroke="#F87171" strokeDasharray="3 2" />
+            <circle cx="50" cy="30" r="5" fill="#E5ECF4" />
+            <line x1="50" y1="35" x2="50" y2="55" stroke="#E5ECF4" strokeWidth="3" strokeLinecap="round" />
+            <line x1="50" y1="38" x2="64" y2="18" stroke="#D4FF2A" strokeWidth="2.6" strokeLinecap="round" />
+            <polyline points="50,55 58,72 51,82" fill="none" stroke="#F87171" strokeWidth="2.4" strokeDasharray="3 2" strokeLinecap="round" />
+          </svg>
+          <strong>Hidden knees</strong>
+          <span>Bottom edge cuts off knees and shoes.</span>
+        </div>
       </div>
 
       <div className="guide-rules">
@@ -240,7 +210,7 @@ export function FilmingGuide() {
           <div className="guide-rule-label">Full Frame</div>
           <div className="guide-rule-title">Shoes to above your tossing hand</div>
           <p className="guide-rule-text">
-            Stand 6–8 m (20–25 ft) back so your feet and fully raised tossing hand never leave the frame.
+            Move back until your shoes and fully raised tossing hand fit with space above.
           </p>
         </div>
 
@@ -248,7 +218,7 @@ export function FilmingGuide() {
           <div className="guide-rule-label">Steady &amp; Smooth</div>
           <div className="guide-rule-title">Prop your phone, 60 fps if available</div>
           <p className="guide-rule-text">
-            Lean against a fence/tripod at waist-to-chest height. 60 fps makes fast knee drive much easier to inspect.
+            Lean against a fence/tripod at waist-to-chest height. You can record 3 serves in one continuous clip.
           </p>
         </div>
 

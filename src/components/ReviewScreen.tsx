@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   Copy,
   Crosshair,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Film,
@@ -36,7 +37,12 @@ import {
   hasAnyUserOverride,
   isDeviceSkippedAnalysis,
   isNoPersonAnalysis,
+  UNIFIED_FRAMING_INSTRUCTION,
 } from '../coaching/evidenceInterpreter';
+import {
+  buildSingleServeRecapText,
+  renderPracticeRecapCard,
+} from '../visualization/practiceRecap';
 import { TelemetryPlot } from './TelemetryPlot';
 import { VideoStage, type VideoSeekRequest } from './VideoStage';
 import type {
@@ -285,109 +291,104 @@ export function ReviewScreen({
   };
 
   const [recapOpen, setRecapOpen] = useState(false);
-  const [recapIncludeImages, setRecapIncludeImages] = useState(true);
-  const [recapSaved, setRecapSaved] = useState(false);
+  // Privacy-first default: identifiable athlete frame images are OFF until explicitly opted in
+  const [recapIncludeImages, setRecapIncludeImages] = useState(false);
+  const [recapPreviewUrl, setRecapPreviewUrl] = useState<string | null>(null);
+  const [recapError, setRecapError] = useState<string | null>(null);
+  const [recapStatus, setRecapStatus] = useState<string | null>(null);
+  const [recapRendering, setRecapRendering] = useState(false);
+
+  const recapTextModel = useMemo(
+    () =>
+      buildSingleServeRecapText({
+        analysis,
+        resultTag,
+        includeImages: recapIncludeImages,
+        isReferenceClip: video.isReferenceClip,
+      }),
+    [analysis, resultTag, recapIncludeImages, video.isReferenceClip],
+  );
+
+  // Render the exact final preview image whenever the recap modal opens or image toggle changes
+  useEffect(() => {
+    if (!recapOpen || video.isReferenceClip) return;
+    let cancelled = false;
+
+    const candidateImages = momentCards
+      .filter((c) => c.detected && c.thumbnailDataUrl)
+      .map((c) => ({
+        label: c.title,
+        timestampText: c.timestampText,
+        provenanceText: c.provenanceLabel,
+        dataUrl: c.thumbnailDataUrl!,
+      }));
+
+    void renderPracticeRecapCard({
+      textModel: recapTextModel,
+      images: candidateImages,
+      includeImages: recapIncludeImages,
+      isReferenceClip: Boolean(video.isReferenceClip),
+    }).then((outcome) => {
+      if (cancelled) return;
+      setRecapRendering(false);
+      if (outcome.ok) {
+        setRecapPreviewUrl(outcome.dataUrl);
+        setRecapError(null);
+      } else {
+        setRecapPreviewUrl(null);
+        setRecapError(outcome.errorMessage);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [recapOpen, recapIncludeImages, recapTextModel, momentCards, video.isReferenceClip]);
 
   const handleDownloadRecapPng = async () => {
     if (video.isReferenceClip) return;
+    setRecapError(null);
+    const candidateImages = momentCards
+      .filter((c) => c.detected && c.thumbnailDataUrl)
+      .map((c) => ({
+        label: c.title,
+        timestampText: c.timestampText,
+        provenanceText: c.provenanceLabel,
+        dataUrl: c.thumbnailDataUrl!,
+      }));
+
+    const outcome = await renderPracticeRecapCard({
+      textModel: recapTextModel,
+      images: candidateImages,
+      includeImages: recapIncludeImages,
+      isReferenceClip: Boolean(video.isReferenceClip),
+    });
+
+    if (!outcome.ok) {
+      setRecapError(outcome.errorMessage);
+      return;
+    }
+
+    setRecapPreviewUrl(outcome.dataUrl);
     try {
-      const canvas = document.createElement('canvas');
-      const w = 960;
-      const h = recapIncludeImages ? 640 : 400;
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      ctx.fillStyle = '#0b0d10';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#262d38';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(16, 16, w - 32, h - 32);
-
-      ctx.fillStyle = '#d4ff2a';
-      ctx.font = '700 20px Inter, system-ui, sans-serif';
-      ctx.fillText('REPLAY 360 · PRACTICE RECAP (LOCAL ONLY)', 40, 56);
-
-      ctx.fillStyle = '#f3f6fa';
-      ctx.font = '700 24px Inter, system-ui, sans-serif';
-      ctx.fillText(summaryCopy.headline.slice(0, 72), 40, 96);
-
-      ctx.fillStyle = '#9aa7b8';
-      ctx.font = '500 15px Inter, system-ui, sans-serif';
-      ctx.fillText(`${coachingGuidance.evidenceLayerTitle}: ${coachingGuidance.observation.slice(0, 95)}`, 40, 128);
-      if (coachingGuidance.manualCorrectionNote) {
-        ctx.fillStyle = '#d4ff2a';
-        ctx.fillText(coachingGuidance.manualCorrectionNote.slice(0, 95), 40, 154);
-      }
-
-      let cursorY = coachingGuidance.manualCorrectionNote ? 184 : 162;
-
-      if (recapIncludeImages) {
-        const loadImg = (src: string) =>
-          new Promise<HTMLImageElement | null>((resolve) => {
-            const img = new Image();
-            img.onload = () => resolve(img);
-            img.onerror = () => resolve(null);
-            img.src = src;
-          });
-        const [tossImg, legImg] = await Promise.all([
-          analysis.tossWristPeak.thumbnailDataUrl
-            ? loadImg(analysis.tossWristPeak.thumbnailDataUrl)
-            : Promise.resolve(null),
-          analysis.legExtensionOnset.thumbnailDataUrl
-            ? loadImg(analysis.legExtensionOnset.thumbnailDataUrl)
-            : Promise.resolve(null),
-        ]);
-        const drawTile = (
-          img: HTMLImageElement | null,
-          x: number,
-          label: string,
-          color: string,
-          tsText: string,
-        ) => {
-          ctx.fillStyle = '#141920';
-          ctx.fillRect(x, cursorY, 420, 260);
-          if (img) {
-            ctx.drawImage(img, x + 8, cursorY + 8, 404, 210);
-          }
-          ctx.fillStyle = color;
-          ctx.font = '600 15px Inter, system-ui, sans-serif';
-          ctx.fillText(`${label} · ${tsText}`, x + 12, cursorY + 244);
-        };
-        drawTile(
-          tossImg,
-          40,
-          'Tossing hand highest',
-          '#d4ff2a',
-          momentCards[0]?.timestampText ?? '—',
-        );
-        drawTile(
-          legImg,
-          500,
-          'Knees start to straighten',
-          '#38bdf8',
-          momentCards[1]?.timestampText ?? '—',
-        );
-        cursorY += 290;
-      }
-
-      ctx.fillStyle = '#d4ff2a';
-      ctx.font = '600 15px Inter, system-ui, sans-serif';
-      ctx.fillText(`What to try: ${coachingGuidance.exerciseTitle}`, 40, cursorY + 12);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '400 14px Inter, system-ui, sans-serif';
-      ctx.fillText(coachingGuidance.nextRecordingCheck.slice(0, 105), 40, cursorY + 38);
-
-      const url = canvas.toDataURL('image/png');
       const link = document.createElement('a');
-      link.href = url;
+      link.href = outcome.dataUrl;
       link.download = 'replay360-practice-recap.png';
       link.click();
-      setRecapSaved(true);
-      window.setTimeout(() => setRecapSaved(false), 2200);
+      setRecapStatus('Download requested — check your device downloads.');
+      window.setTimeout(() => setRecapStatus(null), 3500);
     } catch {
-      // Ignore canvas export failures in headless/restricted environments
+      setRecapError('Automatic download did not start. Tap Open image to save manually or copy the text recap.');
+    }
+  };
+
+  const handleCopyRecapText = async () => {
+    try {
+      await navigator.clipboard.writeText(recapTextModel.plainTextSummary);
+      setRecapStatus('Text recap copied.');
+      window.setTimeout(() => setRecapStatus(null), 2500);
+    } catch {
+      setRecapError('Could not access clipboard on this browser.');
     }
   };
 
@@ -620,8 +621,7 @@ export function ReviewScreen({
 
               <p className="finding-sub">
                 No clear player body appeared in this clip, so Replay 360 didn’t estimate either
-                moment. Film from a steady side view 6–8 meters away with shoes and raised tossing
-                hand completely inside the frame.
+                moment. {UNIFIED_FRAMING_INSTRUCTION}
               </p>
 
               <div className="recovery-actions">
@@ -749,9 +749,7 @@ export function ReviewScreen({
                     >
                       {activeServeLabel ? <ArrowLeft size={15} /> : <Layers size={15} />}
                       <span>
-                        {activeServeLabel
-                          ? 'Back to 3-serve consistency set'
-                          : 'Check two more serves'}
+                        {activeServeLabel ? 'Back to my set' : 'Check two more serves'}
                       </span>
                     </button>
                   )}
@@ -986,7 +984,11 @@ export function ReviewScreen({
                           id="btn-save-practice-recap"
                           type="button"
                           className="btn btn-sm btn-ghost"
-                          onClick={() => setRecapOpen(true)}
+                          onClick={() => {
+                            setRecapRendering(true);
+                            setRecapError(null);
+                            setRecapOpen(true);
+                          }}
                         >
                           <Download size={13} />
                           <span>Save practice recap</span>
@@ -1007,7 +1009,7 @@ export function ReviewScreen({
                       aria-label="Practice recap preview"
                     >
                       <div className="finding-card-top">
-                        <strong style={{ fontSize: 13 }}>Practice recap preview (local only)</strong>
+                        <strong style={{ fontSize: 13 }}>Practice recap (stays on this device)</strong>
                         <button
                           id="btn-close-recap"
                           type="button"
@@ -1023,37 +1025,82 @@ export function ReviewScreen({
                           id="checkbox-recap-images"
                           type="checkbox"
                           checked={recapIncludeImages}
-                          onChange={(e) => setRecapIncludeImages(e.target.checked)}
+                          onChange={(e) => {
+                            setRecapRendering(true);
+                            setRecapError(null);
+                            setRecapIncludeImages(e.target.checked);
+                          }}
                         />
-                        <span>Include my two extracted frame images</span>
+                        <span>Include my extracted frame images (off by default for privacy)</span>
                       </label>
-                      {recapIncludeImages && (
-                        <div className="recap-preview-thumbs">
-                          {momentCards.map((c) =>
-                            c.thumbnailDataUrl ? (
-                              <img
-                                key={c.id}
-                                src={c.thumbnailDataUrl}
-                                alt={c.title}
-                                className="recap-preview-thumb"
-                              />
-                            ) : null,
-                          )}
+
+                      {recapRendering && (
+                        <p className="finding-sub" style={{ margin: 0, fontSize: 12 }}>
+                          Preparing local PNG preview...
+                        </p>
+                      )}
+
+                      {recapPreviewUrl && (
+                        <img
+                          id="recap-preview-card-img"
+                          src={recapPreviewUrl}
+                          alt="Generated local practice recap card preview"
+                          className="recap-preview-img"
+                        />
+                      )}
+
+                      {!recapPreviewUrl && !recapRendering && (
+                        <p className="finding-sub" style={{ margin: 0, fontSize: 12 }}>
+                          <strong>{recapTextModel.findingHeadline}</strong> —{' '}
+                          {recapTextModel.findingDetail}
+                        </p>
+                      )}
+
+                      {recapError && (
+                        <div className="alert-box alert-box-warn" role="alert" style={{ padding: '8px 10px', fontSize: 12 }}>
+                          <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                          <span>{recapError}</span>
                         </div>
                       )}
-                      <p className="finding-sub" style={{ margin: 0, fontSize: 12 }}>
-                        <strong>{coachingGuidance.evidenceLayerTitle}:</strong>{' '}
-                        {coachingGuidance.observation}
-                      </p>
-                      <button
-                        id="btn-download-recap-png"
-                        type="button"
-                        className="btn btn-sm btn-secondary-lime"
-                        onClick={() => void handleDownloadRecapPng()}
-                      >
-                        <Download size={13} />
-                        <span>{recapSaved ? 'Saved locally!' : 'Save PNG to this device'}</span>
-                      </button>
+
+                      {recapStatus && (
+                        <p id="recap-status-msg" className="finding-sub" role="status" style={{ margin: 0, fontSize: 12, color: 'var(--accent-lime)' }}>
+                          {recapStatus}
+                        </p>
+                      )}
+
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          id="btn-download-recap-png"
+                          type="button"
+                          className="btn btn-sm btn-secondary-lime"
+                          onClick={() => void handleDownloadRecapPng()}
+                        >
+                          <Download size={13} />
+                          <span>Download PNG</span>
+                        </button>
+                        <button
+                          id="btn-copy-recap-text"
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void handleCopyRecapText()}
+                        >
+                          <Copy size={13} />
+                          <span>Copy text recap</span>
+                        </button>
+                        {recapPreviewUrl && (
+                          <a
+                            id="link-open-recap-image"
+                            href={recapPreviewUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-sm btn-ghost"
+                          >
+                            <ExternalLink size={13} />
+                            <span>Open image</span>
+                          </a>
+                        )}
+                      </div>
                     </div>
                   )}
                 </section>

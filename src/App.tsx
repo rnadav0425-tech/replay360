@@ -9,6 +9,7 @@ import {
 import { applyUserEventOverride } from './analysis/serveTimingDetector';
 import {
   DEMO_CARRYOVER_QUESTION,
+  isGuidedLessonReady,
   isLocalMarkServeAllowed,
   isMarkServeRouteRequested,
   ZVEREV_VIEWING_DEMO,
@@ -26,7 +27,7 @@ import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
 import { StartScreen } from './components/StartScreen';
 import { TopNav } from './components/TopNav';
-import { WatchZverevScreen } from './components/WatchZverevScreen';
+import { WatchZverevScreen, type LessonHandoffPayload } from './components/WatchZverevScreen';
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
 import { captureLocalFrameThumbnail } from './video/frameExtractor';
 import { getEffectiveSourceFingerprint, loadLocalVideoMetadata } from './video/videoLoader';
@@ -112,7 +113,9 @@ export function App({
   const [athleteContext, setAthleteContext] = useState<AthleteContext>(DEFAULT_CONTEXT);
   const [analysis, setAnalysis] = useState<ServeTimingAnalysis | null>(null);
   const [primaryResultTag, setPrimaryResultTag] = useState<ServeResultTag | null>(null);
-  const [carryoverQuestion, setCarryoverQuestion] = useState<string | null>(null);
+  const [lessonHandoff, setLessonHandoff] = useState<LessonHandoffPayload | null>(null);
+  const [watchCheckpointId, setWatchCheckpointId] = useState<string | null>(null);
+  const [watchReturnToReview, setWatchReturnToReview] = useState<boolean>(false);
 
   // 3-Serve Practice Set ("Check my consistency")
   const [practiceSlots, setPracticeSlots] = useState<
@@ -223,7 +226,9 @@ export function App({
       setAthleteContext(DEFAULT_CONTEXT);
       setAnalysis(null);
       setPrimaryResultTag(null);
-      setCarryoverQuestion(null);
+      setLessonHandoff(null);
+      setWatchCheckpointId(null);
+      setWatchReturnToReview(false);
       setPracticeSlots([null, null, null]);
       setActiveReviewSlotIndex(null);
       setPendingConsistencySlot(null);
@@ -340,7 +345,10 @@ export function App({
     setProgress(null);
     setAnalysisError(null);
     setAnalysis(null);
+    setPrimaryResultTag(null);
+    setActiveReviewSlotIndex(null);
     setComparisonTarget(null);
+    setComparisonSource(null);
     releaseVideoObjectUrl(refObjectUrlRef.current);
     refObjectUrlRef.current = null;
     releaseVideoObjectUrl(pendingServeBUrlRef.current);
@@ -1198,10 +1206,15 @@ export function App({
               defaultGuideOpen={startGuideOpen}
               viewingDemo={activeViewingDemo}
               onSelectFile={(file) => {
-                setCarryoverQuestion(null);
+                setLessonHandoff(null);
+                setWatchReturnToReview(false);
                 void handleSelectFile(file);
               }}
-              onOpenViewingDemo={() => setScreen('watch_demo')}
+              onOpenViewingDemo={() => {
+                setWatchCheckpointId(null);
+                setWatchReturnToReview(false);
+                setScreen('watch_demo');
+              }}
               onDismissError={() => setUploadError(null)}
             />
           )}
@@ -1209,22 +1222,37 @@ export function App({
           {screen === 'watch_demo' && (
             <WatchZverevScreen
               clip={activeViewingDemo}
-              onSelectOwnFile={(file, question) => {
-                setCarryoverQuestion(question ?? DEMO_CARRYOVER_QUESTION);
+              initialCheckpointId={watchCheckpointId}
+              returnToReviewLabel={watchReturnToReview && analysis ? 'Back to my serve' : null}
+              onSelectOwnFile={(file, handoff) => {
+                setLessonHandoff(
+                  handoff ?? {
+                    question: DEMO_CARRYOVER_QUESTION,
+                    focusCheckpoint: null,
+                    fromGuidedDemo: isGuidedLessonReady(activeViewingDemo),
+                  },
+                );
+                setWatchReturnToReview(false);
                 void handleSelectFile(file);
               }}
-              onOpenLocalReference={() => setScreen('local_reference')}
-              onBackHome={() => setScreen('start')}
+              onBackHome={() => {
+                if (watchReturnToReview && analysis) {
+                  setWatchReturnToReview(false);
+                  setScreen('review');
+                } else {
+                  setScreen('start');
+                }
+              }}
             />
           )}
 
           {screen === 'local_reference' && (
             <LocalReferenceViewer
               onSelectOwnServe={(file) => {
-                setCarryoverQuestion(DEMO_CARRYOVER_QUESTION);
+                setLessonHandoff(null);
                 void handleSelectFile(file);
               }}
-              onBack={() => setScreen('watch_demo')}
+              onBack={() => setScreen('method')}
             />
           )}
         </>
@@ -1317,7 +1345,22 @@ export function App({
           }}
           onOpenConsistency={handleOpenConsistency}
           activeServeLabel={activeReviewSlot ? activeReviewSlot.label : undefined}
-          carryoverQuestion={carryoverQuestion}
+          carryoverQuestion={lessonHandoff?.question ?? null}
+          initialFocusCheckpoint={lessonHandoff?.focusCheckpoint ?? null}
+          onLookBackAtLesson={
+            lessonHandoff?.fromGuidedDemo && isGuidedLessonReady(activeViewingDemo)
+              ? (checkpointId) => {
+                  setWatchCheckpointId(checkpointId);
+                  setWatchReturnToReview(true);
+                  setScreen('watch_demo');
+                }
+              : undefined
+          }
+          onTryAnotherServe={(file) => {
+            setLessonHandoff(null);
+            setPracticeSlots([null, null, null]);
+            void handleSelectFile(file);
+          }}
           onOverrideEvent={handleOverrideEvent}
           onSelectComparisonFile={(file) => {
             setComparisonSource(null);
@@ -1376,7 +1419,9 @@ export function App({
         />
       )}
 
-      {screen === 'method' && <MethodPrivacyScreen />}
+      {screen === 'method' && (
+        <MethodPrivacyScreen onOpenLocalReference={() => setScreen('local_reference')} />
+      )}
     </div>
   );
 }

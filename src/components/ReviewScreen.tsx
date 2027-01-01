@@ -57,8 +57,14 @@ interface ReviewScreenProps {
   onOpenConsistency?: () => void;
   /** Optional badge label when inspecting a serve inside an active consistency set (e.g. "Serve 2") */
   activeServeLabel?: string;
-  /** Optional learning question carried over from the viewing demo */
+  /** Optional learning question carried over from the guided demo */
   carryoverQuestion?: string | null;
+  /** Optional checkpoint focus carried over from the guided demo ('toss_peak' or 'leg_extension') */
+  initialFocusCheckpoint?: 'toss_peak' | 'leg_extension' | null;
+  /** Optional callback to look back at the matching checkpoint in the guided demo without losing this upload */
+  onLookBackAtLesson?: (checkpointId: 'tossing_hand' | 'knees') => void;
+  /** Optional callback to pick/record another serve preserving handedness while resetting clip-specific state */
+  onTryAnotherServe?: (file: File) => void;
   onOverrideEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
   /** Opens a second local video file for synchronized comparison against this serve */
   onSelectComparisonFile?: (file: File) => void;
@@ -90,6 +96,9 @@ export function ReviewScreen({
   onOpenConsistency,
   activeServeLabel,
   carryoverQuestion = null,
+  initialFocusCheckpoint = null,
+  onLookBackAtLesson,
+  onTryAnotherServe,
   onOverrideEvent,
   onSelectComparisonFile,
   onCompareWithVerifiedReference,
@@ -102,7 +111,22 @@ export function ReviewScreen({
   onShowFilmingGuide,
   onNewVideo,
 }: ReviewScreenProps) {
-  const [focus, setFocus] = useState<ObservationFocus>('timing');
+  const initialMatchedCheckpointSec = useMemo(() => {
+    if (blindValidationInitial || !initialFocusCheckpoint) return null;
+    if (initialFocusCheckpoint === 'leg_extension' && analysis.legExtensionOnset.detected) {
+      return analysis.legExtensionOnset.timestampSec;
+    }
+    if (initialFocusCheckpoint === 'toss_peak' && analysis.tossWristPeak.detected) {
+      return analysis.tossWristPeak.timestampSec;
+    }
+    return null;
+  }, [blindValidationInitial, initialFocusCheckpoint, analysis]);
+
+  const [focus, setFocus] = useState<ObservationFocus>(
+    initialMatchedCheckpointSec !== null && initialFocusCheckpoint
+      ? initialFocusCheckpoint
+      : 'timing',
+  );
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [inlineFixTarget, setInlineFixTarget] = useState<'toss_peak' | 'leg_extension' | null>(
     null,
@@ -113,8 +137,11 @@ export function ReviewScreen({
   } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
-  const [introReplayActive, setIntroReplayActive] = useState<boolean>(!blindValidationInitial);
+  const [introReplayActive, setIntroReplayActive] = useState<boolean>(
+    !blindValidationInitial && initialMatchedCheckpointSec === null,
+  );
   const compareFileInputRef = useRef<HTMLInputElement | null>(null);
+  const tryAnotherFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [blind, setBlind] = useState<BlindValidationMarkers>({
     tossPeakSec: null,
@@ -133,21 +160,30 @@ export function ReviewScreen({
     showFullPoseDebug: false,
   });
 
-  // Always start at the beginning of the selected serve (never jump to an automatic marker upfront)
-  const [currentTimeSec, setCurrentTimeSec] = useState<number>(analysis.trimWindow.startSec);
-  const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(() =>
-    blindValidationInitial
-      ? {
-          mode: 'pause_on_frame',
-          timestampSec: analysis.trimWindow.startSec,
-          nonce: 1,
-        }
-      : {
-          mode: 'initial_play',
-          timestampSec: analysis.trimWindow.startSec,
-          nonce: 1,
-        },
+  const [currentTimeSec, setCurrentTimeSec] = useState<number>(
+    initialMatchedCheckpointSec ?? analysis.trimWindow.startSec,
   );
+  const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(() => {
+    if (blindValidationInitial) {
+      return {
+        mode: 'pause_on_frame',
+        timestampSec: analysis.trimWindow.startSec,
+        nonce: 1,
+      };
+    }
+    if (initialMatchedCheckpointSec !== null) {
+      return {
+        mode: 'pause_on_frame',
+        timestampSec: initialMatchedCheckpointSec,
+        nonce: 1,
+      };
+    }
+    return {
+      mode: 'initial_play',
+      timestampSec: analysis.trimWindow.startSec,
+      nonce: 1,
+    };
+  });
 
   const requestPauseOnFrame = useCallback((timestampSec: number) => {
     setIntroReplayActive(false);
@@ -485,8 +521,28 @@ export function ReviewScreen({
 
                 {carryoverQuestion && !video.isReferenceClip && (
                   <div id="review-carryover-question" className="carryover-question-banner">
-                    <span className="carryover-question-label">Question from reference video</span>
+                    <span className="carryover-question-label">From the guided lesson</span>
                     <span>{carryoverQuestion}</span>
+                    {onLookBackAtLesson && (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                        <button
+                          id="btn-look-back-at-lesson"
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            onLookBackAtLesson(
+                              focus === 'leg_extension' ? 'knees' : 'tossing_hand',
+                            )
+                          }
+                        >
+                          <Eye size={12} />
+                          <span>
+                            Look back at lesson (
+                            {focus === 'leg_extension' ? 'Knees' : 'Tossing hand'})
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -696,21 +752,51 @@ export function ReviewScreen({
                     <span>{coachingGuidance.nextRecordingCheck}</span>
                   </div>
 
-                  {onSelectComparisonFile && (
+                  {(onSelectComparisonFile || onTryAnotherServe) && (
                     <div className="coaching-try-again-row">
-                      <button
-                        id="btn-try-it-again"
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={isPreparingComparison}
-                        onClick={() => compareFileInputRef.current?.click()}
-                      >
-                        <Repeat size={13} />
-                        <span>Try it again (compare next serve)</span>
-                      </button>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {onSelectComparisonFile && (
+                          <button
+                            id="btn-try-it-again"
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={isPreparingComparison}
+                            onClick={() => compareFileInputRef.current?.click()}
+                          >
+                            <Repeat size={13} />
+                            <span>Try it again (compare next serve)</span>
+                          </button>
+                        )}
+                        {onTryAnotherServe && (
+                          <>
+                            <button
+                              id="btn-try-another-serve"
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => tryAnotherFileInputRef.current?.click()}
+                            >
+                              <Film size={13} />
+                              <span>Try another serve</span>
+                            </button>
+                            <input
+                              ref={tryAnotherFileInputRef}
+                              id="input-try-another-serve"
+                              type="file"
+                              accept="video/*,.mp4,.mov,.webm,.m4v"
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) onTryAnotherServe(file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </>
+                        )}
+                      </div>
                       <span className="coaching-try-again-hint">
-                        Keeps this serve &amp; handedness, then aligns your next attempt side by
-                        side.
+                        Preserves your racket hand ({analysis.dominantHand === 'left' ? 'left' : 'right'}
+                        -handed) while resetting clip-specific frames and results for your next
+                        attempt.
                       </span>
                     </div>
                   )}

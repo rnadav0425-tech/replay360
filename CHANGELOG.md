@@ -2,6 +2,17 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.12.0-m2.5] — Milestone: Guided Zverev Lesson Architecture, Cross-Source Timestamp Isolation & Athlete Handoff (Zverev Demo Explicitly Blocked Pending Authorized Footage)
+
+### Added & Fixed
+- **Cross-Source YouTube Timestamp Isolation (`src/analysis/viewingDemoConfig.ts`, `src/components/WatchZverevScreen.tsx`):** Removed `externalTargetSec` cross-source transfer completely and replaced it with `resolveYouTubeDestinationUrl(clip, activeMomentId)` so YouTube watch/error links resolve timestamps strictly from YouTube’s own verified source, revision, delivery, and matching moment ID—never inheriting a native MP4 timestamp (`2.6s` → `&t=2s`). Added 3-case regression test in `tests/watchZverevPlayer.test.tsx`.
+- **Two-Checkpoint Guided Lesson Integrity & Delivery Matching (`src/analysis/viewingDemoConfig.ts`, `src/analysis/verifiedDemoSegment.json`):** Added single approved lesson identity schema and `validateGuidedLesson()` / `isGuidedLessonReady()` separating a valid video segment from a complete 2-checkpoint guided demo (rejecting 0/1 prompts, duplicate IDs or timestamps, nonfinite/out-of-range values, stale revisions, and duration mismatches) plus `canSwitchLessonSources()` requiring matching `deliveryId`.
+- **Guided Lesson Playback, Clamped Honest Stepping & Mobile Lifecycle (`src/components/WatchZverevScreen.tsx`, `src/components/LocalReferenceViewer.tsx`):** Implemented 0.35s lead-in → automatic pause right ON verified checkpoint frames with `Replay moment` and `Resume full serve`, short serve timeline highlighting only the selected checkpoint, optional verified coordinate marker with `Hide marks`, strict `[startSec, endSec]` step clamping labeled honestly `−0.03s`/`+0.03s` (using `−1f`/`+1f` only when `frameRateFps` is verified), and `visibilitychange` background pause.
+- **Two-Choice Athlete Workspace & Honest Blocked State (`src/components/StartScreen.tsx`, `src/components/MethodPrivacyScreen.tsx`):** Updated homepage to a clean two-choice workspace (`Analyze my serve` + `Record a serve` alongside `Alexander Zverev · First serve`), keeping the demo honestly marked `Temporarily unavailable` until an authorized 2-checkpoint clip exists and moving the optional local reference viewer quietly into Privacy/Method so it never masquerades as the Zverev demo.
+- **Checkpoint-Preserving Handoff & `Try another serve` (`src/components/ReviewScreen.tsx`, `src/App.tsx`):** Carried selected lesson checkpoint (`toss_peak` / `leg_extension`) into `ReviewScreen` with `Look back at lesson` (preserving upload, trim, handedness, and corrections), ensured direct uploads show zero Zverev references, and added `Try another serve` preserving handedness while resetting clip-specific frames and results (`110 / 110` tests passing, `0` lint warnings, real-Chromium QA verified).
+
+---
+
 ## [0.11.0-m2.4] — Milestone: Working Tennis Serve Prototype (Three Separately Reviewable Commits — Pending Founder Approval)
 
 ### Commit 1 (`44b36db`) — Demo Architecture, Per-Source Revisioned Segments, Local Reference Viewer & Build ID

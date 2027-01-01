@@ -1,7 +1,11 @@
 import { Cpu, ShieldCheck } from 'lucide-react';
 import { LOCAL_PRIVACY_GUARANTEES } from '../privacy/privacyGuard';
 
-export function MethodPrivacyScreen() {
+interface MethodPrivacyScreenProps {
+  onOpenLocalReference?: () => void;
+}
+
+export function MethodPrivacyScreen({ onOpenLocalReference }: MethodPrivacyScreenProps = {}) {
   return (
     <main className="page-container" style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
       <header style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -94,6 +98,38 @@ export function MethodPrivacyScreen() {
           </div>
         </section>
       </div>
+
+      {onOpenLocalReference && (
+        <section className="panel" style={{ padding: '14px 16px' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>
+                Optional local reference viewer
+              </strong>
+              <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Privately play and step through a permitted serve clip stored on your own device
+                without uploading it.
+              </p>
+            </div>
+            <button
+              id="btn-method-open-local-ref"
+              type="button"
+              className="btn btn-sm"
+              onClick={onOpenLocalReference}
+            >
+              Open a reference clip on this device
+            </button>
+          </div>
+        </section>
+      )}
 
       <footer
         id="method-build-info"

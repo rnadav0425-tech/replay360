@@ -137,7 +137,7 @@ import { ZVEREV_VIEWING_DEMO } from '../src/analysis/viewingDemoConfig';
 import { WatchZverevScreen } from '../src/components/WatchZverevScreen';
 
 describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () => {
-  it('StartScreen places honest Zverev footage CTA alongside Analyze my serve without loading any YouTube player upfront or showing old players', () => {
+  it('StartScreen keeps Zverev demo honestly unavailable until a complete 2-checkpoint guided lesson exists, and never shows old players or loads YouTube upfront', () => {
     const onOpenDemo = vi.fn();
     const { rerender } = render(
       <StartScreen
@@ -151,20 +151,15 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     );
 
     expect(screen.getByRole('button', { name: /Analyze my serve/i })).toBeInTheDocument();
-    // While verifiedSegment is null, CTA honestly says "Watch Zverev’s serve footage"
-    const watchBtn = screen.getByRole('button', { name: /Watch Zverev’s serve footage/i });
-    expect(watchBtn).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Watch Zverev’s first serve/i })).toBeNull();
     expect(screen.getByRole('button', { name: /Record a serve/i })).toBeInTheDocument();
-    // External YouTube player must NOT load until visitor taps Watch
+    // While blocked, must NOT advertise a functioning demo button
+    expect(document.getElementById('zverev-demo-unavailable-card')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Try the demo/i })).toBeNull();
     expect(document.querySelector('iframe')).toBeNull();
     expect(screen.queryByText(/Zarina/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Sample player/i)).not.toBeInTheDocument();
 
-    fireEvent.click(watchBtn);
-    expect(onOpenDemo).toHaveBeenCalledTimes(1);
-
-    // Once verifiedSegment IS confirmed, CTA upgrades cleanly to "Watch Zverev’s first serve"
+    // A segment with 0 prompts MUST STILL NOT unlock the guided demo!
     rerender(
       <StartScreen
         isLoadingVideo={false}
@@ -183,10 +178,48 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
         onDismissError={vi.fn()}
       />,
     );
-    expect(screen.getByRole('button', { name: /Watch Zverev’s first serve/i })).toBeInTheDocument();
+    expect(document.getElementById('zverev-demo-unavailable-card')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Try the demo/i })).toBeNull();
+
+    // Once a COMPLETE 2-checkpoint guided lesson exists, "Try the demo" unlocks cleanly
+    rerender(
+      <StartScreen
+        isLoadingVideo={false}
+        errorMessage={null}
+        viewingDemo={{
+          ...ZVEREV_VIEWING_DEMO,
+          verifiedSegment: {
+            sourceKey: 'youtube:FxLdbzwcbDQ',
+            startSec: 4,
+            endSec: 18,
+            prompts: [
+              {
+                id: 'tossing_hand',
+                label: 'Tossing hand highest',
+                timestampSec: 8,
+                explanation: 'Tossing wrist reaches its highest visible point.',
+              },
+              {
+                id: 'knees',
+                label: 'Knees start to straighten',
+                timestampSec: 11,
+                explanation: 'Knees begin driving upward out of the trophy bend.',
+              },
+            ],
+          },
+        }}
+        onSelectFile={vi.fn()}
+        onOpenViewingDemo={onOpenDemo}
+        onDismissError={vi.fn()}
+      />,
+    );
+    const demoBtn = screen.getByRole('button', { name: /Try the demo/i });
+    expect(demoBtn).toBeInTheDocument();
+    fireEvent.click(demoBtn);
+    expect(onOpenDemo).toHaveBeenCalledTimes(1);
   });
 
-  it('WatchZverevScreen initializes official YouTube IFrame API on demand, keeps clean public copy, and preserves Analyze my serve', () => {
+  it('WatchZverevScreen initializes official YouTube IFrame API on demand, keeps clean public copy, and preserves structured lesson handoff', () => {
     const onSelectOwnFile = vi.fn();
     const onBackHome = vi.fn();
     const receivedOptions: Array<{
@@ -222,28 +255,30 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
 
     expect(receivedOptions[0].videoId).toBe('FxLdbzwcbDQ');
     expect(receivedOptions[0].playerVars?.playsinline).toBe(1);
-    // Must NOT invent start/end params when verifiedSegment is null
     expect(receivedOptions[0].playerVars?.start).toBeUndefined();
     expect(receivedOptions[0].playerVars?.end).toBeUndefined();
     expect(screen.getAllByText(/Slow motion/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/TennisUnleashed/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Not an endorsement/i)).toBeInTheDocument();
     expect(document.getElementById('watch-demo-multistroke-note')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Replay first serve/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Replay this serve/i })).toBeNull();
     expect(screen.getByRole('button', { name: /Restart video/i })).toBeInTheDocument();
-    // No internal engineering jargon in public UI
     expect(document.body.textContent).not.toMatch(/bot check/i);
     expect(document.body.textContent).not.toMatch(/not locked in/i);
 
-    // Analyze my serve remains available from the demo
     const ownFile = new File(['x'], 'my-serve.mp4', { type: 'video/mp4' });
     fireEvent.change(document.getElementById('input-demo-own-video')!, {
       target: { files: [ownFile] },
     });
-    expect(onSelectOwnFile).toHaveBeenCalledWith(ownFile, expect.stringMatching(/knees/i));
+    expect(onSelectOwnFile).toHaveBeenCalledWith(
+      ownFile,
+      expect.objectContaining({
+        question: expect.stringMatching(/knees/i),
+        fromGuidedDemo: false,
+      }),
+    );
     unmount();
 
-    // When verifiedSegment IS populated, clickable prompts appear and replay targets verified start
     render(
       <WatchZverevScreen
         clip={{
@@ -255,13 +290,13 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
             prompts: [
               {
                 id: 'tossing_hand',
-                label: 'Watch the tossing hand',
+                label: 'Tossing hand highest',
                 timestampSec: 9,
                 explanation: 'Visible tossing arm elevation in slow motion.',
               },
               {
                 id: 'knees',
-                label: 'Watch the knees',
+                label: 'Knees start to straighten',
                 timestampSec: 12,
                 explanation: 'Visible knee load and opening in slow motion.',
               },
@@ -273,11 +308,12 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
         onBackHome={vi.fn()}
       />,
     );
-    expect(screen.getByRole('button', { name: /Replay first serve/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Watch the tossing hand/i }));
+    expect(screen.getByRole('button', { name: /Replay this serve/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Tossing hand highest/i }));
     expect(document.getElementById('watch-demo-prompt-explanation')!.textContent).toMatch(
       /Visible tossing arm elevation/i,
     );
+    expect(screen.getByRole('button', { name: /Find these moments in my serve/i })).toBeInTheDocument();
   });
 
   it('ReviewScreen explains a verified reference serve neutrally using derived clip metadata', () => {
@@ -1055,6 +1091,75 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
       /0s = knees start to straighten/i,
     );
   });
+
+  it('ReviewScreen preserves lesson checkpoint focus, exposes Look back at lesson & Try another serve, and never implies Zverev on direct uploads', () => {
+    const full = makeFullServeAnalysis();
+    const onLookBackAtLesson = vi.fn();
+    const onTryAnotherServe = vi.fn();
+
+    const { unmount } = render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={full}
+        carryoverQuestion={DEMO_CARRYOVER_QUESTION}
+        initialFocusCheckpoint="leg_extension"
+        onLookBackAtLesson={onLookBackAtLesson}
+        onTryAnotherServe={onTryAnotherServe}
+        onOverrideEvent={vi.fn()}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+
+    // Opens directly focused on the handed-off checkpoint (leg_extension)
+    const videoEl = document.getElementById('review-video') as HTMLVideoElement;
+    expect(videoEl.currentTime).toBeCloseTo(full.legExtensionOnset.timestampSec!, 2);
+    expect(document.getElementById('moment-card-leg_extension')?.getAttribute('data-selected')).toBe('true');
+
+    // Look back at lesson button preserves review state and fires callback
+    const lookBackBtn = document.getElementById('btn-look-back-at-lesson')!;
+    expect(lookBackBtn).toBeInTheDocument();
+    fireEvent.click(lookBackBtn);
+    expect(onLookBackAtLesson).toHaveBeenCalledTimes(1);
+
+    // Try another serve button triggers fast next-serve file picker
+    const tryAnotherBtn = document.getElementById('btn-try-another-serve')!;
+    expect(tryAnotherBtn).toBeInTheDocument();
+    const nextFile = new File(['mp4'], 'next-serve.mp4', { type: 'video/mp4' });
+    fireEvent.change(document.getElementById('input-try-another-serve')!, {
+      target: { files: [nextFile] },
+    });
+    expect(onTryAnotherServe).toHaveBeenCalledWith(nextFile);
+    unmount();
+
+    // Direct upload without demo handoff shows ZERO Zverev references or lesson carryover
+    render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={full}
+        onOverrideEvent={vi.fn()}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+    expect(document.getElementById('review-carryover-question')).toBeNull();
+    expect(document.getElementById('btn-look-back-at-lesson')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Zverev/i);
+  });
+
+  it('MethodPrivacyScreen exposes optional local reference viewer quietly without masquerading as Zverev demo', () => {
+    const onOpenLocalRef = vi.fn();
+    render(<MethodPrivacyScreen onOpenLocalReference={onOpenLocalRef} />);
+
+    const btn = document.getElementById('btn-method-open-local-ref')!;
+    expect(btn).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Alexander Zverev/i);
+    fireEvent.click(btn);
+    expect(onOpenLocalRef).toHaveBeenCalledTimes(1);
+  });
 });
+
 
 

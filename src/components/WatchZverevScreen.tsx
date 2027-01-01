@@ -7,18 +7,22 @@ import {
   ChevronRight,
   ChevronUp,
   ExternalLink,
-  Film,
+  Eye,
+  EyeOff,
   Loader2,
   Lock,
+  Pause,
   Play,
   RotateCcw,
   Upload,
 } from 'lucide-react';
 import {
-  buildYouTubeWatchUrl,
+  canSwitchLessonSources,
   DEMO_CARRYOVER_QUESTION,
+  getGuidedLessonForSource,
   getVerifiedSegmentForSource,
   resolveDemoSourceOrder,
+  resolveYouTubeDestinationUrl,
   type DemoPlaybackSource,
   type ViewingDemoClip,
   type ViewingDemoPrompt,
@@ -41,8 +45,18 @@ export type DemoPlayerState =
   | 'needs_tap'
   | 'unavailable';
 
+export interface LessonHandoffPayload {
+  question: string;
+  focusCheckpoint: 'toss_peak' | 'leg_extension' | null;
+  fromGuidedDemo: boolean;
+}
+
 interface WatchZverevScreenProps {
   clip: ViewingDemoClip;
+  /** Optional initial checkpoint ID when returning from ReviewScreen ("Look back at lesson") */
+  initialCheckpointId?: string | null;
+  /** Optional label for the back button when returning to an in-progress athlete review */
+  returnToReviewLabel?: string | null;
   /** Optional override for QA/testing the unavailable fallback cleanly */
   simulateUnavailable?: boolean;
   /** Optional source order override used by automated tests (e.g. ['youtube', 'native']) */
@@ -55,8 +69,7 @@ interface WatchZverevScreenProps {
   playbackWatchdogMs?: number;
   /** Optional clock polling interval in ms (defaults to 100) */
   pollIntervalMs?: number;
-  onSelectOwnFile: (file: File, carryoverQuestion?: string) => void;
-  onOpenLocalReference?: () => void;
+  onSelectOwnFile: (file: File, handoff?: LessonHandoffPayload) => void;
   onBackHome: () => void;
 }
 
@@ -65,6 +78,17 @@ function formatClock(sec: number): string {
   const m = Math.floor(safe / 60);
   const s = Math.floor(safe % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatPreciseSec(sec: number): string {
+  return `${Math.max(0, sec).toFixed(2)}s`;
+}
+
+function mapPromptIdToFocus(promptId: string | null): 'toss_peak' | 'leg_extension' | null {
+  if (!promptId) return null;
+  if (promptId === 'knees') return 'leg_extension';
+  if (promptId === 'tossing_hand') return 'toss_peak';
+  return null;
 }
 
 function describeNativeMediaError(code?: number): string {
@@ -82,8 +106,12 @@ function describeNativeMediaError(code?: number): string {
   }
 }
 
+const LEAD_IN_SEC = 0.35;
+
 export function WatchZverevScreen({
   clip,
+  initialCheckpointId = null,
+  returnToReviewLabel = null,
   simulateUnavailable = false,
   preferSourceOrder,
   playerFactory,
@@ -91,7 +119,6 @@ export function WatchZverevScreen({
   playbackWatchdogMs = 4_500,
   pollIntervalMs = 100,
   onSelectOwnFile,
-  onOpenLocalReference,
   onBackHome,
 }: WatchZverevScreenProps) {
   const sourceOrder = useMemo<DemoPlaybackSource[]>(() => {
@@ -114,6 +141,8 @@ export function WatchZverevScreen({
   const userRequestedPlaybackRef = useRef<boolean>(false);
   const awaitingSeekResetRef = useRef<boolean>(false);
   const ytRawStateRef = useRef<number>(YT_PLAYER_STATE.UNSTARTED);
+  /** When non-null, playback stops and pauses cleanly on this verified checkpoint timestamp */
+  const checkpointPauseTargetRef = useRef<number | null>(null);
 
   const queryUnavailable =
     typeof window !== 'undefined' &&
@@ -129,6 +158,10 @@ export function WatchZverevScreen({
 
   const verifiedSegment = useMemo(
     () => getVerifiedSegmentForSource(clip, activeSource, mediaDurationSec),
+    [clip, activeSource, mediaDurationSec],
+  );
+  const guidedLesson = useMemo(
+    () => getGuidedLessonForSource(clip, activeSource, mediaDurationSec),
     [clip, activeSource, mediaDurationSec],
   );
   const verifiedSegmentRef = useRef(verifiedSegment);
@@ -148,10 +181,12 @@ export function WatchZverevScreen({
   const [retryNonce, setRetryNonce] = useState<number>(0);
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(verifiedSegment?.startSec ?? 0);
   const [playbackConfirmed, setPlaybackConfirmed] = useState<boolean>(false);
-  const [activePromptId, setActivePromptId] = useState<string | null>(null);
-  const [externalTargetSec, setExternalTargetSec] = useState<number | null>(
-    verifiedSegment?.startSec ?? null,
+  const [activePromptId, setActivePromptId] = useState<string | null>(initialCheckpointId);
+  const [pausedAtCheckpoint, setPausedAtCheckpoint] = useState<boolean>(false);
+  const [inspectedPromptIds, setInspectedPromptIds] = useState<string[]>(
+    initialCheckpointId ? [initialCheckpointId] : [],
   );
+  const [showOverlayMarker, setShowOverlayMarker] = useState<boolean>(true);
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
 
   const clearTimers = useCallback(() => {
@@ -165,12 +200,37 @@ export function WatchZverevScreen({
     }
   }, []);
 
+  // Pause cleanly if the athlete backgrounds the tab or rotates/switches apps on mobile
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        userRequestedPlaybackRef.current = false;
+        if (watchdogTimerRef.current !== null) {
+          window.clearTimeout(watchdogTimerRef.current);
+          watchdogTimerRef.current = null;
+        }
+        if (isNativeVideo) {
+          nativeVideoRef.current?.pause();
+        } else {
+          try {
+            ytPlayerRef.current?.pauseVideo();
+          } catch {
+            // Ignore pause failure
+          }
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [isNativeVideo]);
+
   const failOrSwitchSource = useCallback(
     (reason: string, myAttemptId: number) => {
       if (attemptIdRef.current !== myAttemptId) return;
       clearTimers();
       userRequestedPlaybackRef.current = false;
       playbackConfirmedRef.current = false;
+      checkpointPauseTargetRef.current = null;
       setPlaybackConfirmed(false);
 
       if (ytPlayerRef.current) {
@@ -193,14 +253,24 @@ export function WatchZverevScreen({
         const currentHadVerified = Boolean(getVerifiedSegmentForSource(clip, activeSource));
         const nextHasVerified = Boolean(getVerifiedSegmentForSource(clip, nextSource));
 
-        // Never silently downgrade a verified first-serve native clip into an unverified YouTube compilation!
-        if (currentHadVerified && !nextHasVerified) {
-          setUnverifiedBackupIdx(nextIdx);
-          setErrorReason(
-            `${reason} The backup YouTube source is an unverified multi-stroke compilation, so Replay 360 did not switch automatically.`,
-          );
-          setPlayerState('unavailable');
-          return;
+        // Never silently switch during a verified guided lesson unless both sources are independently
+        // verified for the exact same deliveryId!
+        if (currentHadVerified) {
+          const sameDeliveryVerified = canSwitchLessonSources(clip, activeSource, nextSource);
+          if (!sameDeliveryVerified) {
+            if (!nextHasVerified) {
+              setUnverifiedBackupIdx(nextIdx);
+              setErrorReason(
+                `${reason} The backup YouTube source is an unverified multi-stroke compilation, so Replay 360 did not switch automatically.`,
+              );
+            } else {
+              setErrorReason(
+                `${reason} The secondary source does not have a matching verified delivery ID, so Replay 360 did not switch automatically.`,
+              );
+            }
+            setPlayerState('unavailable');
+            return;
+          }
         }
 
         setFallbackNotice(
@@ -225,12 +295,50 @@ export function WatchZverevScreen({
   const stopBoundedPlaybackIfReached = useCallback(
     (timeSec: number): boolean => {
       const seg = verifiedSegmentRef.current;
+
+      // 1. Check guided-checkpoint lead-in pause target first (pauses ON the verified frame!)
+      const pauseTarget = checkpointPauseTargetRef.current;
+      if (pauseTarget !== null) {
+        if (awaitingSeekResetRef.current) {
+          if (timeSec < pauseTarget - 0.08) {
+            awaitingSeekResetRef.current = false;
+          } else {
+            return false;
+          }
+        }
+        if (timeSec >= pauseTarget - 0.03) {
+          checkpointPauseTargetRef.current = null;
+          if (isNativeVideo) {
+            const v = nativeVideoRef.current;
+            if (v) {
+              v.pause();
+              v.currentTime = pauseTarget;
+            }
+          } else {
+            try {
+              ytPlayerRef.current?.pauseVideo();
+            } catch {
+              // Ignore pause error
+            }
+          }
+          userRequestedPlaybackRef.current = false;
+          if (watchdogTimerRef.current !== null) {
+            window.clearTimeout(watchdogTimerRef.current);
+            watchdogTimerRef.current = null;
+          }
+          setCurrentTimeSec(pauseTarget);
+          setPausedAtCheckpoint(true);
+          setPlayerState('paused');
+          return true;
+        }
+      }
+
+      // 2. Enforce strict serve end boundary so playback NEVER leaks into another stroke
       if (!seg) return false;
       if (awaitingSeekResetRef.current) {
         if (timeSec < seg.endSec - 0.25) {
           awaitingSeekResetRef.current = false;
         } else {
-          // Ignore stale end-of-segment timestamp momentarily reported before seek/loadVideoById settles
           return false;
         }
       }
@@ -239,6 +347,9 @@ export function WatchZverevScreen({
           const v = nativeVideoRef.current;
           if (v && !v.paused) {
             v.pause();
+          }
+          if (v && v.currentTime > seg.endSec) {
+            v.currentTime = seg.endSec;
           }
         } else {
           try {
@@ -442,7 +553,6 @@ export function WatchZverevScreen({
             }
 
             if (data === YT_PLAYER_STATE.BUFFERING) {
-              // If the visitor pressed the embedded player's OWN Play button, apply the exact same non-advancing clock watchdog
               if (!userRequestedPlaybackRef.current && !playbackConfirmedRef.current) {
                 armPlaybackWatchdog(t, myAttemptId);
               }
@@ -452,7 +562,6 @@ export function WatchZverevScreen({
             if (data === YT_PLAYER_STATE.PLAYING) {
               if (stopBoundedPlaybackIfReached(t)) return;
               if (!userRequestedPlaybackRef.current && !playbackConfirmedRef.current) {
-                // Embedded player's own Play button was pressed: confirm actual clock advancement
                 armPlaybackWatchdog(t, myAttemptId);
               }
               if (t > playbackBaselineRef.current + 0.05) {
@@ -468,13 +577,14 @@ export function WatchZverevScreen({
               }
             } else if (data === YT_PLAYER_STATE.PAUSED) {
               const seg = verifiedSegmentRef.current;
-              if (seg && t >= seg.endSec - 0.08) {
+              if (seg && t >= seg.endSec - 0.08 && checkpointPauseTargetRef.current === null) {
                 setPlayerState('ended');
               } else if (!userRequestedPlaybackRef.current || playbackConfirmedRef.current) {
                 setPlayerState('paused');
               }
             } else if (data === YT_PLAYER_STATE.ENDED) {
               userRequestedPlaybackRef.current = false;
+              checkpointPauseTargetRef.current = null;
               if (watchdogTimerRef.current !== null) {
                 window.clearTimeout(watchdogTimerRef.current);
                 watchdogTimerRef.current = null;
@@ -570,7 +680,6 @@ export function WatchZverevScreen({
     const el = nativeVideoRef.current;
     if (!el) return;
 
-    // Restore src cleanly if React Strict Mode double-mount cleared it during the first cleanup pass
     if (clip.nativeVideoUrl && el.getAttribute('src') !== clip.nativeVideoUrl) {
       el.setAttribute('src', clip.nativeVideoUrl);
       try {
@@ -582,7 +691,6 @@ export function WatchZverevScreen({
 
     let metadataLoaded = false;
 
-    // Explicit startup timeout so unreachable URLs / stalled metadata never spin forever
     const startupTimer = window.setTimeout(() => {
       if (attemptIdRef.current !== myAttemptId || metadataLoaded) return;
       failOrSwitchSource(
@@ -601,8 +709,15 @@ export function WatchZverevScreen({
 
       const validated = getVerifiedSegmentForSource(clip, 'native', dur);
       if (validated) {
-        el.currentTime = validated.startSec;
-        setCurrentTimeSec(validated.startSec);
+        const initPrompt = initialCheckpointId
+          ? validated.prompts.find((p) => p.id === initialCheckpointId)
+          : null;
+        const startPos = initPrompt ? initPrompt.timestampSec : validated.startSec;
+        el.currentTime = startPos;
+        setCurrentTimeSec(startPos);
+        if (initPrompt) {
+          setPausedAtCheckpoint(true);
+        }
       }
       setErrorReason(null);
       setPlayerState('ready');
@@ -637,7 +752,7 @@ export function WatchZverevScreen({
     const onPause = () => {
       if (attemptIdRef.current !== myAttemptId) return;
       const seg = verifiedSegmentRef.current;
-      if (seg && el.currentTime >= seg.endSec - 0.08) {
+      if (seg && el.currentTime >= seg.endSec - 0.08 && checkpointPauseTargetRef.current === null) {
         setPlayerState('ended');
       } else {
         setPlayerState('paused');
@@ -647,6 +762,7 @@ export function WatchZverevScreen({
     const onEnded = () => {
       if (attemptIdRef.current !== myAttemptId) return;
       userRequestedPlaybackRef.current = false;
+      checkpointPauseTargetRef.current = null;
       setPlayerState('ended');
     };
 
@@ -657,7 +773,7 @@ export function WatchZverevScreen({
     };
 
     const onOffline = () => {
-      if (attemptIdRef.current !== myAttemptId || clip.isTemporaryLocalPreview) return;
+      if (attemptIdRef.current !== myAttemptId || clip.isTemporaryLocalPreview || clip.isDevTestFixture) return;
       if (!metadataLoaded) {
         window.clearTimeout(startupTimer);
         failOrSwitchSource('Network connection lost while loading the video.', myAttemptId);
@@ -700,6 +816,7 @@ export function WatchZverevScreen({
     simulateUnavailable,
     queryUnavailable,
     clip,
+    initialCheckpointId,
     initTimeoutMs,
     retryNonce,
     clearTimers,
@@ -711,25 +828,35 @@ export function WatchZverevScreen({
   const isPlayerReady = playerState !== 'loading' && playerState !== 'unavailable';
 
   const playBoundedFrom = useCallback(
-    (targetSec: number) => {
+    (targetSec: number, pauseAtCheckpointSec: number | null = null) => {
       if (!isPlayerReady) return;
       const myAttemptId = attemptIdRef.current;
-      setExternalTargetSec(targetSec);
+      const seg = verifiedSegment;
+      const clampedStart = seg
+        ? Math.max(seg.startSec, Math.min(seg.endSec, targetSec))
+        : Math.max(0, targetSec);
+
+      checkpointPauseTargetRef.current = pauseAtCheckpointSec;
+      setPausedAtCheckpoint(false);
       awaitingSeekResetRef.current = Boolean(
-        verifiedSegment && targetSec < verifiedSegment.endSec - 0.25,
+        (pauseAtCheckpointSec !== null && clampedStart < pauseAtCheckpointSec - 0.08) ||
+          (seg && clampedStart < seg.endSec - 0.25),
       );
       setPlayerState((prev) => (prev === 'needs_tap' || prev === 'ended' ? 'ready' : prev));
-      armPlaybackWatchdog(targetSec, myAttemptId);
+      armPlaybackWatchdog(clampedStart, myAttemptId);
 
       if (isNativeVideo) {
         const el = nativeVideoRef.current;
         if (!el) return;
         el.playbackRate = nativePlaybackRate;
-        el.currentTime = targetSec;
-        if (verifiedSegment && targetSec < verifiedSegment.endSec - 0.25) {
+        el.currentTime = clampedStart;
+        if (
+          (pauseAtCheckpointSec !== null && clampedStart < pauseAtCheckpointSec - 0.08) ||
+          (seg && clampedStart < seg.endSec - 0.25)
+        ) {
           awaitingSeekResetRef.current = false;
         }
-        setCurrentTimeSec(targetSec);
+        setCurrentTimeSec(clampedStart);
         const p = el.play();
         if (p) {
           p.catch((err: unknown) => {
@@ -757,15 +884,16 @@ export function WatchZverevScreen({
       if (!player) return;
 
       try {
-        if (verifiedSegment) {
+        if (seg) {
           player.loadVideoById({
             videoId: clip.youtubeVideoId,
-            startSeconds: targetSec,
-            endSeconds: verifiedSegment.endSec,
+            startSeconds: clampedStart,
+            endSeconds: seg.endSec,
           });
           try {
             const liveNow = player.getCurrentTime();
-            if (Number.isFinite(liveNow) && liveNow < verifiedSegment.endSec - 0.25) {
+            const upperRef = pauseAtCheckpointSec ?? seg.endSec;
+            if (Number.isFinite(liveNow) && liveNow < upperRef - 0.08) {
               awaitingSeekResetRef.current = false;
             }
           } catch {
@@ -774,10 +902,10 @@ export function WatchZverevScreen({
         } else {
           player.loadVideoById({
             videoId: clip.youtubeVideoId,
-            startSeconds: targetSec,
+            startSeconds: clampedStart,
           });
         }
-        setCurrentTimeSec(targetSec);
+        setCurrentTimeSec(clampedStart);
       } catch {
         failOrSwitchSource(
           'Could not start playback in the embedded YouTube player.',
@@ -796,26 +924,122 @@ export function WatchZverevScreen({
     ],
   );
 
+  const handleTogglePlayPause = () => {
+    if (!isPlayerReady) return;
+    if (playerState === 'playing') {
+      checkpointPauseTargetRef.current = null;
+      userRequestedPlaybackRef.current = false;
+      if (isNativeVideo) {
+        nativeVideoRef.current?.pause();
+      } else {
+        try {
+          ytPlayerRef.current?.pauseVideo();
+        } catch {
+          // Ignore pause error
+        }
+      }
+      setPlayerState('paused');
+      return;
+    }
+
+    const seg = verifiedSegment;
+    const atEnd = seg && currentTimeSec >= seg.endSec - 0.08;
+    const resumeFrom = atEnd
+      ? seg.startSec
+      : seg
+        ? Math.max(seg.startSec, Math.min(seg.endSec - 0.06, currentTimeSec))
+        : currentTimeSec;
+    playBoundedFrom(resumeFrom, null);
+  };
+
   const handleReplay = () => {
     if (!isPlayerReady) return;
     setActivePromptId(null);
-    playBoundedFrom(verifiedSegment ? verifiedSegment.startSec : 0);
+    setPausedAtCheckpoint(false);
+    playBoundedFrom(verifiedSegment ? verifiedSegment.startSec : 0, null);
   };
 
+  /**
+   * Guided checkpoint interaction: plays a brief lead-in approaching the moment,
+   * then automatically pauses ON the verified checkpoint frame so the athlete can inspect it
+   * instead of playing past it immediately.
+   */
   const handleSelectPrompt = (prompt: ViewingDemoPrompt) => {
     if (!isPlayerReady) return;
     setActivePromptId(prompt.id);
-    playBoundedFrom(prompt.timestampSec);
+    setInspectedPromptIds((prev) => (prev.includes(prompt.id) ? prev : [...prev, prompt.id]));
+
+    const seg = verifiedSegment;
+    const segStart = seg ? seg.startSec : 0;
+    const leadInSec = Math.max(segStart, Number((prompt.timestampSec - LEAD_IN_SEC).toFixed(3)));
+
+    if (prompt.timestampSec - leadInSec >= 0.08) {
+      playBoundedFrom(leadInSec, prompt.timestampSec);
+    } else {
+      // Moment is right at the start of the serve: pause directly on the verified frame
+      checkpointPauseTargetRef.current = null;
+      if (isNativeVideo && nativeVideoRef.current) {
+        nativeVideoRef.current.pause();
+        nativeVideoRef.current.currentTime = prompt.timestampSec;
+      } else {
+        try {
+          ytPlayerRef.current?.seekTo(prompt.timestampSec, true);
+          ytPlayerRef.current?.pauseVideo();
+        } catch {
+          // Ignore seek error
+        }
+      }
+      setCurrentTimeSec(prompt.timestampSec);
+      setPausedAtCheckpoint(true);
+      setPlayerState('paused');
+    }
   };
 
-  const handleStepNativeFrame = (dir: -1 | 1) => {
+  const handleResumeFullServe = () => {
+    if (!isPlayerReady) return;
+    const seg = verifiedSegment;
+    const startFrom =
+      seg && currentTimeSec < seg.endSec - 0.1
+        ? Math.max(seg.startSec, currentTimeSec)
+        : seg?.startSec ?? 0;
+    playBoundedFrom(startFrom, null);
+  };
+
+  // Strict serve-window-clamped stepping with honest step labels (only "1f" when media fps is verified)
+  const verifiedFps = verifiedSegment?.frameRateFps;
+  const hasKnownFrameDuration = Boolean(verifiedFps && Number.isFinite(verifiedFps) && verifiedFps > 0);
+  const stepDeltaSec = hasKnownFrameDuration ? 1 / verifiedFps! : 0.033;
+  const stepBackLabel = hasKnownFrameDuration ? '−1f' : '−0.03s';
+  const stepFwdLabel = hasKnownFrameDuration ? '+1f' : '+0.03s';
+
+  const handleStepNative = (dir: -1 | 1) => {
     const el = nativeVideoRef.current;
     if (!el || !isNativeVideo || !isPlayerReady) return;
     el.pause();
-    const maxT = mediaDurationSec ?? (Number.isFinite(el.duration) ? el.duration : 0);
-    const next = Math.max(0, Math.min(maxT || Number.MAX_SAFE_INTEGER, el.currentTime + dir * (1 / 30)));
+    checkpointPauseTargetRef.current = null;
+    const minBound = verifiedSegment ? verifiedSegment.startSec : 0;
+    const maxBound = verifiedSegment
+      ? verifiedSegment.endSec
+      : mediaDurationSec ?? (Number.isFinite(el.duration) ? el.duration : 0);
+    const next = Math.max(
+      minBound,
+      Math.min(maxBound || Number.MAX_SAFE_INTEGER, el.currentTime + dir * stepDeltaSec),
+    );
     el.currentTime = next;
     setCurrentTimeSec(next);
+    setPlayerState('paused');
+  };
+
+  const handleScrubServeTimeline = (nextSec: number) => {
+    const el = nativeVideoRef.current;
+    if (!el || !isNativeVideo || !isPlayerReady || !verifiedSegment) return;
+    el.pause();
+    checkpointPauseTargetRef.current = null;
+    const clamped = Math.max(verifiedSegment.startSec, Math.min(verifiedSegment.endSec, nextSec));
+    el.currentTime = clamped;
+    setCurrentTimeSec(clamped);
+    setPausedAtCheckpoint(false);
+    setPlayerState('paused');
   };
 
   const handleChangeNativeSpeed = (rate: number) => {
@@ -827,19 +1051,24 @@ export function WatchZverevScreen({
 
   const handleTapPlay = () => {
     if (!isPlayerReady) return;
-    const startSec =
+    const activeP =
       activePromptId && verifiedSegment
-        ? verifiedSegment.prompts.find((p) => p.id === activePromptId)?.timestampSec ??
-          verifiedSegment.startSec
-        : verifiedSegment?.startSec ?? currentTimeSec;
-    playBoundedFrom(startSec);
+        ? verifiedSegment.prompts.find((p) => p.id === activePromptId) ?? null
+        : null;
+    if (activeP) {
+      handleSelectPrompt(activeP);
+      return;
+    }
+    playBoundedFrom(verifiedSegment?.startSec ?? currentTimeSec, null);
   };
 
   const handleRetry = () => {
     clearTimers();
     userRequestedPlaybackRef.current = false;
     playbackConfirmedRef.current = false;
+    checkpointPauseTargetRef.current = null;
     setPlaybackConfirmed(false);
+    setPausedAtCheckpoint(false);
     setErrorReason(null);
     setFallbackNotice(null);
     setUnverifiedBackupIdx(null);
@@ -853,6 +1082,7 @@ export function WatchZverevScreen({
   const handleOpenUnverifiedBackup = () => {
     if (unverifiedBackupIdx === null) return;
     clearTimers();
+    checkpointPauseTargetRef.current = null;
     setErrorReason(null);
     setFallbackNotice(
       'Opened general multi-stroke serve footage on YouTube (first-serve timestamps not verified).',
@@ -866,13 +1096,32 @@ export function WatchZverevScreen({
   const handleOwnFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      onSelectOwnFile(file, DEMO_CARRYOVER_QUESTION);
+      onSelectOwnFile(file, {
+        question: clip.lessonQuestion ?? DEMO_CARRYOVER_QUESTION,
+        focusCheckpoint: mapPromptIdToFocus(activePromptId),
+        fromGuidedDemo: Boolean(guidedLesson),
+      });
     }
     e.target.value = '';
   };
 
-  const externalWatchUrl = buildYouTubeWatchUrl(clip, externalTargetSec);
+  // Source-isolated YouTube destination link: NEVER inherits timestamps from a native MP4!
+  const externalDestination = useMemo(
+    () => resolveYouTubeDestinationUrl(clip, activePromptId),
+    [clip, activePromptId],
+  );
   const activePrompt = verifiedSegment?.prompts.find((p) => p.id === activePromptId) ?? null;
+  const bothCheckpointsInspected = Boolean(
+    guidedLesson && guidedLesson.prompts.every((p) => inspectedPromptIds.includes(p.id)),
+  );
+  const hasActivePermittedMarker = Boolean(
+    isNativeVideo &&
+      showOverlayMarker &&
+      pausedAtCheckpoint &&
+      activePrompt?.marker &&
+      Number.isFinite(activePrompt.marker.x) &&
+      Number.isFinite(activePrompt.marker.y),
+  );
 
   const statusText =
     playerState === 'loading'
@@ -881,17 +1130,27 @@ export function WatchZverevScreen({
         ? 'Ready'
         : playerState === 'playing'
           ? playbackConfirmed
-            ? `Playing · ${formatClock(currentTimeSec)}`
+            ? `Playing · ${formatPreciseSec(currentTimeSec)}`
             : 'Starting...'
           : playerState === 'paused'
-            ? `Paused · ${formatClock(currentTimeSec)}`
+            ? pausedAtCheckpoint && activePrompt
+              ? `Paused at ${activePrompt.label}`
+              : `Paused · ${formatPreciseSec(currentTimeSec)}`
             : playerState === 'ended'
               ? verifiedSegment
-                ? 'First serve complete'
+                ? 'Serve complete'
                 : 'Ended'
               : playerState === 'needs_tap'
                 ? 'Tap Play'
                 : 'Unavailable';
+
+  const serveSpanSec = verifiedSegment
+    ? Math.max(0.1, verifiedSegment.endSec - verifiedSegment.startSec)
+    : 1;
+  const relPct = (t: number) =>
+    verifiedSegment
+      ? Math.max(0, Math.min(100, ((t - verifiedSegment.startSec) / serveSpanSec) * 100))
+      : 0;
 
   return (
     <main className="watch-demo-page">
@@ -904,13 +1163,15 @@ export function WatchZverevScreen({
           onClick={onBackHome}
         >
           <ArrowLeft size={14} />
-          <span>Home</span>
+          <span>{returnToReviewLabel ?? 'Home'}</span>
         </button>
 
         <h1 className="watch-demo-clean-title">
-          {verifiedSegment
-            ? `${clip.playerName} — First serve`
-            : `${clip.playerName} — Serve footage`}
+          {clip.isDevTestFixture
+            ? 'Dev Test Fixture — Guided Lesson Harness'
+            : guidedLesson
+              ? `${clip.playerName} · First serve`
+              : `${clip.playerName} — Serve footage`}
         </h1>
 
         <span
@@ -932,7 +1193,18 @@ export function WatchZverevScreen({
         />
       </div>
 
-      {clip.isTemporaryLocalPreview && (
+      {clip.isDevTestFixture && (
+        <div id="watch-demo-dev-fixture-banner" className="alert-box alert-box-warn" role="status">
+          <AlertCircle size={15} style={{ flexShrink: 0 }} />
+          <span>
+            <strong>DEVELOPMENT TEST FIXTURE ONLY — NOT ALEXANDER ZVEREV:</strong> Exercises the
+            guided lesson interaction locally using test footage. Never exposed in public UI or
+            counted as Zverev verification.
+          </span>
+        </div>
+      )}
+
+      {clip.isTemporaryLocalPreview && !clip.isDevTestFixture && (
         <div id="watch-demo-temp-banner" className="alert-box" role="status">
           <Lock size={15} style={{ color: 'var(--accent-lime)', flexShrink: 0 }} />
           <span>
@@ -966,8 +1238,7 @@ export function WatchZverevScreen({
                 <p id="watch-demo-error-reason" className="watch-demo-fallback-desc">
                   {errorReason ??
                     'Your browser, network, or video host prevented playback.'}{' '}
-                  You can try again, open the original clip on YouTube, or analyze your own serve
-                  privately on this device.
+                  You can try again or analyze your own serve privately on this device.
                 </p>
                 <div className="watch-demo-fallback-actions">
                   <button
@@ -990,16 +1261,21 @@ export function WatchZverevScreen({
                       <span>Open general YouTube footage</span>
                     </button>
                   )}
-                  {!clip.isTemporaryLocalPreview && (
+                  {!clip.isTemporaryLocalPreview && !clip.isDevTestFixture && clip.watchUrl && (
                     <a
                       id="link-fallback-watch-youtube"
-                      href={externalWatchUrl}
+                      href={externalDestination.url}
+                      data-mapped-to-lesson={externalDestination.mappedToLesson ? 'true' : 'false'}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="btn"
                     >
                       <ExternalLink size={15} />
-                      <span>Watch on YouTube</span>
+                      <span>
+                        {externalDestination.mappedToLesson
+                          ? 'Watch on YouTube'
+                          : 'Open original clip on YouTube'}
+                      </span>
                     </a>
                   )}
                   <button
@@ -1020,10 +1296,10 @@ export function WatchZverevScreen({
                     key={`native-${retryNonce}`}
                     ref={nativeVideoRef}
                     id="zverev-native-video"
-                    className="watch-demo-iframe"
+                    className="watch-demo-iframe watch-demo-native-fit"
                     src={clip.nativeVideoUrl}
                     poster={clip.posterUrl}
-                    controls
+                    controls={!guidedLesson}
                     playsInline
                     preload="metadata"
                   />
@@ -1034,6 +1310,22 @@ export function WatchZverevScreen({
                     id="zverev-youtube-host"
                     className="watch-demo-iframe"
                   />
+                )}
+
+                {/* Restrained verified checkpoint marker (ONLY when verified coordinates are provided & permitted) */}
+                {hasActivePermittedMarker && activePrompt?.marker && (
+                  <div
+                    id="lesson-checkpoint-marker"
+                    className={`lesson-checkpoint-marker lesson-marker-${activePrompt.marker.color}`}
+                    style={{
+                      left: `${activePrompt.marker.x * 100}%`,
+                      top: `${activePrompt.marker.y * 100}%`,
+                    }}
+                    aria-hidden="true"
+                  >
+                    <span className="lesson-marker-ring" />
+                    <span className="lesson-marker-tag">{activePrompt.label}</span>
+                  </div>
                 )}
 
                 {playerState === 'loading' && (
@@ -1055,7 +1347,7 @@ export function WatchZverevScreen({
                       onClick={handleTapPlay}
                     >
                       <Play size={15} />
-                      <span>{verifiedSegment ? 'Play first serve' : 'Play video'}</span>
+                      <span>{verifiedSegment ? 'Play this serve' : 'Play video'}</span>
                     </button>
                   </div>
                 )}
@@ -1063,9 +1355,55 @@ export function WatchZverevScreen({
             )}
           </div>
 
+          {/* Short serve timeline highlighting ONLY the selected moment */}
+          {verifiedSegment && isNativeVideo && playerState !== 'unavailable' && (
+            <div id="lesson-timeline-bar" className="lesson-timeline-bar">
+              <div className="lesson-timeline-track-wrap">
+                {activePrompt && (
+                  <span
+                    id="lesson-timeline-selected-marker"
+                    className="lesson-timeline-marker"
+                    style={{ left: `${relPct(activePrompt.timestampSec)}%` }}
+                    title={`${activePrompt.label} (${formatPreciseSec(activePrompt.timestampSec)})`}
+                  />
+                )}
+                <input
+                  id="lesson-timeline-scrubber"
+                  type="range"
+                  className="compare-scrubber"
+                  aria-label="Serve lesson timeline"
+                  min={verifiedSegment.startSec}
+                  max={verifiedSegment.endSec}
+                  step={0.01}
+                  disabled={!isPlayerReady}
+                  value={Math.max(
+                    verifiedSegment.startSec,
+                    Math.min(verifiedSegment.endSec, currentTimeSec),
+                  )}
+                  onChange={(e) => handleScrubServeTimeline(Number(e.target.value))}
+                />
+              </div>
+              <span className="mono lesson-timeline-clock">
+                {formatPreciseSec(Math.max(0, currentTimeSec - verifiedSegment.startSec))} /{' '}
+                {formatPreciseSec(serveSpanSec)}
+              </span>
+            </div>
+          )}
+
           {/* Primary playback controls directly underneath the video */}
           <div className="watch-demo-controls-bar">
             <div className="watch-demo-controls-left">
+              <button
+                id="btn-demo-play-pause"
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!isPlayerReady}
+                onClick={handleTogglePlayPause}
+              >
+                {playerState === 'playing' ? <Pause size={13} /> : <Play size={13} />}
+                <span>{playerState === 'playing' ? 'Pause' : 'Play'}</span>
+              </button>
+
               <button
                 id="btn-demo-replay"
                 type="button"
@@ -1074,7 +1412,7 @@ export function WatchZverevScreen({
                 onClick={handleReplay}
               >
                 <RotateCcw size={13} />
-                <span>{verifiedSegment ? 'Replay first serve' : 'Restart video'}</span>
+                <span>{verifiedSegment ? 'Replay this serve' : 'Restart video'}</span>
               </button>
 
               {isNativeVideo && (
@@ -1084,26 +1422,27 @@ export function WatchZverevScreen({
                     type="button"
                     className="btn btn-sm"
                     disabled={!isPlayerReady}
-                    onClick={() => handleStepNativeFrame(-1)}
-                    aria-label="Previous frame"
+                    onClick={() => handleStepNative(-1)}
+                    aria-label={hasKnownFrameDuration ? 'Previous frame' : 'Step back 0.03 seconds'}
                   >
                     <ChevronLeft size={13} />
-                    <span>-1f</span>
+                    <span>{stepBackLabel}</span>
                   </button>
                   <button
                     id="btn-demo-step-fwd"
                     type="button"
                     className="btn btn-sm"
                     disabled={!isPlayerReady}
-                    onClick={() => handleStepNativeFrame(1)}
-                    aria-label="Next frame"
+                    onClick={() => handleStepNative(1)}
+                    aria-label={hasKnownFrameDuration ? 'Next frame' : 'Step forward 0.03 seconds'}
                   >
-                    <span>+1f</span>
+                    <span>{stepFwdLabel}</span>
                     <ChevronRight size={13} />
                   </button>
-                  {[0.25, 0.5, 1].map((rate) => (
+                  {[1, 0.5, 0.25].map((rate) => (
                     <button
                       key={rate}
+                      id={`btn-demo-speed-${String(rate).replace('.', '_')}`}
                       type="button"
                       className="btn btn-sm"
                       disabled={!isPlayerReady}
@@ -1113,19 +1452,35 @@ export function WatchZverevScreen({
                       {rate}×
                     </button>
                   ))}
+                  {activePrompt?.marker && (
+                    <button
+                      id="btn-demo-toggle-marks"
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => setShowOverlayMarker((v) => !v)}
+                    >
+                      {showOverlayMarker ? <EyeOff size={13} /> : <Eye size={13} />}
+                      <span>{showOverlayMarker ? 'Hide marks' : 'Show marks'}</span>
+                    </button>
+                  )}
                 </>
               )}
 
-              {!clip.isTemporaryLocalPreview && (
+              {!clip.isTemporaryLocalPreview && !clip.isDevTestFixture && clip.watchUrl && (
                 <a
                   id="link-watch-on-youtube"
-                  href={externalWatchUrl}
+                  href={externalDestination.url}
+                  data-mapped-to-lesson={externalDestination.mappedToLesson ? 'true' : 'false'}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-sm"
                 >
                   <ExternalLink size={13} />
-                  <span>Watch on YouTube</span>
+                  <span>
+                    {externalDestination.mappedToLesson
+                      ? 'Watch on YouTube'
+                      : 'Original clip on YouTube'}
+                  </span>
                 </a>
               )}
             </div>
@@ -1154,13 +1509,14 @@ export function WatchZverevScreen({
                 clip.creatorName
               )}{' '}
               — {clip.title}
-              {!isNativeVideo ? ' · Plays via official YouTube player' : ''} · Not an endorsement.
+              {!isNativeVideo ? ' · Plays via official YouTube player' : ''} · Reviewed &amp;
+              annotated in advance · Not an endorsement.
             </span>
           </div>
         </section>
 
-        {/* Concise observation & handoff panel (single Analyze my serve action) */}
-        <aside className="watch-demo-aside" aria-label="Serve viewing notes">
+        {/* Compact guided coaching panel */}
+        <aside className="watch-demo-aside" aria-label="Guided serve checkpoints">
           <section className="finding-card">
             <div className="finding-card-top">
               <span className="section-label" style={{ margin: 0 }}>
@@ -1169,21 +1525,24 @@ export function WatchZverevScreen({
               <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                 {clip.isSlowMotion && <span className="badge badge-warn">Slow motion</span>}
                 <span className="badge" data-source={activeSource} id="watch-demo-source-badge">
-                  {isNativeVideo ? 'Native video player' : 'Viewing only'}
+                  {isNativeVideo ? 'Pre-reviewed lesson' : 'Viewing only'}
                 </span>
               </div>
             </div>
 
-            {verifiedSegment ? (
+            {guidedLesson ? (
               <>
-                <p className="finding-sub">
-                  Watch the full delivery uninterrupted, then tap either moment below to see what
-                  the camera captures.
+                <p id="lesson-guiding-question" className="lesson-question-heading">
+                  {clip.lessonQuestion ?? DEMO_CARRYOVER_QUESTION}
+                </p>
+                <p className="finding-sub" style={{ marginTop: 0 }}>
+                  Watch the full motion first, then tap either checkpoint to replay the lead-in and
+                  pause right on the verified frame.
                 </p>
 
                 <div className="watch-demo-prompts">
                   <div className="watch-demo-prompt-list">
-                    {verifiedSegment.prompts.map((prompt) => (
+                    {guidedLesson.prompts.map((prompt) => (
                       <button
                         key={prompt.id}
                         id={`btn-demo-prompt-${prompt.id}`}
@@ -1196,49 +1555,64 @@ export function WatchZverevScreen({
                         <Play size={12} />
                         <span>{prompt.label}</span>
                         <span className="mono watch-demo-prompt-time">
-                          {formatClock(prompt.timestampSec)}
+                          {formatPreciseSec(prompt.timestampSec - guidedLesson.startSec)}
                         </span>
                       </button>
                     ))}
                   </div>
+
                   {activePrompt && (
-                    <p id="watch-demo-prompt-explanation" className="watch-demo-prompt-copy">
-                      {activePrompt.explanation}
-                    </p>
+                    <div id="watch-demo-checkpoint-card" className="lesson-checkpoint-box">
+                      <p id="watch-demo-prompt-explanation" className="watch-demo-prompt-copy">
+                        {activePrompt.explanation}
+                      </p>
+                      <div className="lesson-checkpoint-actions">
+                        <button
+                          id="btn-demo-replay-moment"
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={!isPlayerReady}
+                          onClick={() => handleSelectPrompt(activePrompt)}
+                        >
+                          <RotateCcw size={12} />
+                          <span>Replay moment</span>
+                        </button>
+                        <button
+                          id="btn-demo-resume-serve"
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          disabled={!isPlayerReady}
+                          onClick={handleResumeFullServe}
+                        >
+                          <Play size={12} />
+                          <span>Resume full serve</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               </>
             ) : (
               <p id="watch-demo-multistroke-note" className="finding-sub">
-                This slow-motion TennisUnleashed video includes several strokes—Zverev’s first
-                serve, kick serve, and groundstrokes. Use the player controls to watch his first
-                serve.
+                A complete two-checkpoint guided lesson is not verified for this media source yet.
+                {!clip.isDevTestFixture
+                  ? ' You can still analyze your own serve privately on this device.'
+                  : ''}
               </p>
             )}
 
             <button
               id="btn-demo-analyze-own-cta"
               type="button"
-              className="btn btn-primary"
+              className={`btn ${bothCheckpointsInspected || !guidedLesson ? 'btn-primary' : 'btn-secondary-lime'}`}
               style={{ width: '100%' }}
               onClick={() => ownFileInputRef.current?.click()}
             >
               <Upload size={15} />
-              <span>Now analyze my serve</span>
+              <span>
+                {guidedLesson ? 'Find these moments in my serve' : 'Analyze my serve'}
+              </span>
             </button>
-
-            {onOpenLocalReference && (
-              <button
-                id="btn-open-local-reference"
-                type="button"
-                className="btn btn-sm"
-                style={{ width: '100%' }}
-                onClick={onOpenLocalReference}
-              >
-                <Film size={14} />
-                <span>Open a reference clip on this device</span>
-              </button>
-            )}
 
             {/* Expandable technical & privacy details */}
             <div className="collapsible-panel" style={{ marginTop: 4 }}>
@@ -1256,8 +1630,8 @@ export function WatchZverevScreen({
                 <div className="collapsible-body">
                   <p className="finding-sub" style={{ margin: 0 }}>
                     {clip.isSlowMotion
-                      ? 'This clip is edited in slow motion, so its playback clock does not represent real-world millisecond timing and Replay 360 does not run pose tracking or numerical comparisons on it.'
-                      : 'Viewing reference only—Replay 360 analyzes your own uploaded serves separately on your device.'}
+                      ? 'This lesson is reviewed and annotated in advance on slow-motion footage. Its playback clock is not compared numerically against your normal-speed serve, and one player’s timing is not a universal target.'
+                      : 'This lesson is reviewed and annotated in advance. Replay 360 analyzes your own uploaded serves separately on your device.'}
                   </p>
                   <div className="watch-demo-privacy-box">
                     <Lock
@@ -1265,9 +1639,8 @@ export function WatchZverevScreen({
                       style={{ color: 'var(--status-ok)', flexShrink: 0, marginTop: 1 }}
                     />
                     <span>
-                      {isNativeVideo
-                        ? 'Your own serve recordings stay completely separate and private on your device.'
-                        : 'This clip streams through YouTube only when you open Watch. Your own recordings stay completely separate and private on your device.'}
+                      Your own serve videos stay strictly on your device and are never uploaded to
+                      any server or external video provider.
                     </span>
                   </div>
                 </div>

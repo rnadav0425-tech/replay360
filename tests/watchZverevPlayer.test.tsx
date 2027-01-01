@@ -4,10 +4,15 @@ import { WatchZverevScreen } from '../src/components/WatchZverevScreen';
 import { LocalReferenceViewer } from '../src/components/LocalReferenceViewer';
 import { MarkServeDevTool } from '../src/components/MarkServeDevTool';
 import {
+  buildYouTubeWatchUrl,
+  canSwitchLessonSources,
   getVerifiedSegmentForSource,
   getViewingDemoCtaLabel,
+  isGuidedLessonReady,
   isLocalMarkServeAllowed,
   resolveDemoSourceOrder,
+  resolveYouTubeDestinationUrl,
+  validateGuidedLesson,
   validateVerifiedSegment,
   ZVEREV_VIEWING_DEMO,
   type ViewingDemoClip,
@@ -202,7 +207,7 @@ describe('viewingDemoConfig — source selection, segment validation & local-onl
         ...SAMPLE_VERIFIED_YT_CLIP,
         nativeVideoUrl: 'https://media.example.com/other.mp4',
       }),
-    ).toBe('Watch Zverev’s serve footage');
+    ).toBe('Demo unavailable (awaiting authorized clip)');
   });
 
   it('restricts Mark this serve strictly to loopback localhost with explicit DEV or flag', () => {
@@ -384,8 +389,8 @@ describe('WatchZverevScreen — official YouTube API, native startup timeout, du
     Object.defineProperty(video, 'duration', { value: 6, configurable: true });
     fireEvent(video, new Event('loadedmetadata'));
     expect(document.getElementById('watch-demo-player-status')!.dataset.state).toBe('ready');
-    // Verified segment matches native sourceKey so Replay first serve is active
-    expect(screen.getByRole('button', { name: /Replay first serve/i })).toBeInTheDocument();
+    // Verified segment matches native sourceKey so Replay this serve is active
+    expect(screen.getByRole('button', { name: /Replay this serve/i })).toBeInTheDocument();
   });
 
   it('applies the same non-advancing-clock check on the first press of the embedded player’s OWN Play button', () => {
@@ -455,7 +460,7 @@ describe('WatchZverevScreen — official YouTube API, native startup timeout, du
     expect(harness.destroyCalls()).toBeGreaterThanOrEqual(2);
   });
 
-  it('enforces 3 consecutive bounded replays and both moment jumps stopping before the next stroke every time', () => {
+  it('enforces 3 consecutive bounded replays and lead-in auto-pause on both checkpoints followed by bounded resume before the next stroke', () => {
     const harness = createYouTubeHarness();
     render(
       <WatchZverevScreen
@@ -495,25 +500,46 @@ describe('WatchZverevScreen — official YouTube API, native startup timeout, du
       expect(document.getElementById('watch-demo-player-status')!.dataset.state).toBe('ended');
     }
 
-    // Both moment buttons respect endSec = 16
+    // Checkpoint 1: brief 0.35s lead-in (7.65s) -> auto-pauses right ON 8.0s -> Resume full serve ends at 16.0s
     fireEvent.click(document.getElementById('btn-demo-prompt-tossing_hand')!);
-    expect(harness.loadCalls[3]).toEqual({ videoId: 'FxLdbzwcbDQ', startSeconds: 8, endSeconds: 16 });
+    expect(harness.loadCalls[3]).toEqual({ videoId: 'FxLdbzwcbDQ', startSeconds: 7.65, endSeconds: 16 });
+    act(() => {
+      harness.emitState(YT_PLAYER_STATE.PLAYING, 7.75);
+      harness.setTime(8.0);
+      vi.advanceTimersByTime(150);
+    });
+    expect(harness.pauseCalls()).toBe(4);
+    expect(document.getElementById('watch-demo-player-status')!.dataset.state).toBe('paused');
+    expect(document.getElementById('watch-demo-player-status')!.textContent).toMatch(/Paused at Tossing hand/i);
+
+    fireEvent.click(document.getElementById('btn-demo-resume-serve')!);
     act(() => {
       harness.emitState(YT_PLAYER_STATE.PLAYING, 8.2);
       harness.setTime(15.98);
       vi.advanceTimersByTime(150);
     });
-    expect(harness.pauseCalls()).toBe(4);
+    expect(harness.pauseCalls()).toBe(5);
     expect(document.getElementById('watch-demo-player-status')!.dataset.state).toBe('ended');
 
+    // Checkpoint 2: brief 0.35s lead-in (10.65s) -> auto-pauses right ON 11.0s -> Resume full serve ends at 16.0s
     fireEvent.click(document.getElementById('btn-demo-prompt-knees')!);
-    expect(harness.loadCalls[4]).toEqual({ videoId: 'FxLdbzwcbDQ', startSeconds: 11, endSeconds: 16 });
+    expect(harness.loadCalls[5]).toEqual({ videoId: 'FxLdbzwcbDQ', startSeconds: 10.65, endSeconds: 16 });
+    act(() => {
+      harness.emitState(YT_PLAYER_STATE.PLAYING, 10.75);
+      harness.setTime(11.0);
+      vi.advanceTimersByTime(150);
+    });
+    expect(harness.pauseCalls()).toBe(6);
+    expect(document.getElementById('watch-demo-player-status')!.dataset.state).toBe('paused');
+    expect(document.getElementById('watch-demo-player-status')!.textContent).toMatch(/Paused at Knee drive/i);
+
+    fireEvent.click(document.getElementById('btn-demo-resume-serve')!);
     act(() => {
       harness.emitState(YT_PLAYER_STATE.PLAYING, 11.2);
       harness.setTime(16.02);
       vi.advanceTimersByTime(150);
     });
-    expect(harness.pauseCalls()).toBe(5);
+    expect(harness.pauseCalls()).toBe(7);
     expect(document.getElementById('watch-demo-player-status')!.dataset.state).toBe('ended');
   });
 });
@@ -677,19 +703,20 @@ describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWI
     expect(document.getElementById('watch-demo-source-badge')!.dataset.source).toBe('youtube');
   });
 
-  it('REGRESSION 4: default production ZVEREV_VIEWING_DEMO config uses youtube-only order, null verifiedSegment, and handles error 150 honestly', () => {
+  it('REGRESSION 4: default production ZVEREV_VIEWING_DEMO config uses youtube-only order, null verifiedSegment, is NOT guided-lesson-ready, and handles error 150 honestly', () => {
     expect(resolveDemoSourceOrder(ZVEREV_VIEWING_DEMO)).toEqual(['youtube']);
     expect(ZVEREV_VIEWING_DEMO.verifiedSegment).toBeNull();
-    expect(getViewingDemoCtaLabel(ZVEREV_VIEWING_DEMO)).toBe('Watch Zverev’s serve footage');
+    expect(isGuidedLessonReady(ZVEREV_VIEWING_DEMO)).toBe(false);
+    expect(getViewingDemoCtaLabel(ZVEREV_VIEWING_DEMO)).toBe(
+      'Demo unavailable (awaiting authorized clip)',
+    );
 
     const harness = createYouTubeHarness();
-    const onOpenLocalRef = vi.fn();
     render(
       <WatchZverevScreen
         clip={ZVEREV_VIEWING_DEMO}
         playerFactory={harness.factory}
         onSelectOwnFile={vi.fn()}
-        onOpenLocalReference={onOpenLocalRef}
         onBackHome={vi.fn()}
       />,
     );
@@ -702,16 +729,13 @@ describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWI
     expect(document.getElementById('watch-demo-fallback-card')).toBeInTheDocument();
     expect(document.getElementById('watch-demo-error-reason')!.textContent).toMatch(/150\/101/i);
     expect(document.getElementById('btn-retry-demo-embed')).toBeInTheDocument();
-    expect(document.getElementById('link-watch-on-youtube')).toBeInTheDocument();
+    expect(document.getElementById('link-fallback-watch-youtube')).toBeInTheDocument();
     expect(document.getElementById('btn-demo-analyze-own-cta')).toBeInTheDocument();
-
-    const openLocalBtn = document.getElementById('btn-open-local-reference');
-    expect(openLocalBtn).toBeInTheDocument();
-    fireEvent.click(openLocalBtn!);
-    expect(onOpenLocalRef).toHaveBeenCalledTimes(1);
+    // Local file viewer must NOT masquerade inside WatchZverevScreen
+    expect(document.getElementById('btn-open-local-reference')).toBeNull();
   });
 
-  it('LocalReferenceViewer plays, marks start/end, previews, steps frames, replaces, and clears a local file without mislabeling it as Zverev', () => {
+  it('LocalReferenceViewer plays, marks start/end, previews, steps cleanly within bounds with honest labels, replaces, and clears without mislabeling as Zverev', () => {
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:local-ref-clip');
     const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
@@ -733,6 +757,10 @@ describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWI
     Object.defineProperty(video, 'duration', { value: 6, configurable: true });
     fireEvent(video, new Event('loadedmetadata'));
 
+    // Honest step label (must not claim "-1f" / "+1f" without verified media fps)
+    expect(document.getElementById('btn-local-ref-step-back')!.textContent).toContain('0.03s');
+    expect(document.getElementById('btn-local-ref-step-fwd')!.textContent).toContain('0.03s');
+
     video.currentTime = 1.0;
     fireEvent.click(document.getElementById('btn-local-ref-mark-start')!);
     video.currentTime = 3.2;
@@ -740,6 +768,10 @@ describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWI
 
     fireEvent.click(document.getElementById('btn-local-ref-preview')!);
     expect(playSpy).toHaveBeenCalled();
+    expect(video.currentTime).toBeCloseTo(1.0, 2);
+
+    // Stepping backward at startSec MUST stay clamped at 1.0s
+    fireEvent.click(document.getElementById('btn-local-ref-step-back')!);
     expect(video.currentTime).toBeCloseTo(1.0, 2);
 
     fireEvent.click(document.getElementById('btn-local-ref-step-fwd')!);
@@ -750,4 +782,328 @@ describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWI
     expect(document.getElementById('local-reference-video')).toBeNull();
   });
 });
+
+describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkpoint requirement, clamped stepping & mobile lifecycle', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('REGRESSION: never transfers a native MP4 timestamp (2.6s) into a YouTube URL across all 3 destination cases', () => {
+    const baseNativeSegment = {
+      sourceKey: 'native:zverev-mp4@rev-1',
+      assetId: 'zverev-mp4',
+      revision: 'rev-1',
+      deliveryId: 'cincy-2014-first-serve-1',
+      startSec: 1.0,
+      endSec: 4.5,
+      prompts: [
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand',
+          timestampSec: 2.1,
+          explanation: 'Tossing hand reaches its highest point.',
+        },
+        {
+          id: 'knees',
+          label: 'Knee drive',
+          timestampSec: 2.6,
+          explanation: 'Knees begin to straighten.',
+        },
+      ],
+    };
+
+    // Case 1: Native knee = 2.6s, verified YouTube knee = deliberately different synthetic 14.0s -> resolves to &t=14s
+    const clipWithBothMapped: ViewingDemoClip = {
+      ...ZVEREV_VIEWING_DEMO,
+      nativeVideoUrl: 'https://media.example.com/zverev.mp4',
+      nativeAssetId: 'zverev-mp4',
+      nativeRevision: 'rev-1',
+      verifiedSegment: null,
+      segmentsBySource: {
+        'native:zverev-mp4@rev-1': baseNativeSegment,
+        'youtube:FxLdbzwcbDQ': {
+          sourceKey: 'youtube:FxLdbzwcbDQ',
+          assetId: 'youtube:FxLdbzwcbDQ',
+          revision: 'yt-rev-1',
+          deliveryId: 'cincy-2014-first-serve-1',
+          startSec: 9.0,
+          endSec: 20.0,
+          prompts: [
+            {
+              id: 'tossing_hand',
+              label: 'Tossing hand',
+              timestampSec: 12.0,
+              explanation: 'YouTube tossing hand.',
+            },
+            {
+              id: 'knees',
+              label: 'Knee drive',
+              timestampSec: 14.0,
+              explanation: 'YouTube knees.',
+            },
+          ],
+        },
+      },
+    };
+    const dest1 = resolveYouTubeDestinationUrl(clipWithBothMapped, 'knees');
+    expect(dest1.mappedToLesson).toBe(true);
+    expect(dest1.url).toBe(`${ZVEREV_VIEWING_DEMO.watchUrl}&t=14s`);
+    expect(dest1.url).not.toContain('t=2s');
+    expect(buildYouTubeWatchUrl(clipWithBothMapped, 'knees')).toBe(
+      `${ZVEREV_VIEWING_DEMO.watchUrl}&t=14s`,
+    );
+
+    // Case 2: Native knee = 2.6s, NO verified YouTube segment at all -> bare URL with NO t=
+    const clipNoYtSegment: ViewingDemoClip = {
+      ...clipWithBothMapped,
+      segmentsBySource: {
+        'native:zverev-mp4@rev-1': baseNativeSegment,
+      },
+    };
+    const dest2 = resolveYouTubeDestinationUrl(clipNoYtSegment, 'knees');
+    expect(dest2.mappedToLesson).toBe(false);
+    expect(dest2.url).toBe(ZVEREV_VIEWING_DEMO.watchUrl);
+    expect(dest2.url).not.toMatch(/[?&]t=/);
+
+    // Case 3: Native knee = 2.6s, verified YouTube segment exists but lacks a matching 'knees' prompt -> bare URL with NO t=
+    const clipYtMissingKnees: ViewingDemoClip = {
+      ...clipWithBothMapped,
+      segmentsBySource: {
+        'native:zverev-mp4@rev-1': baseNativeSegment,
+        'youtube:FxLdbzwcbDQ': {
+          sourceKey: 'youtube:FxLdbzwcbDQ',
+          assetId: 'youtube:FxLdbzwcbDQ',
+          revision: 'yt-rev-1',
+          deliveryId: 'cincy-2014-first-serve-1',
+          startSec: 9.0,
+          endSec: 20.0,
+          prompts: [
+            {
+              id: 'tossing_hand',
+              label: 'Tossing hand',
+              timestampSec: 12.0,
+              explanation: 'Only tossing hand verified on YouTube.',
+            },
+          ],
+        },
+      },
+    };
+    const dest3 = resolveYouTubeDestinationUrl(clipYtMissingKnees, 'knees');
+    expect(dest3.mappedToLesson).toBe(false);
+    expect(dest3.url).toBe(ZVEREV_VIEWING_DEMO.watchUrl);
+    expect(dest3.url).not.toMatch(/[?&]t=/);
+
+    // Also verify in rendered WatchZverevScreen UI: clicking native knee cue (2.6s) in Case 2 NEVER puts &t=2s on the link or fallback link
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    render(
+      <WatchZverevScreen
+        clip={clipNoYtSegment}
+        preferSourceOrder={['native']}
+        onSelectOwnFile={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+    const video = document.getElementById('zverev-native-video') as HTMLVideoElement;
+    Object.defineProperty(video, 'duration', { value: 6, configurable: true });
+    fireEvent(video, new Event('loadedmetadata'));
+    fireEvent.click(document.getElementById('btn-demo-prompt-knees')!);
+
+    const link = document.getElementById('link-watch-on-youtube') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe(ZVEREV_VIEWING_DEMO.watchUrl);
+    expect(link.getAttribute('href')).not.toContain('t=2');
+    expect(link.dataset.mappedToLesson).toBe('false');
+    playSpy.mockRestore();
+  });
+
+  it('separates a valid video segment from a complete 2-checkpoint guided lesson and requires matching deliveryId to switch sources', () => {
+    const validBase = {
+      sourceKey: 'native:zverev-mp4@rev-1',
+      assetId: 'zverev-mp4',
+      revision: 'rev-1',
+      deliveryId: 'delivery-A',
+      startSec: 1.0,
+      endSec: 4.5,
+    };
+
+    // 0 prompts -> valid segment, NOT a complete guided lesson
+    const zeroPrompts = { ...validBase, prompts: [] };
+    expect(validateVerifiedSegment(zeroPrompts, validBase.sourceKey, 6)).not.toBeNull();
+    expect(validateGuidedLesson(zeroPrompts, validBase.sourceKey, 6)).toBeNull();
+
+    // 1 prompt -> rejected by validateGuidedLesson
+    const onePrompt = {
+      ...validBase,
+      prompts: [{ id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.0, explanation: 'Peak.' }],
+    };
+    expect(validateGuidedLesson(onePrompt, validBase.sourceKey, 6)).toBeNull();
+
+    // Duplicate IDs -> rejected
+    const dupIds = {
+      ...validBase,
+      prompts: [
+        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.0, explanation: 'Peak.' },
+        { id: 'tossing_hand', label: 'Duplicate', timestampSec: 2.6, explanation: 'Dup.' },
+      ],
+    };
+    expect(validateGuidedLesson(dupIds, validBase.sourceKey, 6)).toBeNull();
+
+    // Duplicate timestamps -> rejected
+    const dupTimes = {
+      ...validBase,
+      prompts: [
+        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.5, explanation: 'Peak.' },
+        { id: 'knees', label: 'Knees', timestampSec: 2.5, explanation: 'Knees.' },
+      ],
+    };
+    expect(validateGuidedLesson(dupTimes, validBase.sourceKey, 6)).toBeNull();
+
+    // Nonfinite timestamp -> rejected
+    const nanTime = {
+      ...validBase,
+      prompts: [
+        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: Number.NaN, explanation: 'Peak.' },
+        { id: 'knees', label: 'Knees', timestampSec: 2.6, explanation: 'Knees.' },
+      ],
+    };
+    expect(validateGuidedLesson(nanTime, validBase.sourceKey, 6)).toBeNull();
+
+    // Out-of-range / duration mismatch -> rejected
+    const twoGood = {
+      ...validBase,
+      prompts: [
+        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.1, explanation: 'Peak.' },
+        { id: 'knees', label: 'Knees', timestampSec: 2.6, explanation: 'Knees.' },
+      ],
+    };
+    expect(validateGuidedLesson(twoGood, validBase.sourceKey, 6)).not.toBeNull();
+    expect(validateGuidedLesson(twoGood, validBase.sourceKey, 3.0)).toBeNull(); // media shorter than endSec
+
+    // Delivery matching check for source switching
+    const clipDiffDelivery: ViewingDemoClip = {
+      ...ZVEREV_VIEWING_DEMO,
+      nativeVideoUrl: 'https://media.example.com/zverev.mp4',
+      nativeAssetId: 'zverev-mp4',
+      nativeRevision: 'rev-1',
+      verifiedSegment: null,
+      segmentsBySource: {
+        'native:zverev-mp4@rev-1': twoGood,
+        'youtube:FxLdbzwcbDQ': {
+          ...twoGood,
+          sourceKey: 'youtube:FxLdbzwcbDQ',
+          assetId: 'youtube:FxLdbzwcbDQ',
+          deliveryId: 'delivery-B-different-serve',
+        },
+      },
+    };
+    expect(canSwitchLessonSources(clipDiffDelivery, 'native', 'youtube')).toBe(false);
+
+    const clipSameDelivery: ViewingDemoClip = {
+      ...clipDiffDelivery,
+      segmentsBySource: {
+        ...clipDiffDelivery.segmentsBySource,
+        'youtube:FxLdbzwcbDQ': {
+          ...twoGood,
+          sourceKey: 'youtube:FxLdbzwcbDQ',
+          assetId: 'youtube:FxLdbzwcbDQ',
+          deliveryId: 'delivery-A',
+        },
+      },
+    };
+    expect(canSwitchLessonSources(clipSameDelivery, 'native', 'youtube')).toBe(true);
+  });
+
+  it('native guided lesson plays lead-in, auto-pauses on verified checkpoint, toggles verified marker, clamps honest step controls, and pauses on visibilitychange', () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    const nativeWithMarker: ViewingDemoClip = {
+      ...SAMPLE_VERIFIED_NATIVE_CLIP,
+      verifiedSegment: {
+        ...SAMPLE_VERIFIED_NATIVE_CLIP.verifiedSegment!,
+        prompts: [
+          SAMPLE_VERIFIED_NATIVE_CLIP.verifiedSegment!.prompts[0],
+          {
+            ...SAMPLE_VERIFIED_NATIVE_CLIP.verifiedSegment!.prompts[1],
+            marker: { x: 0.48, y: 0.68, color: 'cyan' },
+          },
+        ],
+      },
+    };
+
+    const { rerender } = render(
+      <WatchZverevScreen
+        clip={nativeWithMarker}
+        preferSourceOrder={['native']}
+        onSelectOwnFile={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    const video = document.getElementById('zverev-native-video') as HTMLVideoElement;
+    Object.defineProperty(video, 'duration', { value: 6, configurable: true });
+    Object.defineProperty(video, 'paused', { value: false, configurable: true });
+    fireEvent(video, new Event('loadedmetadata'));
+
+    // Without verified frameRateFps, step buttons MUST NOT claim "-1f" / "+1f"
+    expect(document.getElementById('btn-demo-step-back')!.textContent).toContain('0.03s');
+    expect(document.getElementById('btn-demo-step-fwd')!.textContent).toContain('0.03s');
+
+    // Clamp at startSec (1.0) and endSec (4.5)
+    video.currentTime = 1.0;
+    fireEvent.click(document.getElementById('btn-demo-step-back')!);
+    expect(video.currentTime).toBeCloseTo(1.0, 2);
+
+    video.currentTime = 4.5;
+    fireEvent.click(document.getElementById('btn-demo-step-fwd')!);
+    expect(video.currentTime).toBeCloseTo(4.5, 2);
+
+    // Selecting knee checkpoint (2.6s) starts lead-in at 2.25s and auto-pauses ON 2.6s
+    fireEvent.click(document.getElementById('btn-demo-prompt-knees')!);
+    expect(video.currentTime).toBeCloseTo(2.25, 2);
+    video.currentTime = 2.6;
+    fireEvent(video, new Event('timeupdate'));
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(document.getElementById('watch-demo-player-status')!.textContent).toMatch(/Paused at Knee drive/i);
+    expect(document.getElementById('lesson-checkpoint-marker')).toBeInTheDocument();
+
+    // Hide marks toggle hides the marker cleanly
+    fireEvent.click(document.getElementById('btn-demo-toggle-marks')!);
+    expect(document.getElementById('lesson-checkpoint-marker')).toBeNull();
+
+    // Backgrounding the tab (visibilitychange -> hidden) pauses playback cleanly
+    fireEvent.click(document.getElementById('btn-demo-resume-serve')!);
+    const priorPauses = pauseSpy.mock.calls.length;
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    fireEvent(document, new Event('visibilitychange'));
+    expect(pauseSpy.mock.calls.length).toBeGreaterThan(priorPauses);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+
+    // When frameRateFps IS verified (e.g. 30 fps), honest "-1f" / "+1f" labels are allowed
+    rerender(
+      <WatchZverevScreen
+        clip={{
+          ...nativeWithMarker,
+          verifiedSegment: {
+            ...nativeWithMarker.verifiedSegment!,
+            frameRateFps: 30,
+          },
+        }}
+        preferSourceOrder={['native']}
+        onSelectOwnFile={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+    expect(document.getElementById('btn-demo-step-back')!.textContent).toContain('1f');
+    expect(document.getElementById('btn-demo-step-fwd')!.textContent).toContain('1f');
+
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
+  });
+});
+
 

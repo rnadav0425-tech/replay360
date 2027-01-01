@@ -170,7 +170,9 @@ export function LocalReferenceViewer({ onSelectOwnServe, onBack }: LocalReferenc
     const v = videoRef.current;
     if (!v) return;
     v.pause();
-    const next = Math.max(0, Math.min(durationSec || v.duration || 0, v.currentTime + dir * frameStepSec));
+    const minT = startSec ?? 0;
+    const maxT = endSec ?? (durationSec || v.duration || 0);
+    const next = Math.max(minT, Math.min(maxT, v.currentTime + dir * frameStepSec));
     v.currentTime = next;
     setCurrentTimeSec(next);
   };
@@ -298,19 +300,19 @@ export function LocalReferenceViewer({ onSelectOwnServe, onBack }: LocalReferenc
                 type="button"
                 className="btn btn-sm"
                 onClick={() => handleStepFrame(-1)}
-                aria-label="Previous frame"
+                aria-label="Step back 0.03 seconds"
               >
                 <ChevronLeft size={13} />
-                <span>-1f</span>
+                <span>−0.03s</span>
               </button>
               <button
                 id="btn-local-ref-step-fwd"
                 type="button"
                 className="btn btn-sm"
                 onClick={() => handleStepFrame(1)}
-                aria-label="Next frame"
+                aria-label="Step forward 0.03 seconds"
               >
-                <span>+1f</span>
+                <span>+0.03s</span>
                 <ChevronRight size={13} />
               </button>
               {[0.25, 0.5, 1].map((rate) => (

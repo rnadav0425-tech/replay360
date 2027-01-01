@@ -3259,7 +3259,7 @@ button:disabled {
 
 .mark-mode-tabs .btn[data-active='true'] {
   border-color: var(--accent-lime);
-  background: var(--accent-lime-muted);
+  background: var(--accent-lime-dim);
   color: var(--accent-lime);
 }
 
@@ -3300,14 +3300,15 @@ button:disabled {
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 
-.speed-scale-btn:hover:not(:disabled) {
+.speed-scale-btn:hover:not(:disabled):not([data-selected='true']) {
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
-.speed-scale-btn[data-selected='true'] {
+.speed-scale-btn[data-selected='true'],
+.speed-scale-btn[data-selected='true']:hover {
   border-color: var(--accent-lime);
-  background: var(--accent-lime-muted);
+  background: var(--accent-lime-dim);
   color: var(--accent-lime);
 }
 
@@ -3344,7 +3345,7 @@ button:disabled {
 
 .result-tag-pill[data-active='true'] {
   border-color: var(--accent-lime);
-  background: var(--accent-lime-muted);
+  background: var(--accent-lime-dim);
   color: var(--accent-lime);
 }
 

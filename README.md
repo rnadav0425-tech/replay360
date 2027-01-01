@@ -6,11 +6,19 @@ Replay 360 runs pose tracking directly inside your browser using self-hosted Med
 
 ---
 
-## Current Milestone: Dual-Delivery Zverev Demo Repair & “Check My Consistency” (3-Serve Practice Set)
+## Live Temporary HTTPS Preview
 
-- **3-Serve “Check My Consistency” Practice Review:** From Review, tap **Check my consistency** to combine Serve 1 with two more serves (from separate recordings or additional windows from the same longer practice video). Shows 3 clickable serve tiles, a shared timing timeline, optional athlete-reported result tags (`In`, `Net`, `Long`, `Wide`, `Not sure` — never inferred by pose tracking), missing-moment guidance (never counting missing data as `0 ms`), one-tap side-by-side comparison of any two serves, and expandable practice-set median, range, and frame-resolution details.
-- **Original Recording-Speed Guard & Coach-Style Review:** Lets athletes mark each recording as **Normal speed**, **Already slowed**, or **Not sure** (separate from playback speed). Non-normal clips stay replayable visually while withholding real-world millisecond claims. Review centers on **“What should I look at on my next serve?”**, separating **Camera measured**, **Show me**, **You reported**, and an optional non-prescriptive practice experiment.
-- **Dual-Delivery Zverev Viewing Demo & Private Local Marker:** Supports an approved external native media URL (`VITE_ZVEREV_NATIVE_VIDEO_URL`, with optional `VITE_ZVEREV_NATIVE_POSTER_URL` and `VITE_ZVEREV_VERIFIED_SEGMENT_JSON`) plus official YouTube IFrame Player API fallback (`TennisUnleashed`, Cincinnati 2014, `FxLdbzwcbDQ`), native startup timeouts, YouTube script retry cleanup, source-bound persistent segment validation (`src/analysis/verifiedDemoSegment.json`), and a strictly local-only **Mark this serve** tool supporting both local authorized MP4 files (with frame stepping) and YouTube.
+- **Preview URL:** [`https://rnadav0425-tech.github.io/replay360/`](https://rnadav0425-tech.github.io/replay360/) (published from sanitized `dist/` artifacts on the orphan `gh-pages` branch; zero source files, test fixtures, personal videos, or dev tools).
+- **Development Branch:** `review/m1-serve-timing` (open Pull Request #1 — `main` remains untouched at initial setup).
+- **Check Which Build You Are Viewing:** Tap **Privacy** in the top bar and read the build identifier (`branch · short-sha · UTC timestamp`) — omitted from the public homepage.
+
+## Current Milestone: One Continuous Recording → 3-Serve Coaching Session
+
+- **One Recording, Up to 3 Serves (`MultiServeSelector`):** Set a phone up once, record three serves in one continuous video, tap or scrub to each serve on a lightweight filmstrip, press **Mark this serve** (with overlap guard and instant Undo), and run sequential on-device analysis reusing the loaded pose model once for the whole session.
+- **5-Second Practice Set Answer:** Centers the practice set on **“Does my serve start the same way each time?”** with an immediate plain-English answer, usable-serve count, **Compare the difference** shortcut when spread exceeds frame resolution, **Hand highest** / **Knees start to straighten** frame toggle, movement-aligned timeline, **Next check** card, and collapsible **See measurements**.
+- **Consistent Evidence Hierarchy & Race-Safe Corrections:** Unreadable clips and missing body checkpoints always take priority over recording-speed caveats; manual corrections never claim the camera verified an unverified joint; rapid edits and **Undo** are protected against out-of-order async thumbnail updates.
+- **Aspect-Preserving, Privacy-First Practice Recap:** Generates local PNG and text recaps for single serves and 3-serve sets with athlete frame images **off by default** (opt-in), dynamic canvas height, measured text wrapping (zero truncation), and aspect-preserving portrait/landscape rendering.
+- **Zverev First-Serve Demo Status:** **BLOCKED** pending an authorized, single-delivery first-serve clip; remains disabled on the public homepage until cleared footage is supplied.
 - **Session Privacy & Cleanup:** 100% on-device MediaPipe WASM pose tracking, self-hosted Latin `.woff2` fonts, SHA-256 verified `pose_landmarker_full.task`, temporary-by-default sessions, and a **Clear session** button releasing all local object URLs and timers.
 
 ---
@@ -39,7 +47,7 @@ npm run preview:mark-serve
 
 ### Testing, Linting & Export
 ```bash
-npm run test:run         # Run all 95 Vitest unit, integration, player, consistency, sync, hygiene, and UI tests
+npm run test:run         # Run all 126 Vitest unit, integration, player, consistency, multi-serve, recap, race, and UI tests
 npm run lint             # Run oxlint across src/, tests/, scripts/
 npm run build            # Verify assets (prebuild), TypeScript check, and Vite production bundle
 npm run export:sanitized # Build an archive from an explicit allowlist of source & doc paths

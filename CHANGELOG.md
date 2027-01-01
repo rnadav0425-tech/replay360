@@ -2,6 +2,23 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.14.0-m2.7] — Milestone: One Continuous Recording → 3-Serve Coaching Session, Unified Coaching Hierarchy & Aspect-Preserving Practice Recap
+
+### Commit 1 (`150649f`) — Coaching Evidence Hierarchy, Async Override Race Guard & Zverev Lesson Consistency
+- **Unified Evidence Priority (`src/coaching/evidenceInterpreter.ts`, `tests/evidenceInterpreter.test.ts`):** Enforced strict priority order (`describeServeEvidence`): analysis/decoding failures → missing/unreliable body checkpoints (never hidden by `unknown` or `slow_motion` recording speed) → frame-resolution order (`"I can see both moments, but I can’t tell which came first at this frame rate."`) → recording-speed caveat on real-world milliseconds. Fixed manual-correction descriptions so marking one moment on a cropped clip never claims the camera verified the missing joint.
+- **Race-Safe Manual Corrections (`src/App.tsx`, `tests/overrideRace.test.tsx`):** Guarded `handleOverrideEvent` async thumbnail extraction with a monotonic per-slot edit sequence (`overrideEditSeqRef`), `activeRunIdRef`, `analysisId`, `objectUrl`, and `origin === 'user_adjusted'` across primary review, 3-serve slots, and comparison clips.
+- **Zverev Lesson Order & Speed Consistency (`src/analysis/viewingDemoConfig.ts`, `src/components/WatchZverevScreen.tsx`, `tests/watchZverevPlayer.test.tsx`):** Added shared frame-spacing-aware `resolveLessonOrder` and rejected reversed `reviewedOrder` or conflicting `recordingSpeed` / `isSlowMotion` flags.
+
+### Commit 2 (`6516433`) — One Continuous Recording → 3-Serve Filmstrip Selector & Sequential Batch Analysis
+- **Multi-Serve Filmstrip Picker (`src/analysis/multiServeSelection.ts`, `src/video/frameExtractor.ts`, `src/components/MultiServeSelector.tsx`, `src/components/SetupScreen.tsx`, `tests/multiServeSelection.test.tsx`):** Added **Single serve** vs **Review up to 3 serves from this video** on clips `>= 4.5s`, capped lightweight filmstrip (`<= 12` frames), playhead-anchored **Mark this serve** with immediate looping draft preview, overlap guard (`>= 60%`), numbered slots `1–3` with Move/Remove + **Undo**, and sequential batch analysis (`src/App.tsx`, `src/analysis/pipeline.ts`) reusing the loaded pose model once across all serves with cancel preservation and single-serve failure isolation.
+
+### Commit 3 (`214f693`) & Final Polish — Homepage Framing, 5-Second Practice Set Answer & Aspect-Preserving Practice Recap
+- **Homepage & Filming Guide (`src/components/StartScreen.tsx`, `src/components/FilmingGuide.tsx`, `src/styles/theme.css`):** Enlarged clean interactive SVG silhouette with outside phase toggles (`Tossing hand peak` / `Knees start straightening`), unified framing instruction across all screens (removing `6–8 m` conflict), honest desktop vs. touch `Record a serve` label, 3-tile visual framing comparison (**Good framing** / **Cropped wrist** / **Hidden knees**), and fixed `--accent-lime-dim` + selected recording-speed pill hover specificity.
+- **5-Second Practice Set Coaching (`src/analysis/consistencyAnalyzer.ts`, `src/components/ConsistencyScreen.tsx`, `src/components/ReviewScreen.tsx`):** Led Practice Set with **“Does my serve start the same way each time?”**, plain-English 5-second answer, transparent **Compare the difference** shortcut when spread exceeds frame resolution, **Hand highest** / **Knees start to straighten** toggle, **Next check** card, **See measurements** disclosure, and **Back to my set** navigation.
+- **Aspect-Preserving, Privacy-First Practice Recap (`src/visualization/practiceRecap.ts`, `tests/practiceRecap.test.ts`):** Built pure dynamic-height PNG & text recap engine preserving portrait/landscape aspect ratios, measured word wrapping (zero truncation), athlete frame images **OFF by default**, and explicit error/open-image fallbacks (`126 / 126` tests passing, `0` lint warnings, verified live on `https://rnadav0425-tech.github.io/replay360/`).
+
+---
+
 ## [0.13.0-m2.6] — Milestone: Free Live HTTPS Preview, Strict Lesson Validation, Athlete-First Homepage, Evidence Strip & Code Splitting
 
 ### Added & Fixed

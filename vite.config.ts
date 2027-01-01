@@ -14,7 +14,10 @@ const buildCommit = safeGit('git rev-parse --short HEAD', 'local');
 const buildBranch = safeGit('git rev-parse --abbrev-ref HEAD', 'unknown');
 const buildTime = new Date().toISOString();
 
+const basePath = process.env.VITE_BASE_PATH || '/';
+
 export default defineConfig({
+  base: basePath,
   plugins: [react()],
   define: {
     __REPLAY360_BUILD_COMMIT__: JSON.stringify(buildCommit),

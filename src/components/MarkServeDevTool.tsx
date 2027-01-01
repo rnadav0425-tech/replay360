@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Eye,
+  Film,
   Flag,
   Play,
   RotateCcw,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   VerifiedViewingSegment,
@@ -21,18 +26,27 @@ import {
   type YouTubePlayerFactory,
   type YTPlayerInstance,
 } from '../video/youtubeIframeApi';
+import { releaseVideoObjectUrl } from '../privacy/privacyGuard';
+
+export interface MarkedServePreviewPayload {
+  mode: 'local_file' | 'youtube';
+  segment: VerifiedViewingSegment;
+  /** Temporary blob URL when mode === 'local_file' (never exported to JSON or GitHub) */
+  localObjectUrl?: string;
+  isSlowMotion: boolean;
+}
 
 interface MarkServeDevToolProps {
   clip: ViewingDemoClip;
   playerFactory?: YouTubePlayerFactory;
-  onApplyForPreview: (segment: VerifiedViewingSegment) => void;
+  onApplyForPreview: (payload: MarkedServePreviewPayload) => void;
   onExit: () => void;
 }
 
 function formatSec(sec: number | null): string {
   if (sec === null || !Number.isFinite(sec)) return '—';
   const m = Math.floor(sec / 60);
-  const s = (sec % 60).toFixed(1).padStart(4, '0');
+  const s = (sec % 60).toFixed(2).padStart(5, '0');
   return `${m}:${s}`;
 }
 
@@ -42,6 +56,18 @@ export function MarkServeDevTool({
   onApplyForPreview,
   onExit,
 }: MarkServeDevToolProps) {
+  const [sourceMode, setSourceMode] = useState<'local_file' | 'youtube'>('local_file');
+
+  // Local MP4 file state (never uploaded, never persisted to GitHub or exported JSON)
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const localUrlRef = useRef<string | null>(null);
+  const [localObjectUrl, setLocalObjectUrl] = useState<string | null>(null);
+  const [localDurationSec, setLocalDurationSec] = useState<number | null>(null);
+  const [localIsSlowMotion, setLocalIsSlowMotion] = useState<boolean>(false);
+  const [localFrameStepSec, setLocalFrameStepSec] = useState<number>(1 / 30);
+
+  // YouTube player state
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const previewEndRef = useRef<number | null>(null);
@@ -51,36 +77,130 @@ export function MarkServeDevTool({
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(0);
   const [previewPlaying, setPreviewPlaying] = useState(false);
 
-  const [startSec, setStartSec] = useState<number | null>(clip.verifiedSegment?.startSec ?? null);
-  const [endSec, setEndSec] = useState<number | null>(clip.verifiedSegment?.endSec ?? null);
+  const [startSec, setStartSec] = useState<number | null>(null);
+  const [endSec, setEndSec] = useState<number | null>(null);
 
   const [includeMoment1, setIncludeMoment1] = useState(true);
-  const [moment1Sec, setMoment1Sec] = useState<number | null>(
-    clip.verifiedSegment?.prompts[0]?.timestampSec ?? null,
-  );
-  const [moment1Label, setMoment1Label] = useState(
-    clip.verifiedSegment?.prompts[0]?.label ?? 'Watch the tossing hand',
-  );
+  const [moment1Sec, setMoment1Sec] = useState<number | null>(null);
+  const [moment1Label, setMoment1Label] = useState('Tossing hand');
   const [moment1Note, setMoment1Note] = useState(
-    clip.verifiedSegment?.prompts[0]?.explanation ??
-      'Notice his tossing arm extending smoothly upward in this slow-motion delivery.',
+    'Notice the tossing arm extending smoothly upward before racket drop.',
   );
 
   const [includeMoment2, setIncludeMoment2] = useState(true);
-  const [moment2Sec, setMoment2Sec] = useState<number | null>(
-    clip.verifiedSegment?.prompts[1]?.timestampSec ?? null,
-  );
-  const [moment2Label, setMoment2Label] = useState(
-    clip.verifiedSegment?.prompts[1]?.label ?? 'Watch the knees',
-  );
+  const [moment2Sec, setMoment2Sec] = useState<number | null>(null);
+  const [moment2Label, setMoment2Label] = useState('Knee drive');
   const [moment2Note, setMoment2Note] = useState(
-    clip.verifiedSegment?.prompts[1]?.explanation ??
-      'Notice how his knees load deeply and then drive upward into contact.',
+    'Notice both knees loading deeply and then driving upward into the swing.',
   );
 
   const [copied, setCopied] = useState(false);
 
+  const resetMarks = useCallback(() => {
+    setStartSec(null);
+    setEndSec(null);
+    setMoment1Sec(null);
+    setMoment2Sec(null);
+    setCurrentTimeSec(0);
+    setPreviewPlaying(false);
+    previewEndRef.current = null;
+  }, []);
+
+  // Cleanup blob URL only if tool unmounts without handing it off to preview
+  const handedOffUrlRef = useRef<string | null>(null);
   useEffect(() => {
+    return () => {
+      if (localUrlRef.current && localUrlRef.current !== handedOffUrlRef.current) {
+        releaseVideoObjectUrl(localUrlRef.current);
+        localUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // ==================== LOCAL FILE MODE LIFECYCLE ====================
+  useEffect(() => {
+    if (sourceMode !== 'local_file') return;
+    const video = localVideoRef.current;
+    if (!video || !localObjectUrl) return;
+
+    let frameStepMeasured = false;
+    let lastMediaTime: number | null = null;
+    let rvfcId: number | null = null;
+
+    const onLoadedMetadata = () => {
+      setLocalDurationSec(Number.isFinite(video.duration) ? video.duration : null);
+      setReady(true);
+      setPlayerError(null);
+    };
+
+    const onTimeUpdate = () => {
+      const t = video.currentTime;
+      setCurrentTimeSec(t);
+      if (
+        previewEndRef.current !== null &&
+        !video.paused &&
+        t >= previewEndRef.current - 0.04
+      ) {
+        video.pause();
+        previewEndRef.current = null;
+        setPreviewPlaying(false);
+      }
+    };
+
+    const onPause = () => {
+      setPreviewPlaying(false);
+    };
+
+    const onError = () => {
+      setReady(false);
+      setPlayerError('Could not decode this local video file. Please choose an MP4 or WebM file.');
+    };
+
+    // Estimate actual frame step from requestVideoFrameCallback when supported
+    const rvfcVideo = video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+    const trackFrameStep = (_now: number, meta: { mediaTime: number }) => {
+      if (!frameStepMeasured && lastMediaTime !== null) {
+        const dt = meta.mediaTime - lastMediaTime;
+        if (dt > 0.005 && dt < 0.1) {
+          setLocalFrameStepSec(dt);
+          frameStepMeasured = true;
+        }
+      }
+      lastMediaTime = meta.mediaTime;
+      if (!frameStepMeasured && rvfcVideo.requestVideoFrameCallback) {
+        rvfcId = rvfcVideo.requestVideoFrameCallback(trackFrameStep);
+      }
+    };
+    if (rvfcVideo.requestVideoFrameCallback) {
+      rvfcId = rvfcVideo.requestVideoFrameCallback(trackFrameStep);
+    }
+
+    video.addEventListener('loadedmetadata', onLoadedMetadata);
+    video.addEventListener('timeupdate', onTimeUpdate);
+    video.addEventListener('pause', onPause);
+    video.addEventListener('error', onError);
+    if (video.readyState >= 1) {
+      onLoadedMetadata();
+    }
+
+    return () => {
+      if (rvfcId !== null && rvfcVideo.cancelVideoFrameCallback) {
+        rvfcVideo.cancelVideoFrameCallback(rvfcId);
+      }
+      video.removeEventListener('loadedmetadata', onLoadedMetadata);
+      video.removeEventListener('timeupdate', onTimeUpdate);
+      video.removeEventListener('pause', onPause);
+      video.removeEventListener('error', onError);
+    };
+  }, [sourceMode, localObjectUrl]);
+
+  // ==================== YOUTUBE MODE LIFECYCLE ====================
+  useEffect(() => {
+    if (sourceMode !== 'youtube') return;
+
     let cancelled = false;
     let pollId: number | null = null;
 
@@ -172,15 +292,84 @@ export function MarkServeDevTool({
       cancelled = true;
       if (pollId !== null) window.clearInterval(pollId);
       try {
+        playerRef.current?.stopVideo?.();
+        playerRef.current?.pauseVideo();
         playerRef.current?.destroy();
       } catch {
         // Ignore destroy failure
       }
       playerRef.current = null;
     };
-  }, [clip.youtubeVideoId, playerFactory]);
+  }, [sourceMode, clip.youtubeVideoId, playerFactory]);
+
+  const handleSelectLocalFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (localUrlRef.current) {
+      releaseVideoObjectUrl(localUrlRef.current);
+      localUrlRef.current = null;
+    }
+    const url = URL.createObjectURL(file);
+    localUrlRef.current = url;
+    handedOffUrlRef.current = null;
+    setLocalObjectUrl(url);
+    setLocalDurationSec(null);
+    setReady(false);
+    setPlayerError(null);
+    resetMarks();
+  };
+
+  const handleClearLocalFile = () => {
+    const video = localVideoRef.current;
+    if (video) {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    if (localUrlRef.current) {
+      releaseVideoObjectUrl(localUrlRef.current);
+      localUrlRef.current = null;
+    }
+    handedOffUrlRef.current = null;
+    setLocalObjectUrl(null);
+    setLocalDurationSec(null);
+    setReady(false);
+    setPlayerError(null);
+    resetMarks();
+  };
+
+  const handleSwitchMode = (nextMode: 'local_file' | 'youtube') => {
+    if (nextMode === sourceMode) return;
+    setReady(false);
+    setPlayerError(null);
+    resetMarks();
+    setSourceMode(nextMode);
+  };
+
+  const handleStepFrame = (direction: -1 | 1) => {
+    if (sourceMode !== 'local_file') return;
+    const video = localVideoRef.current;
+    if (!video || !ready) return;
+    video.pause();
+    const maxDur = Number.isFinite(video.duration) ? video.duration : Number.MAX_SAFE_INTEGER;
+    const next = Math.max(0, Math.min(maxDur, video.currentTime + direction * localFrameStepSec));
+    video.currentTime = next;
+    setCurrentTimeSec(next);
+  };
 
   const readLiveTime = useCallback((): number => {
+    if (sourceMode === 'local_file') {
+      const t = localVideoRef.current?.currentTime ?? currentTimeSec;
+      const rounded = Math.round(t * 100) / 100;
+      setCurrentTimeSec(rounded);
+      return rounded;
+    }
     try {
       const t = playerRef.current?.getCurrentTime();
       if (typeof t === 'number' && Number.isFinite(t)) {
@@ -192,9 +381,16 @@ export function MarkServeDevTool({
       // Fall back to last known time
     }
     return Math.round(currentTimeSec * 10) / 10;
-  }, [currentTimeSec]);
+  }, [sourceMode, currentTimeSec]);
 
-  const validRange = startSec !== null && endSec !== null && endSec > startSec + 0.5;
+  const validRange =
+    startSec !== null &&
+    endSec !== null &&
+    endSec > startSec + 0.25 &&
+    (sourceMode !== 'local_file' || localDurationSec === null || endSec <= localDurationSec + 0.25);
+
+  const activeSourceKey =
+    sourceMode === 'local_file' ? 'local:temp-preview' : `youtube:${clip.youtubeVideoId}`;
 
   const buildVerifiedSegment = (): VerifiedViewingSegment | null => {
     if (!validRange || startSec === null || endSec === null) return null;
@@ -202,7 +398,7 @@ export function MarkServeDevTool({
     if (includeMoment1 && moment1Sec !== null && moment1Sec >= startSec && moment1Sec <= endSec) {
       prompts.push({
         id: 'tossing_hand',
-        label: moment1Label.trim() || 'Watch the tossing hand',
+        label: moment1Label.trim() || 'Tossing hand',
         timestampSec: moment1Sec,
         explanation: moment1Note.trim(),
       });
@@ -210,34 +406,61 @@ export function MarkServeDevTool({
     if (includeMoment2 && moment2Sec !== null && moment2Sec >= startSec && moment2Sec <= endSec) {
       prompts.push({
         id: 'knees',
-        label: moment2Label.trim() || 'Watch the knees',
+        label: moment2Label.trim() || 'Knee drive',
         timestampSec: moment2Sec,
         explanation: moment2Note.trim(),
       });
     }
-    return { startSec, endSec, prompts };
+    return {
+      sourceKey: activeSourceKey,
+      startSec,
+      endSec,
+      prompts,
+    };
   };
 
   const builtSegment = buildVerifiedSegment();
+
+  // Sanitized export config: NEVER includes local filenames, file paths, or browser blob: URLs
   const configJson = builtSegment
     ? JSON.stringify(
         {
-          youtubeVideoId: clip.youtubeVideoId,
-          verifiedSegment: builtSegment,
+          verifiedSegment: {
+            sourceKey:
+              sourceMode === 'local_file'
+                ? 'native:<REPLACE_WITH_APPROVED_MEDIA_URL>'
+                : builtSegment.sourceKey,
+            startSec: builtSegment.startSec,
+            endSec: builtSegment.endSec,
+            prompts: builtSegment.prompts,
+          },
         },
         null,
         2,
       )
     : null;
 
-  const handlePreviewSelection = (customStart?: number) => {
-    if (!ready || !playerRef.current || !validRange || startSec === null || endSec === null) return;
-    const targetStart = customStart ?? startSec;
+  const handlePreviewSelection = () => {
+    if (!ready || !validRange || startSec === null || endSec === null) return;
     previewEndRef.current = endSec;
     setPreviewPlaying(true);
+
+    if (sourceMode === 'local_file') {
+      const video = localVideoRef.current;
+      if (!video) return;
+      video.currentTime = startSec;
+      setCurrentTimeSec(startSec);
+      const p = video.play();
+      if (p) {
+        p.catch(() => setPreviewPlaying(false));
+      }
+      return;
+    }
+
+    if (!playerRef.current) return;
     playerRef.current.loadVideoById({
       videoId: clip.youtubeVideoId,
-      startSeconds: targetStart,
+      startSeconds: startSec,
       endSeconds: endSec,
     });
   };
@@ -249,7 +472,26 @@ export function MarkServeDevTool({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2200);
     } catch {
-      // Clipboard fallback: user can select text directly from the preview box
+      // Clipboard fallback: text remains selectable in preview pre
+    }
+  };
+
+  const handleApplyPreview = () => {
+    if (!builtSegment) return;
+    if (sourceMode === 'local_file' && localObjectUrl) {
+      handedOffUrlRef.current = localObjectUrl;
+      onApplyForPreview({
+        mode: 'local_file',
+        segment: builtSegment,
+        localObjectUrl,
+        isSlowMotion: localIsSlowMotion,
+      });
+    } else {
+      onApplyForPreview({
+        mode: 'youtube',
+        segment: builtSegment,
+        isSlowMotion: clip.isSlowMotion,
+      });
     }
   };
 
@@ -260,16 +502,94 @@ export function MarkServeDevTool({
           <ArrowLeft size={14} />
           <span>Exit dev tool</span>
         </button>
-        <span className="badge badge-lime">Private Dev Tool · Mark this serve</span>
-        <span id="mark-serve-clock" className="badge mono">
-          Current time: {formatSec(currentTimeSec)}
-        </span>
+
+        <div className="watch-demo-badges">
+          <span className="badge badge-lime">Private Local Dev Tool · Mark this serve</span>
+          <span id="mark-serve-clock" className="badge mono">
+            Time: {formatSec(currentTimeSec)}
+          </span>
+        </div>
+
+        <div className="mark-mode-tabs" role="tablist" aria-label="Calibration source">
+          <button
+            id="btn-mark-source-local"
+            type="button"
+            role="tab"
+            aria-selected={sourceMode === 'local_file'}
+            className="btn btn-sm"
+            data-active={sourceMode === 'local_file'}
+            onClick={() => handleSwitchMode('local_file')}
+          >
+            <Film size={13} />
+            <span>Local MP4</span>
+          </button>
+          <button
+            id="btn-mark-source-youtube"
+            type="button"
+            role="tab"
+            aria-selected={sourceMode === 'youtube'}
+            className="btn btn-sm"
+            data-active={sourceMode === 'youtube'}
+            onClick={() => handleSwitchMode('youtube')}
+          >
+            <span>YouTube</span>
+          </button>
+        </div>
       </div>
+
+      {sourceMode === 'local_file' && (
+        <div id="mark-local-privacy-notice" className="alert-box" role="status">
+          <span>
+            <strong>Temporary local preview only:</strong> Files opened here stay in your browser
+            memory, are never uploaded, and are never added to GitHub or exported configurations.
+          </span>
+        </div>
+      )}
 
       <div className="watch-demo-layout">
         <section className="watch-demo-stage">
           <div className="watch-demo-player-frame">
-            <div ref={hostRef} id="mark-serve-youtube-host" className="watch-demo-iframe" />
+            {sourceMode === 'local_file' ? (
+              localObjectUrl ? (
+                <video
+                  ref={localVideoRef}
+                  id="mark-serve-local-video"
+                  className="watch-demo-iframe"
+                  src={localObjectUrl}
+                  controls
+                  playsInline
+                  preload="metadata"
+                />
+              ) : (
+                <div className="watch-demo-fallback">
+                  <Film size={28} style={{ color: 'var(--accent-lime)' }} />
+                  <h2 className="watch-demo-fallback-title">Choose an authorized MP4 on this device</h2>
+                  <p className="watch-demo-fallback-desc">
+                    Play it inline, step frame by frame, mark the first serve and two visible
+                    moments, and preview it inside the Replay 360 demo screen without editing code.
+                  </p>
+                  <button
+                    id="btn-mark-choose-local"
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Upload size={15} />
+                    <span>Choose local MP4</span>
+                  </button>
+                </div>
+              )
+            ) : (
+              <div ref={hostRef} id="mark-serve-youtube-host" className="watch-demo-iframe" />
+            )}
+            <input
+              ref={fileInputRef}
+              id="input-mark-local-file"
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,.mp4,.mov,.webm"
+              style={{ display: 'none' }}
+              onChange={handleSelectLocalFile}
+            />
           </div>
 
           {playerError && (
@@ -281,6 +601,33 @@ export function MarkServeDevTool({
 
           <div className="watch-demo-controls-bar">
             <div className="watch-demo-controls-left">
+              {sourceMode === 'local_file' && localObjectUrl && (
+                <>
+                  <button
+                    id="btn-mark-step-back"
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!ready}
+                    onClick={() => handleStepFrame(-1)}
+                    aria-label="Previous frame"
+                  >
+                    <ChevronLeft size={14} />
+                    <span>-1 frame</span>
+                  </button>
+                  <button
+                    id="btn-mark-step-forward"
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!ready}
+                    onClick={() => handleStepFrame(1)}
+                    aria-label="Next frame"
+                  >
+                    <span>+1 frame</span>
+                    <ChevronRight size={14} />
+                  </button>
+                </>
+              )}
+
               <button
                 id="btn-mark-start"
                 type="button"
@@ -289,7 +636,7 @@ export function MarkServeDevTool({
                 onClick={() => setStartSec(readLiveTime())}
               >
                 <Flag size={13} />
-                <span>Mark first-serve start ({formatSec(startSec)})</span>
+                <span>Mark start ({formatSec(startSec)})</span>
               </button>
               <button
                 id="btn-mark-end"
@@ -299,20 +646,34 @@ export function MarkServeDevTool({
                 onClick={() => setEndSec(readLiveTime())}
               >
                 <Flag size={13} />
-                <span>Mark first-serve end ({formatSec(endSec)})</span>
+                <span>Mark end ({formatSec(endSec)})</span>
               </button>
             </div>
 
-            <button
-              id="btn-preview-marked"
-              type="button"
-              className="btn btn-sm"
-              disabled={!ready || !validRange}
-              onClick={() => handlePreviewSelection()}
-            >
-              {previewPlaying ? <RotateCcw size={13} /> : <Play size={13} />}
-              <span>{previewPlaying ? 'Replay selection' : 'Preview marked first serve'}</span>
-            </button>
+            <div className="watch-demo-controls-left">
+              <button
+                id="btn-preview-marked"
+                type="button"
+                className="btn btn-sm"
+                disabled={!ready || !validRange}
+                onClick={handlePreviewSelection}
+              >
+                {previewPlaying ? <RotateCcw size={13} /> : <Play size={13} />}
+                <span>{previewPlaying ? 'Replay selection' : 'Preview selection'}</span>
+              </button>
+
+              {sourceMode === 'local_file' && localObjectUrl && (
+                <button
+                  id="btn-mark-clear-file"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleClearLocalFile}
+                >
+                  <Trash2 size={13} />
+                  <span>Clear file</span>
+                </button>
+              )}
+            </div>
           </div>
         </section>
 
@@ -322,15 +683,22 @@ export function MarkServeDevTool({
               Mark Alexander Zverev’s 1st serve
             </h1>
             <p className="finding-sub">
-              1. Play the YouTube clip and pause just before Zverev’s 1st serve starts → tap{' '}
-              <strong>Mark first-serve start</strong>.
-              <br />
-              2. Pause right after his landing (before the kick serve) → tap{' '}
-              <strong>Mark first-serve end</strong>.
-              <br />
-              3. Optionally mark two visible moments, tap <strong>Preview</strong>, then copy the
-              config with one click.
+              Pause just before preparation → tap <strong>Mark start</strong>. Pause after landing
+              → tap <strong>Mark end</strong>. Optionally mark two visible moments, preview the
+              selection, then test it inside the Replay 360 demo screen or copy verified settings.
             </p>
+
+            {sourceMode === 'local_file' && (
+              <label className="mark-moment-toggle" style={{ fontSize: 12.5 }}>
+                <input
+                  id="checkbox-mark-slowmo"
+                  type="checkbox"
+                  checked={localIsSlowMotion}
+                  onChange={(e) => setLocalIsSlowMotion(e.target.checked)}
+                />
+                <span>Clip is already slowed down (label as Slow motion)</span>
+              </label>
+            )}
 
             {/* Optional Moment 1 */}
             <div className="mark-moment-box">
@@ -361,7 +729,7 @@ export function MarkServeDevTool({
                     className="mark-text-input"
                     value={moment1Label}
                     onChange={(e) => setMoment1Label(e.target.value)}
-                    placeholder="Button label (e.g. Watch the tossing hand)"
+                    placeholder="Short label (e.g. Tossing hand)"
                   />
                   <textarea
                     id="input-moment-1-note"
@@ -369,7 +737,7 @@ export function MarkServeDevTool({
                     rows={2}
                     value={moment1Note}
                     onChange={(e) => setMoment1Note(e.target.value)}
-                    placeholder="Short description of what is visible"
+                    placeholder="One plain-English visible detail"
                   />
                 </>
               )}
@@ -404,7 +772,7 @@ export function MarkServeDevTool({
                     className="mark-text-input"
                     value={moment2Label}
                     onChange={(e) => setMoment2Label(e.target.value)}
-                    placeholder="Button label (e.g. Watch the knees)"
+                    placeholder="Short label (e.g. Knee drive)"
                   />
                   <textarea
                     id="input-moment-2-note"
@@ -412,7 +780,7 @@ export function MarkServeDevTool({
                     rows={2}
                     value={moment2Note}
                     onChange={(e) => setMoment2Note(e.target.value)}
-                    placeholder="Short description of what is visible"
+                    placeholder="One plain-English visible detail"
                   />
                 </>
               )}
@@ -426,27 +794,26 @@ export function MarkServeDevTool({
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <button
-                id="btn-copy-marked-config"
+                id="btn-apply-marked-session"
                 type="button"
                 className="btn btn-primary"
+                disabled={!builtSegment}
+                onClick={handleApplyPreview}
+              >
+                <Eye size={15} />
+                <span>Use for this preview</span>
+              </button>
+
+              <button
+                id="btn-copy-marked-config"
+                type="button"
+                className="btn btn-secondary-lime"
                 disabled={!configJson}
                 onClick={handleCopyConfig}
               >
                 {copied ? <Check size={15} /> : <Copy size={15} />}
-                <span>{copied ? 'Configuration copied!' : 'Copy configuration'}</span>
+                <span>{copied ? 'Verified settings copied!' : 'Copy verified settings'}</span>
               </button>
-
-              {builtSegment && (
-                <button
-                  id="btn-apply-marked-session"
-                  type="button"
-                  className="btn btn-secondary-lime"
-                  onClick={() => onApplyForPreview(builtSegment)}
-                >
-                  <Eye size={15} />
-                  <span>Test in Replay360 demo now</span>
-                </button>
-              )}
             </div>
           </section>
         </aside>

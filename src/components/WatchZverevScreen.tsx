@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Loader2,
   Lock,
@@ -11,6 +13,10 @@ import {
 } from 'lucide-react';
 import {
   buildYouTubeWatchUrl,
+  getClipSourceKey,
+  resolveDemoSourceOrder,
+  validateVerifiedSegment,
+  type DemoPlaybackSource,
   type ViewingDemoClip,
   type ViewingDemoPrompt,
 } from '../analysis/viewingDemoConfig';
@@ -36,9 +42,11 @@ interface WatchZverevScreenProps {
   clip: ViewingDemoClip;
   /** Optional override for QA/testing the unavailable fallback cleanly */
   simulateUnavailable?: boolean;
+  /** Optional source order override used by automated tests (e.g. ['youtube', 'native']) */
+  preferSourceOrder?: DemoPlaybackSource[];
   /** Optional YouTube player factory override used by automated tests */
   playerFactory?: YouTubePlayerFactory;
-  /** Optional API initialization timeout in ms (defaults to 10000) */
+  /** Optional startup/metadata timeout in ms (defaults to 10000) */
   initTimeoutMs?: number;
   /** Optional playback confirmation watchdog in ms (defaults to 4500) */
   playbackWatchdogMs?: number;
@@ -55,9 +63,25 @@ function formatClock(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function describeNativeMediaError(code?: number): string {
+  switch (code) {
+    case 1:
+      return 'Video loading was interrupted before playback could finish.';
+    case 2:
+      return 'A network error interrupted loading the video file.';
+    case 3:
+      return 'This browser could not decode the video stream.';
+    case 4:
+      return 'The video URL is unreachable, unsupported, or not a valid playable video file.';
+    default:
+      return 'Could not load the video file in this browser.';
+  }
+}
+
 export function WatchZverevScreen({
   clip,
   simulateUnavailable = false,
+  preferSourceOrder,
   playerFactory,
   initTimeoutMs = 10_000,
   playbackWatchdogMs = 4_500,
@@ -65,11 +89,19 @@ export function WatchZverevScreen({
   onSelectOwnFile,
   onBackHome,
 }: WatchZverevScreenProps) {
+  const sourceOrder = useMemo<DemoPlaybackSource[]>(() => {
+    if (preferSourceOrder && preferSourceOrder.length > 0) {
+      return preferSourceOrder;
+    }
+    return resolveDemoSourceOrder(clip);
+  }, [preferSourceOrder, clip]);
+
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const nativeVideoRef = useRef<HTMLVideoElement | null>(null);
   const ownFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const attemptIdRef = useRef<number>(0);
   const watchdogTimerRef = useRef<number | null>(null);
   const pollIntervalRef = useRef<number | null>(null);
   const playbackBaselineRef = useRef<number>(0);
@@ -82,8 +114,17 @@ export function WatchZverevScreen({
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('simulateDemoUnavailable') === '1';
 
-  const isNativeVideo = Boolean(clip.nativeVideoUrl);
-  const verifiedSegment = clip.verifiedSegment;
+  const [sourceIndex, setSourceIndex] = useState<number>(0);
+  const activeSource: DemoPlaybackSource = sourceOrder[sourceIndex] ?? sourceOrder[0] ?? 'youtube';
+  const isNativeVideo = activeSource === 'native';
+
+  const [mediaDurationSec, setMediaDurationSec] = useState<number | null>(null);
+
+  const expectedSourceKey = getClipSourceKey(clip, activeSource);
+  const verifiedSegment = useMemo(
+    () => validateVerifiedSegment(clip.verifiedSegment, expectedSourceKey, mediaDurationSec),
+    [clip.verifiedSegment, expectedSourceKey, mediaDurationSec],
+  );
 
   const [playerState, setPlayerState] = useState<DemoPlayerState>(
     simulateUnavailable || queryUnavailable ? 'unavailable' : 'loading',
@@ -93,6 +134,7 @@ export function WatchZverevScreen({
       ? 'Embedded playback is unavailable in this preview session.'
       : null,
   );
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState<number>(0);
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(verifiedSegment?.startSec ?? 0);
   const [playbackConfirmed, setPlaybackConfirmed] = useState<boolean>(false);
@@ -100,6 +142,7 @@ export function WatchZverevScreen({
   const [externalTargetSec, setExternalTargetSec] = useState<number | null>(
     verifiedSegment?.startSec ?? null,
   );
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
 
   const clearTimers = useCallback(() => {
     if (watchdogTimerRef.current !== null) {
@@ -112,6 +155,50 @@ export function WatchZverevScreen({
     }
   }, []);
 
+  const failOrSwitchSource = useCallback(
+    (reason: string, myAttemptId: number) => {
+      if (attemptIdRef.current !== myAttemptId) return;
+      clearTimers();
+      userRequestedPlaybackRef.current = false;
+      playbackConfirmedRef.current = false;
+      setPlaybackConfirmed(false);
+
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.stopVideo?.();
+          ytPlayerRef.current.pauseVideo();
+          ytPlayerRef.current.destroy();
+        } catch {
+          // Ignore teardown errors
+        }
+        ytPlayerRef.current = null;
+      }
+      if (ytContainerRef.current) {
+        ytContainerRef.current.innerHTML = '';
+      }
+
+      // If another delivery source is configured (e.g., approved native clip when YouTube fails), switch automatically
+      const nextIdx = sourceIndex + 1;
+      if (nextIdx < sourceOrder.length) {
+        const nextSource = sourceOrder[nextIdx];
+        setFallbackNotice(
+          nextSource === 'native'
+            ? 'YouTube playback was unavailable here, so Replay 360 switched to the approved native video player.'
+            : 'The native video stream was unavailable, so Replay 360 switched to the official YouTube player.',
+        );
+        setErrorReason(null);
+        setMediaDurationSec(null);
+        setPlayerState('loading');
+        setSourceIndex(nextIdx);
+        return;
+      }
+
+      setErrorReason(reason);
+      setPlayerState('unavailable');
+    },
+    [clearTimers, sourceIndex, sourceOrder],
+  );
+
   const stopBoundedPlaybackIfReached = useCallback(
     (timeSec: number): boolean => {
       if (!verifiedSegment) return false;
@@ -119,7 +206,7 @@ export function WatchZverevScreen({
         if (timeSec < verifiedSegment.endSec - 0.25) {
           awaitingSeekResetRef.current = false;
         } else {
-          // Ignore stale end-of-segment timestamp momentarily reported before loadVideoById seeks back
+          // Ignore stale end-of-segment timestamp momentarily reported before seek/loadVideoById settles
           return false;
         }
       }
@@ -151,7 +238,7 @@ export function WatchZverevScreen({
   );
 
   const armPlaybackWatchdog = useCallback(
-    (baselineSec: number) => {
+    (baselineSec: number, myAttemptId: number) => {
       if (watchdogTimerRef.current !== null) {
         window.clearTimeout(watchdogTimerRef.current);
       }
@@ -162,32 +249,34 @@ export function WatchZverevScreen({
 
       watchdogTimerRef.current = window.setTimeout(() => {
         watchdogTimerRef.current = null;
+        if (attemptIdRef.current !== myAttemptId) return;
         if (!userRequestedPlaybackRef.current || playbackConfirmedRef.current) return;
 
-        // Inspect live player state + clock to distinguish blocked autoplay (needs tap) from stalled/unavailable
-        let liveTime = baselineSec;
-        let rawState = ytRawStateRef.current;
         if (isNativeVideo) {
           const v = nativeVideoRef.current;
-          liveTime = v ? v.currentTime : baselineSec;
+          const liveTime = v ? v.currentTime : baselineSec;
           if (v && !v.paused && liveTime > baselineSec + 0.05) {
             playbackConfirmedRef.current = true;
             setPlaybackConfirmed(true);
             setPlayerState('playing');
             return;
           }
-          setPlayerState('needs_tap');
+          failOrSwitchSource(
+            'Playback stalled and the video clock did not advance.',
+            myAttemptId,
+          );
           return;
         }
 
+        let liveTime = baselineSec;
+        let rawState = ytRawStateRef.current;
         try {
           if (ytPlayerRef.current) {
             liveTime = ytPlayerRef.current.getCurrentTime();
             rawState = ytPlayerRef.current.getPlayerState();
           }
         } catch {
-          setErrorReason('The embedded YouTube player stopped responding.');
-          setPlayerState('unavailable');
+          failOrSwitchSource('The embedded YouTube player stopped responding.', myAttemptId);
           return;
         }
 
@@ -203,16 +292,16 @@ export function WatchZverevScreen({
           rawState === YT_PLAYER_STATE.CUED ||
           rawState === YT_PLAYER_STATE.PAUSED
         ) {
-          // Browser blocked programmatic playback — prompt visitor for one clear Play tap
           setPlayerState('needs_tap');
         } else {
-          // Stuck loading/buffering or player never advanced clock
-          setErrorReason('Playback did not start in the embedded YouTube player.');
-          setPlayerState('unavailable');
+          failOrSwitchSource(
+            'Playback did not start and the video clock did not advance in the embedded YouTube player.',
+            myAttemptId,
+          );
         }
       }, playbackWatchdogMs);
     },
-    [isNativeVideo, playbackWatchdogMs],
+    [isNativeVideo, playbackWatchdogMs, failOrSwitchSource],
   );
 
   // ==================== OFFICIAL YOUTUBE IFRAME PLAYER API LIFECYCLE ====================
@@ -220,20 +309,20 @@ export function WatchZverevScreen({
     if (isNativeVideo) return;
     if (simulateUnavailable || queryUnavailable) return;
 
-    let cancelled = false;
+    const containerEl = ytContainerRef.current;
+    const myAttemptId = ++attemptIdRef.current;
     let readyTimer: number | null = null;
     clearTimers();
 
     const mountPlayer = async () => {
-      const container = ytContainerRef.current;
-      if (!container) return;
+      if (!containerEl) return;
 
-      container.innerHTML = '';
+      containerEl.innerHTML = '';
       const mountNode = document.createElement('div');
       mountNode.id = 'zverev-yt-player-mount';
       mountNode.style.width = '100%';
       mountNode.style.height = '100%';
-      container.appendChild(mountNode);
+      containerEl.appendChild(mountNode);
 
       const origin =
         typeof window !== 'undefined' && window.location.origin.startsWith('http')
@@ -254,11 +343,12 @@ export function WatchZverevScreen({
         playerVars.end = Math.ceil(verifiedSegment.endSec);
       }
 
-      // Guard against YouTube creating an iframe that never fires onReady
       readyTimer = window.setTimeout(() => {
-        if (cancelled) return;
-        setErrorReason('The embedded YouTube player did not become ready in time.');
-        setPlayerState('unavailable');
+        if (attemptIdRef.current !== myAttemptId) return;
+        failOrSwitchSource(
+          'The embedded YouTube player did not become ready in time.',
+          myAttemptId,
+        );
       }, initTimeoutMs);
 
       const options: YTPlayerCreateOptions = {
@@ -269,19 +359,26 @@ export function WatchZverevScreen({
         playerVars,
         events: {
           onReady: ({ target }) => {
-            if (cancelled) return;
+            if (attemptIdRef.current !== myAttemptId) return;
             if (readyTimer !== null) {
               window.clearTimeout(readyTimer);
               readyTimer = null;
             }
             ytPlayerRef.current = target;
             ytRawStateRef.current = YT_PLAYER_STATE.CUED;
+            try {
+              const dur = target.getDuration();
+              if (Number.isFinite(dur) && dur > 0) {
+                setMediaDurationSec(dur);
+              }
+            } catch {
+              // Ignore duration read error
+            }
             setErrorReason(null);
             setPlayerState('ready');
 
-            // Start clock polling to confirm actual clock advancement AND independently enforce verifiedSegment.endSec
             pollIntervalRef.current = window.setInterval(() => {
-              if (cancelled || !ytPlayerRef.current) return;
+              if (attemptIdRef.current !== myAttemptId || !ytPlayerRef.current) return;
               try {
                 const t = ytPlayerRef.current.getCurrentTime();
                 const st = ytPlayerRef.current.getPlayerState();
@@ -307,7 +404,7 @@ export function WatchZverevScreen({
             }, pollIntervalMs);
           },
           onStateChange: ({ target, data }) => {
-            if (cancelled) return;
+            if (attemptIdRef.current !== myAttemptId) return;
             ytRawStateRef.current = data;
             let t = 0;
             try {
@@ -319,10 +416,19 @@ export function WatchZverevScreen({
               setCurrentTimeSec(t);
             }
 
+            if (data === YT_PLAYER_STATE.BUFFERING) {
+              // If the visitor pressed the embedded player's OWN Play button, apply the exact same non-advancing clock watchdog
+              if (!userRequestedPlaybackRef.current && !playbackConfirmedRef.current) {
+                armPlaybackWatchdog(t, myAttemptId);
+              }
+              return;
+            }
+
             if (data === YT_PLAYER_STATE.PLAYING) {
               if (stopBoundedPlaybackIfReached(t)) return;
-              if (!userRequestedPlaybackRef.current) {
-                playbackBaselineRef.current = t;
+              if (!userRequestedPlaybackRef.current && !playbackConfirmedRef.current) {
+                // Embedded player's own Play button was pressed: confirm actual clock advancement
+                armPlaybackWatchdog(t, myAttemptId);
               }
               if (t > playbackBaselineRef.current + 0.05) {
                 playbackConfirmedRef.current = true;
@@ -333,7 +439,6 @@ export function WatchZverevScreen({
                 }
                 setPlayerState('playing');
               } else {
-                // Stay attentive until clock genuinely advances
                 setPlayerState('playing');
               }
             } else if (data === YT_PLAYER_STATE.PAUSED) {
@@ -352,26 +457,12 @@ export function WatchZverevScreen({
             }
           },
           onError: ({ data }) => {
-            if (cancelled) return;
+            if (attemptIdRef.current !== myAttemptId) return;
             if (readyTimer !== null) {
               window.clearTimeout(readyTimer);
               readyTimer = null;
             }
-            clearTimers();
-            userRequestedPlaybackRef.current = false;
-            if (ytPlayerRef.current) {
-              try {
-                ytPlayerRef.current.destroy();
-              } catch {
-                // Ignore destroy error
-              }
-              ytPlayerRef.current = null;
-            }
-            if (ytContainerRef.current) {
-              ytContainerRef.current.innerHTML = '';
-            }
-            setErrorReason(describeYouTubeErrorCode(data));
-            setPlayerState('unavailable');
+            failOrSwitchSource(describeYouTubeErrorCode(data), myAttemptId);
           },
         },
       };
@@ -380,8 +471,10 @@ export function WatchZverevScreen({
         const instance = playerFactory
           ? playerFactory(mountNode, options)
           : await createOfficialYouTubePlayer(mountNode, options, initTimeoutMs);
-        if (cancelled) {
+        if (attemptIdRef.current !== myAttemptId) {
           try {
+            instance.stopVideo?.();
+            instance.pauseVideo();
             instance.destroy();
           } catch {
             // Ignore cleanup failure
@@ -390,36 +483,39 @@ export function WatchZverevScreen({
         }
         ytPlayerRef.current = instance;
       } catch (err) {
-        if (cancelled) return;
+        if (attemptIdRef.current !== myAttemptId) return;
         if (readyTimer !== null) {
           window.clearTimeout(readyTimer);
           readyTimer = null;
         }
-        clearTimers();
         const msg =
           err instanceof Error
             ? err.message
             : 'Could not initialize the embedded YouTube player.';
-        setErrorReason(msg);
-        setPlayerState('unavailable');
+        failOrSwitchSource(msg, myAttemptId);
       }
     };
 
     void mountPlayer();
 
     return () => {
-      cancelled = true;
+      attemptIdRef.current += 1;
       if (readyTimer !== null) {
         window.clearTimeout(readyTimer);
       }
       clearTimers();
       if (ytPlayerRef.current) {
         try {
+          ytPlayerRef.current.stopVideo?.();
+          ytPlayerRef.current.pauseVideo();
           ytPlayerRef.current.destroy();
         } catch {
           // Ignore destroy failure
         }
         ytPlayerRef.current = null;
+      }
+      if (containerEl) {
+        containerEl.innerHTML = '';
       }
     };
   }, [
@@ -434,26 +530,51 @@ export function WatchZverevScreen({
     retryNonce,
     clearTimers,
     stopBoundedPlaybackIfReached,
+    armPlaybackWatchdog,
+    failOrSwitchSource,
   ]);
 
-  // ==================== OPTIONAL NATIVE INLINE VIDEO LIFECYCLE ====================
+  // ==================== APPROVED NATIVE INLINE VIDEO LIFECYCLE ====================
   useEffect(() => {
     if (!isNativeVideo) return;
     if (simulateUnavailable || queryUnavailable) return;
 
+    const myAttemptId = ++attemptIdRef.current;
+    clearTimers();
+
     const el = nativeVideoRef.current;
     if (!el) return;
 
+    let metadataLoaded = false;
+
+    // Explicit startup timeout so unreachable URLs / stalled metadata never spin forever
+    const startupTimer = window.setTimeout(() => {
+      if (attemptIdRef.current !== myAttemptId || metadataLoaded) return;
+      failOrSwitchSource(
+        'The video timed out before loading. The host may be unreachable or offline.',
+        myAttemptId,
+      );
+    }, initTimeoutMs);
+
     const onLoadedMetadata = () => {
-      if (verifiedSegment) {
-        el.currentTime = verifiedSegment.startSec;
-        setCurrentTimeSec(verifiedSegment.startSec);
+      if (attemptIdRef.current !== myAttemptId) return;
+      metadataLoaded = true;
+      window.clearTimeout(startupTimer);
+
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
+      setMediaDurationSec(dur);
+
+      const validated = validateVerifiedSegment(clip.verifiedSegment, expectedSourceKey, dur);
+      if (validated) {
+        el.currentTime = validated.startSec;
+        setCurrentTimeSec(validated.startSec);
       }
       setErrorReason(null);
       setPlayerState('ready');
     };
 
     const onTimeUpdate = () => {
+      if (attemptIdRef.current !== myAttemptId) return;
       const t = el.currentTime;
       setCurrentTimeSec(t);
       if (!el.paused) {
@@ -471,21 +592,40 @@ export function WatchZverevScreen({
     };
 
     const onPlay = () => {
+      if (attemptIdRef.current !== myAttemptId) return;
+      if (!userRequestedPlaybackRef.current && !playbackConfirmedRef.current) {
+        armPlaybackWatchdog(el.currentTime, myAttemptId);
+      }
       setPlayerState('playing');
     };
+
     const onPause = () => {
+      if (attemptIdRef.current !== myAttemptId) return;
       if (verifiedSegment && el.currentTime >= verifiedSegment.endSec - 0.08) {
         setPlayerState('ended');
       } else {
         setPlayerState('paused');
       }
     };
+
     const onEnded = () => {
+      if (attemptIdRef.current !== myAttemptId) return;
+      userRequestedPlaybackRef.current = false;
       setPlayerState('ended');
     };
+
     const onError = () => {
-      setErrorReason('Could not load the video stream in this browser.');
-      setPlayerState('unavailable');
+      if (attemptIdRef.current !== myAttemptId) return;
+      window.clearTimeout(startupTimer);
+      failOrSwitchSource(describeNativeMediaError(el.error?.code), myAttemptId);
+    };
+
+    const onOffline = () => {
+      if (attemptIdRef.current !== myAttemptId || clip.isTemporaryLocalPreview) return;
+      if (!metadataLoaded) {
+        window.clearTimeout(startupTimer);
+        failOrSwitchSource('Network connection lost while loading the video.', myAttemptId);
+      }
     };
 
     el.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -494,31 +634,66 @@ export function WatchZverevScreen({
     el.addEventListener('pause', onPause);
     el.addEventListener('ended', onEnded);
     el.addEventListener('error', onError);
+    window.addEventListener('offline', onOffline);
+
+    // Handle case where metadata was already ready synchronously
+    if (el.readyState >= 1) {
+      onLoadedMetadata();
+    }
+
     return () => {
+      attemptIdRef.current += 1;
+      window.clearTimeout(startupTimer);
+      clearTimers();
       el.removeEventListener('loadedmetadata', onLoadedMetadata);
       el.removeEventListener('timeupdate', onTimeUpdate);
       el.removeEventListener('play', onPlay);
       el.removeEventListener('pause', onPause);
       el.removeEventListener('ended', onEnded);
       el.removeEventListener('error', onError);
+      window.removeEventListener('offline', onOffline);
+      // Stop audio and release decoder cleanly when leaving the screen
+      try {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      } catch {
+        // Ignore cleanup failure in jsdom
+      }
     };
-  }, [isNativeVideo, simulateUnavailable, queryUnavailable, verifiedSegment, retryNonce, stopBoundedPlaybackIfReached]);
+  }, [
+    isNativeVideo,
+    simulateUnavailable,
+    queryUnavailable,
+    clip.nativeVideoUrl,
+    clip.verifiedSegment,
+    clip.isTemporaryLocalPreview,
+    expectedSourceKey,
+    verifiedSegment,
+    initTimeoutMs,
+    retryNonce,
+    clearTimers,
+    stopBoundedPlaybackIfReached,
+    armPlaybackWatchdog,
+    failOrSwitchSource,
+  ]);
 
   const isPlayerReady = playerState !== 'loading' && playerState !== 'unavailable';
 
   /**
-   * Starts or restarts playback cleanly at targetSec while preserving the exact verifiedSegment.endSec
-   * boundary via official loadVideoById (never relying on seekTo+playVideo which can drop endSeconds).
+   * Starts or restarts playback cleanly at targetSec while preserving the verifiedSegment.endSec
+   * boundary via official loadVideoById (YouTube) or explicit time seek + boundary guard (native).
    */
   const playBoundedFrom = useCallback(
     (targetSec: number) => {
       if (!isPlayerReady) return;
+      const myAttemptId = attemptIdRef.current;
       setExternalTargetSec(targetSec);
       awaitingSeekResetRef.current = Boolean(
         verifiedSegment && targetSec < verifiedSegment.endSec - 0.25,
       );
       setPlayerState((prev) => (prev === 'needs_tap' || prev === 'ended' ? 'ready' : prev));
-      armPlaybackWatchdog(targetSec);
+      armPlaybackWatchdog(targetSec, myAttemptId);
 
       if (isNativeVideo) {
         const el = nativeVideoRef.current;
@@ -530,9 +705,24 @@ export function WatchZverevScreen({
         setCurrentTimeSec(targetSec);
         const p = el.play();
         if (p) {
-          p.catch(() => {
+          p.catch((err: unknown) => {
+            if (attemptIdRef.current !== myAttemptId) return;
             userRequestedPlaybackRef.current = false;
-            setPlayerState('needs_tap');
+            const errName = err instanceof Error ? err.name : '';
+            if (errName === 'NotAllowedError') {
+              // Genuine browser autoplay policy block
+              setPlayerState('needs_tap');
+            } else if (errName === 'AbortError') {
+              setPlayerState('paused');
+            } else {
+              // Unsupported format, broken source, or decoder failure — do NOT mislabel as autoplay!
+              failOrSwitchSource(
+                err instanceof Error && err.message
+                  ? err.message
+                  : 'This browser could not play the video file.',
+                myAttemptId,
+              );
+            }
           });
         }
         return;
@@ -543,7 +733,6 @@ export function WatchZverevScreen({
 
       try {
         if (verifiedSegment) {
-          // Reload bounded segment via official API so endSeconds stays enforced across repeated replays and jumps
           player.loadVideoById({
             videoId: clip.youtubeVideoId,
             startSeconds: targetSec,
@@ -555,7 +744,7 @@ export function WatchZverevScreen({
               awaitingSeekResetRef.current = false;
             }
           } catch {
-            // Keep awaitingSeekResetRef active until poll/stateChange observes the reset clock
+            // Keep awaitingSeekResetRef active until clock resets
           }
         } else {
           player.loadVideoById({
@@ -565,11 +754,20 @@ export function WatchZverevScreen({
         }
         setCurrentTimeSec(targetSec);
       } catch {
-        setErrorReason('Could not start playback in the embedded YouTube player.');
-        setPlayerState('unavailable');
+        failOrSwitchSource(
+          'Could not start playback in the embedded YouTube player.',
+          myAttemptId,
+        );
       }
     },
-    [isPlayerReady, armPlaybackWatchdog, isNativeVideo, verifiedSegment, clip.youtubeVideoId],
+    [
+      isPlayerReady,
+      armPlaybackWatchdog,
+      isNativeVideo,
+      verifiedSegment,
+      clip.youtubeVideoId,
+      failOrSwitchSource,
+    ],
   );
 
   const handleReplay = () => {
@@ -600,7 +798,10 @@ export function WatchZverevScreen({
     playbackConfirmedRef.current = false;
     setPlaybackConfirmed(false);
     setErrorReason(null);
+    setFallbackNotice(null);
     setActivePromptId(null);
+    setMediaDurationSec(null);
+    setSourceIndex(0);
     setPlayerState('loading');
     setRetryNonce((n) => n + 1);
   };
@@ -649,9 +850,14 @@ export function WatchZverevScreen({
         </button>
 
         <div className="watch-demo-badges">
+          {clip.isTemporaryLocalPreview && (
+            <span id="badge-temp-local-preview" className="badge badge-lime">
+              Temporary local preview
+            </span>
+          )}
           {clip.isSlowMotion && <span className="badge badge-warn">Slow motion</span>}
-          <span className="badge">
-            {isNativeVideo ? 'Viewing only' : 'Viewing only · via YouTube'}
+          <span className="badge" data-source={activeSource} id="watch-demo-source-badge">
+            {isNativeVideo ? 'Native video player' : 'Viewing only · via YouTube'}
           </span>
           <span id="watch-demo-player-status" className="badge mono" data-state={playerState}>
             {statusText}
@@ -677,6 +883,22 @@ export function WatchZverevScreen({
         />
       </div>
 
+      {clip.isTemporaryLocalPreview && (
+        <div id="watch-demo-temp-banner" className="alert-box" role="status">
+          <Lock size={15} style={{ color: 'var(--accent-lime)', flexShrink: 0 }} />
+          <span>
+            <strong>Temporary local preview:</strong> Playing the authorized file from your own
+            device. It is not uploaded or published to the public website or GitHub.
+          </span>
+        </div>
+      )}
+
+      {fallbackNotice && playerState !== 'unavailable' && (
+        <div id="watch-demo-source-fallback-notice" className="alert-box" role="status">
+          <span>{fallbackNotice}</span>
+        </div>
+      )}
+
       <div className="watch-demo-layout">
         {/* Dominant single player column */}
         <section className="watch-demo-stage" aria-label={`${clip.playerName} serve player`}>
@@ -694,7 +916,7 @@ export function WatchZverevScreen({
                 </h2>
                 <p id="watch-demo-error-reason" className="watch-demo-fallback-desc">
                   {errorReason ??
-                    'Your browser, network, or YouTube blocked embedded playback.'}{' '}
+                    'Your browser, network, or video host prevented playback.'}{' '}
                   You can try again, open the original clip on YouTube, or analyze your own serve
                   privately on this device.
                 </p>
@@ -708,16 +930,18 @@ export function WatchZverevScreen({
                     <RotateCcw size={14} />
                     <span>Try again</span>
                   </button>
-                  <a
-                    id="link-fallback-watch-youtube"
-                    href={externalWatchUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn"
-                  >
-                    <ExternalLink size={15} />
-                    <span>Watch on YouTube</span>
-                  </a>
+                  {!clip.isTemporaryLocalPreview && (
+                    <a
+                      id="link-fallback-watch-youtube"
+                      href={externalWatchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn"
+                    >
+                      <ExternalLink size={15} />
+                      <span>Watch on YouTube</span>
+                    </a>
+                  )}
                   <button
                     id="btn-fallback-analyze-own"
                     type="button"
@@ -730,7 +954,7 @@ export function WatchZverevScreen({
                 </div>
               </div>
             ) : (
-              <div key="player-stage" className="watch-demo-iframe">
+              <div key={`player-stage-${activeSource}-${retryNonce}`} className="watch-demo-iframe">
                 {isNativeVideo ? (
                   <video
                     key={`native-${retryNonce}`}
@@ -738,6 +962,7 @@ export function WatchZverevScreen({
                     id="zverev-native-video"
                     className="watch-demo-iframe"
                     src={clip.nativeVideoUrl}
+                    poster={clip.posterUrl}
                     controls
                     playsInline
                     preload="metadata"
@@ -770,9 +995,7 @@ export function WatchZverevScreen({
                       onClick={handleTapPlay}
                     >
                       <Play size={15} />
-                      <span>
-                        {verifiedSegment ? 'Play first serve' : 'Play video'}
-                      </span>
+                      <span>{verifiedSegment ? 'Play first serve' : 'Play video'}</span>
                     </button>
                   </div>
                 )}
@@ -780,6 +1003,7 @@ export function WatchZverevScreen({
             )}
           </div>
 
+          {/* Primary playback actions directly under the video */}
           <div className="watch-demo-controls-bar">
             <div className="watch-demo-controls-left">
               <button
@@ -790,21 +1014,21 @@ export function WatchZverevScreen({
                 onClick={handleReplay}
               >
                 <RotateCcw size={13} />
-                <span>
-                  {verifiedSegment ? 'Replay first serve' : 'Restart video'}
-                </span>
+                <span>{verifiedSegment ? 'Replay first serve' : 'Restart video'}</span>
               </button>
 
-              <a
-                id="link-watch-on-youtube"
-                href={externalWatchUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-sm"
-              >
-                <ExternalLink size={13} />
-                <span>Watch on YouTube</span>
-              </a>
+              {!clip.isTemporaryLocalPreview && (
+                <a
+                  id="link-watch-on-youtube"
+                  href={externalWatchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-sm"
+                >
+                  <ExternalLink size={13} />
+                  <span>Watch on YouTube</span>
+                </a>
+              )}
             </div>
 
             {verifiedSegment && (
@@ -814,24 +1038,29 @@ export function WatchZverevScreen({
             )}
           </div>
 
+          {/* Visible creator credit */}
           <div className="watch-demo-credit-bar">
             <span>
               <strong>Source:</strong>{' '}
-              <a
-                href={clip.creatorUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="watch-demo-credit-link"
-              >
-                {clip.creatorName}
-              </a>{' '}
+              {clip.creatorUrl ? (
+                <a
+                  href={clip.creatorUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="watch-demo-credit-link"
+                >
+                  {clip.creatorName}
+                </a>
+              ) : (
+                clip.creatorName
+              )}{' '}
               — {clip.title}
               {!isNativeVideo ? ' · Plays via official YouTube player' : ''} · Not an endorsement.
             </span>
           </div>
         </section>
 
-        {/* Concise guide panel */}
+        {/* Focused coach-style side panel */}
         <aside className="watch-demo-aside" aria-label="Serve viewing notes">
           <section className="finding-card">
             <div className="finding-card-top">
@@ -850,13 +1079,12 @@ export function WatchZverevScreen({
             {verifiedSegment ? (
               <>
                 <p className="finding-sub">
-                  Watch one complete slow-motion first serve from preparation through landing, then
-                  tap either moment below to jump straight to it. Because this clip is slow motion,
-                  the video clock does not reflect real-time serve duration.
+                  Watch one complete first serve from preparation through landing, then tap either
+                  moment below to jump straight to it and pause to study the frame.
                 </p>
 
                 <div className="watch-demo-prompts">
-                  <div className="section-label">What’s visible in this serve</div>
+                  <div className="section-label">Key moments in this serve</div>
                   <div className="watch-demo-prompt-list">
                     {verifiedSegment.prompts.map((prompt) => (
                       <button
@@ -887,19 +1115,9 @@ export function WatchZverevScreen({
               <p id="watch-demo-multistroke-note" className="finding-sub">
                 This slow-motion TennisUnleashed video includes several strokes—Zverev’s first
                 serve, kick serve, and groundstrokes. Use the player controls to watch his first
-                serve. Because the footage is slow motion and plays through YouTube, Replay 360 does
-                not measure real-time timing or run pose tracking on it.
+                serve.
               </p>
             )}
-
-            <div className="watch-demo-privacy-box">
-              <Lock size={14} style={{ color: 'var(--status-ok)', flexShrink: 0, marginTop: 1 }} />
-              <span>
-                {isNativeVideo
-                  ? 'Viewing clip only—your own serve recordings are analyzed separately on your device.'
-                  : 'This clip streams through YouTube only when you open Watch. Your own recordings stay completely separate and private on your device.'}
-              </span>
-            </div>
 
             <button
               id="btn-demo-analyze-own-cta"
@@ -911,6 +1129,40 @@ export function WatchZverevScreen({
               <Upload size={15} />
               <span>Analyze my serve</span>
             </button>
+
+            {/* Expandable technical & privacy details */}
+            <div className="collapsible-panel" style={{ marginTop: 4 }}>
+              <button
+                id="btn-watch-demo-details"
+                type="button"
+                className="collapsible-trigger"
+                aria-expanded={detailsOpen}
+                onClick={() => setDetailsOpen((o) => !o)}
+              >
+                <span>Source &amp; privacy details</span>
+                {detailsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+              {detailsOpen && (
+                <div className="collapsible-body">
+                  <p className="finding-sub" style={{ margin: 0 }}>
+                    {clip.isSlowMotion
+                      ? 'This clip is edited in slow motion, so its playback clock does not represent real-world millisecond timing and Replay 360 does not run pose tracking or numerical comparisons on it.'
+                      : 'Viewing reference only—Replay 360 analyzes your own uploaded serves separately on your device.'}
+                  </p>
+                  <div className="watch-demo-privacy-box">
+                    <Lock
+                      size={14}
+                      style={{ color: 'var(--status-ok)', flexShrink: 0, marginTop: 1 }}
+                    />
+                    <span>
+                      {isNativeVideo
+                        ? 'Your own serve recordings stay completely separate and private on your device.'
+                        : 'This clip streams through YouTube only when you open Watch. Your own recordings stay completely separate and private on your device.'}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
         </aside>
       </div>

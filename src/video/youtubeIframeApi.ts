@@ -1,7 +1,8 @@
 /**
  * Official YouTube IFrame Player API loader and typed adapter.
  * Loads https://www.youtube.com/iframe_api strictly on demand (never on initial page load),
- * tracks readiness/errors reliably, and supports deterministic test adapters.
+ * cleans up ONLY failed Replay 360-owned script tags so retries work after network recovery,
+ * preserves any working shared YouTube script, and enforces strict referrerPolicy.
  */
 
 export const YT_PLAYER_STATE = {
@@ -16,6 +17,7 @@ export const YT_PLAYER_STATE = {
 export interface YTPlayerInstance {
   playVideo(): void;
   pauseVideo(): void;
+  stopVideo?(): void;
   seekTo(seconds: number, allowSeekAhead?: boolean): void;
   loadVideoById(options: {
     videoId: string;
@@ -30,6 +32,7 @@ export interface YTPlayerInstance {
   getCurrentTime(): number;
   getDuration(): number;
   getPlayerState(): number;
+  getIframe?(): HTMLIFrameElement;
   destroy(): void;
 }
 
@@ -62,30 +65,38 @@ declare global {
   }
 }
 
+const YT_API_SCRIPT_SRC = 'https://www.youtube.com/iframe_api';
+const OWNED_SCRIPT_ATTR = 'data-replay360-yt-api';
+
 let apiLoadPromise: Promise<YTGlobal> | null = null;
 
 /**
- * Maps official YouTube IFrame Player API error codes to plain-English explanations.
+ * Maps official YouTube IFrame Player API error codes to accurate, plain-English explanations.
+ * Treats 101/150 (embed restrictions) separately from 153 (missing referrer/client config).
  */
 export function describeYouTubeErrorCode(code: number): string {
   switch (code) {
     case 2:
-      return 'The video link parameters were invalid.';
+      return 'YouTube reported invalid player parameters (error 2).';
     case 5:
-      return 'This browser could not play the YouTube video stream.';
+      return 'This browser could not play the embedded YouTube HTML5 stream (error 5).';
     case 100:
-      return 'This YouTube video is private or no longer available.';
+      return 'This YouTube video was removed, set to private, or is unavailable (error 100).';
     case 101:
     case 150:
-      return 'The video owner or YouTube restricted embedded playback on this device.';
+      return 'YouTube reported an embedding or playback restriction for this video (error 150/101).';
+    case 153:
+      return 'YouTube rejected the embedded player configuration or missing browser referrer (error 153).';
     default:
       return `YouTube reported a playback error (code ${code}).`;
   }
 }
 
 /**
- * Lazily loads https://www.youtube.com/iframe_api with an explicit timeout so an offline
- * or blocked network never leaves the player stuck loading forever.
+ * Lazily loads https://www.youtube.com/iframe_api with an explicit timeout.
+ * - Preserves any working shared YouTube script already present on the page.
+ * - Removes ONLY a failed script element created by Replay 360 so retries trigger a fresh request.
+ * - Restores any previous window.onYouTubeIframeAPIReady handler cleanly on failure/settlement.
  */
 export function loadYouTubeIframeApi(timeoutMs: number = 10_000): Promise<YTGlobal> {
   if (typeof window === 'undefined') {
@@ -100,11 +111,38 @@ export function loadYouTubeIframeApi(timeoutMs: number = 10_000): Promise<YTGlob
 
   apiLoadPromise = new Promise<YTGlobal>((resolve, reject) => {
     let settled = false;
+    let ownedScript: HTMLScriptElement | null = null;
+    let attachedSharedScript: HTMLScriptElement | null = null;
+    const prevReady = window.onYouTubeIframeAPIReady;
+
+    const handleSharedError = () => {
+      cleanupAndReject(new Error('Could not reach YouTube to load the embedded player.'));
+    };
+
+    const detachListeners = () => {
+      if (ownedScript) {
+        ownedScript.onerror = null;
+      }
+      if (attachedSharedScript) {
+        attachedSharedScript.removeEventListener('error', handleSharedError);
+        attachedSharedScript = null;
+      }
+    };
 
     const cleanupAndReject = (err: Error) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      detachListeners();
+
+      // Remove ONLY a failed script element owned by Replay 360 so retry issues a fresh network request.
+      if (ownedScript && ownedScript.parentNode) {
+        ownedScript.parentNode.removeChild(ownedScript);
+        ownedScript = null;
+      }
+      if (window.onYouTubeIframeAPIReady === readyWrapper) {
+        window.onYouTubeIframeAPIReady = prevReady;
+      }
       apiLoadPromise = null;
       reject(err);
     };
@@ -113,6 +151,7 @@ export function loadYouTubeIframeApi(timeoutMs: number = 10_000): Promise<YTGlob
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
+      detachListeners();
       resolve(yt);
     };
 
@@ -120,8 +159,7 @@ export function loadYouTubeIframeApi(timeoutMs: number = 10_000): Promise<YTGlob
       cleanupAndReject(new Error('YouTube player script timed out before becoming ready.'));
     }, timeoutMs);
 
-    const prevReady = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
+    const readyWrapper = () => {
       if (typeof prevReady === 'function') {
         try {
           prevReady();
@@ -136,16 +174,28 @@ export function loadYouTubeIframeApi(timeoutMs: number = 10_000): Promise<YTGlob
       }
     };
 
+    window.onYouTubeIframeAPIReady = readyWrapper;
+
     const existingScript = document.querySelector<HTMLScriptElement>(
-      'script[src="https://www.youtube.com/iframe_api"]',
+      `script[src="${YT_API_SCRIPT_SRC}"]`,
     );
-    if (!existingScript) {
+
+    if (existingScript) {
+      // Preserve existing shared script; listen for failure without injecting duplicates.
+      attachedSharedScript = existingScript;
+      existingScript.addEventListener('error', handleSharedError, { once: true });
+      if (existingScript.getAttribute(OWNED_SCRIPT_ATTR) === '1') {
+        ownedScript = existingScript;
+      }
+    } else {
       const script = document.createElement('script');
-      script.src = 'https://www.youtube.com/iframe_api';
+      script.src = YT_API_SCRIPT_SRC;
       script.async = true;
+      script.setAttribute(OWNED_SCRIPT_ATTR, '1');
       script.onerror = () => {
         cleanupAndReject(new Error('Could not reach YouTube to load the embedded player.'));
       };
+      ownedScript = script;
       document.head.appendChild(script);
     }
   });
@@ -162,7 +212,16 @@ export async function createOfficialYouTubePlayer(
   timeoutMs: number = 10_000,
 ): Promise<YTPlayerInstance> {
   const yt = await loadYouTubeIframeApi(timeoutMs);
-  return new yt.Player(container, options);
+  const instance = new yt.Player(container, options);
+  try {
+    const iframe = instance.getIframe?.();
+    if (iframe) {
+      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    }
+  } catch {
+    // Ignore if player has not attached iframe yet
+  }
+  return instance;
 }
 
 /** Test-only helper to reset the cached script promise between unit tests. */

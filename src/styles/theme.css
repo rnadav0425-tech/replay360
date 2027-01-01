@@ -3166,6 +3166,19 @@ button:disabled {
   color: var(--accent-lime);
 }
 
+.mark-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mark-mode-tabs .btn[data-active='true'] {
+  border-color: var(--accent-lime);
+  background: var(--accent-lime-muted);
+  color: var(--accent-lime);
+}
+
+
 
 
 

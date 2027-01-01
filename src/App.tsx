@@ -10,11 +10,13 @@ import {
   isLocalMarkServeAllowed,
   isMarkServeRouteRequested,
   ZVEREV_VIEWING_DEMO,
-  type VerifiedViewingSegment,
   type ViewingDemoClip,
 } from './analysis/viewingDemoConfig';
 import { CompareScreen } from './components/CompareScreen';
-import { MarkServeDevTool } from './components/MarkServeDevTool';
+import {
+  MarkServeDevTool,
+  type MarkedServePreviewPayload,
+} from './components/MarkServeDevTool';
 import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
 import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
@@ -62,11 +64,26 @@ export function App({
   const [markServeMode, setMarkServeMode] = useState<boolean>(
     () => isLocalMarkServeAllowed() && isMarkServeRouteRequested(),
   );
-  const [sessionVerifiedSegment, setSessionVerifiedSegment] =
-    useState<VerifiedViewingSegment | null>(null);
+  const [sessionDemoPreview, setSessionDemoPreview] =
+    useState<MarkedServePreviewPayload | null>(null);
+  const tempDemoObjectUrlRef = useRef<string | null>(null);
 
-  const activeViewingDemo: ViewingDemoClip = sessionVerifiedSegment
-    ? { ...viewingDemoOverride, verifiedSegment: sessionVerifiedSegment }
+  const activeViewingDemo: ViewingDemoClip = sessionDemoPreview
+    ? sessionDemoPreview.mode === 'local_file' && sessionDemoPreview.localObjectUrl
+      ? {
+          ...viewingDemoOverride,
+          nativeVideoUrl: sessionDemoPreview.localObjectUrl,
+          isTemporaryLocalPreview: true,
+          isSlowMotion: sessionDemoPreview.isSlowMotion,
+          eventLabel: sessionDemoPreview.isSlowMotion
+            ? 'Local preview · Slow motion'
+            : 'Local preview',
+          verifiedSegment: sessionDemoPreview.segment,
+        }
+      : {
+          ...viewingDemoOverride,
+          verifiedSegment: sessionDemoPreview.segment,
+        }
     : viewingDemoOverride;
 
   const [screen, setScreen] = useState<AppScreen>('start');
@@ -122,6 +139,7 @@ export function App({
       releaseVideoObjectUrl(currentObjectUrlRef.current);
       releaseVideoObjectUrl(refObjectUrlRef.current);
       releaseVideoObjectUrl(pendingServeBUrlRef.current);
+      releaseVideoObjectUrl(tempDemoObjectUrlRef.current);
     };
   }, []);
 
@@ -153,6 +171,9 @@ export function App({
       refObjectUrlRef.current = null;
       releaseVideoObjectUrl(pendingServeBUrlRef.current);
       pendingServeBUrlRef.current = null;
+      releaseVideoObjectUrl(tempDemoObjectUrlRef.current);
+      tempDemoObjectUrlRef.current = null;
+      setSessionDemoPreview(null);
       setVideo(null);
       setTrimWindow({ startSec: 0, endSec: 0 });
       setAthleteContext(DEFAULT_CONTEXT);
@@ -705,8 +726,15 @@ export function App({
       {markServeMode ? (
         <MarkServeDevTool
           clip={activeViewingDemo}
-          onApplyForPreview={(segment) => {
-            setSessionVerifiedSegment(segment);
+          onApplyForPreview={(payload) => {
+            if (
+              tempDemoObjectUrlRef.current &&
+              tempDemoObjectUrlRef.current !== payload.localObjectUrl
+            ) {
+              releaseVideoObjectUrl(tempDemoObjectUrlRef.current);
+            }
+            tempDemoObjectUrlRef.current = payload.localObjectUrl ?? null;
+            setSessionDemoPreview(payload);
             setMarkServeMode(false);
             setScreen('watch_demo');
           }}

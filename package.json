@@ -9,6 +9,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint src tests scripts",
     "preview": "vite preview",
+    "preview:mark-serve": "VITE_ENABLE_MARK_SERVE=true vite build && VITE_ENABLE_MARK_SERVE=true vite preview",
     "setup:assets": "node scripts/sync-assets.mjs",
     "export:sanitized": "node scripts/export-sanitized-bundle.mjs",
     "test": "vitest",

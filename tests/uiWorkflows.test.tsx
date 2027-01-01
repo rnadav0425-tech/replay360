@@ -164,6 +164,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
         viewingDemo={{
           ...ZVEREV_VIEWING_DEMO,
           verifiedSegment: {
+            sourceKey: 'youtube:FxLdbzwcbDQ',
             startSec: 4,
             endSec: 18,
             prompts: [],
@@ -240,6 +241,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
         clip={{
           ...ZVEREV_VIEWING_DEMO,
           verifiedSegment: {
+            sourceKey: 'youtube:FxLdbzwcbDQ',
             startSec: 4,
             endSec: 18,
             prompts: [

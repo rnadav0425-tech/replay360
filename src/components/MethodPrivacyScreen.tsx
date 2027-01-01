@@ -94,6 +94,31 @@ export function MethodPrivacyScreen() {
           </div>
         </section>
       </div>
+
+      <footer
+        id="method-build-info"
+        className="panel"
+        style={{
+          padding: '10px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          flexWrap: 'wrap',
+          fontSize: 12,
+          color: 'var(--text-muted)',
+        }}
+      >
+        <span>Replay 360 Prototype Build</span>
+        <span className="mono">
+          {typeof __REPLAY360_BUILD_BRANCH__ !== 'undefined' ? __REPLAY360_BUILD_BRANCH__ : 'local'}{' '}
+          ·{' '}
+          {typeof __REPLAY360_BUILD_COMMIT__ !== 'undefined' ? __REPLAY360_BUILD_COMMIT__ : 'dev'} ·{' '}
+          {typeof __REPLAY360_BUILD_TIME__ !== 'undefined'
+            ? __REPLAY360_BUILD_TIME__.slice(0, 16).replace('T', ' ') + ' UTC'
+            : ''}
+        </span>
+      </footer>
     </main>
   );
 }

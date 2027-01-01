@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { WatchZverevScreen } from '../src/components/WatchZverevScreen';
+import { LocalReferenceViewer } from '../src/components/LocalReferenceViewer';
 import { MarkServeDevTool } from '../src/components/MarkServeDevTool';
 import {
+  getVerifiedSegmentForSource,
   getViewingDemoCtaLabel,
   isLocalMarkServeAllowed,
   resolveDemoSourceOrder,
@@ -597,3 +599,155 @@ describe('MarkServeDevTool — local authorized MP4 & YouTube private calibratio
     expect(document.getElementById('mark-serve-local-video')).toBeNull();
   });
 });
+
+describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWING_DEMO error 150', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('keys verified segments per source + asset revision and invalidates annotations when an MP4 revision changes under the same URL', () => {
+    const dualClip: ViewingDemoClip = {
+      ...ZVEREV_VIEWING_DEMO,
+      nativeVideoUrl: 'https://media.example.com/zverev.mp4',
+      nativeAssetId: 'zverev-cincy-mp4',
+      nativeRevision: 'rev-2',
+      verifiedSegment: null,
+      segmentsBySource: {
+        'native:zverev-cincy-mp4@rev-1': {
+          sourceKey: 'native:zverev-cincy-mp4@rev-1',
+          assetId: 'zverev-cincy-mp4',
+          revision: 'rev-1',
+          startSec: 0.5,
+          endSec: 3.5,
+          prompts: [],
+        },
+        'youtube:FxLdbzwcbDQ': {
+          sourceKey: 'youtube:FxLdbzwcbDQ',
+          assetId: 'youtube:FxLdbzwcbDQ',
+          revision: 'v1',
+          startSec: 12,
+          endSec: 24,
+          prompts: [],
+        },
+      },
+    };
+
+    // Because nativeRevision is now rev-2, the stale rev-1 MP4 segment MUST NOT be inherited,
+    // and the YouTube segment MUST NOT bleed onto the native player!
+    expect(getVerifiedSegmentForSource(dualClip, 'native', 8)).toBeNull();
+    // Meanwhile, YouTube still gets its own verified segment cleanly
+    expect(getVerifiedSegmentForSource(dualClip, 'youtube', 95)?.startSec).toBe(12);
+
+    // When nativeRevision matches rev-1, native resolves its own segment
+    const matchingClip: ViewingDemoClip = { ...dualClip, nativeRevision: 'rev-1' };
+    expect(getVerifiedSegmentForSource(matchingClip, 'native', 8)?.startSec).toBe(0.5);
+  });
+
+  it('refuses silent downgrade from a verified native first-serve clip into an unverified YouTube compilation', () => {
+    const harness = createYouTubeHarness();
+    render(
+      <WatchZverevScreen
+        clip={SAMPLE_VERIFIED_NATIVE_CLIP}
+        preferSourceOrder={['native', 'youtube']}
+        playerFactory={harness.factory}
+        initTimeoutMs={2000}
+        onSelectOwnFile={vi.fn()}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    // Native clip fails to load metadata (timeout)
+    act(() => {
+      vi.advanceTimersByTime(2100);
+    });
+
+    // Must NOT silently switch to unverified YouTube compilation
+    expect(harness.createdCount()).toBe(0);
+    expect(document.getElementById('watch-demo-fallback-card')).toBeInTheDocument();
+    // Offers explicit opt-in to open general YouTube footage instead
+    const backupBtn = document.getElementById('btn-open-unverified-backup');
+    expect(backupBtn).toBeInTheDocument();
+    fireEvent.click(backupBtn!);
+    expect(harness.createdCount()).toBe(1);
+    expect(document.getElementById('watch-demo-source-badge')!.dataset.source).toBe('youtube');
+  });
+
+  it('REGRESSION 4: default production ZVEREV_VIEWING_DEMO config uses youtube-only order, null verifiedSegment, and handles error 150 honestly', () => {
+    expect(resolveDemoSourceOrder(ZVEREV_VIEWING_DEMO)).toEqual(['youtube']);
+    expect(ZVEREV_VIEWING_DEMO.verifiedSegment).toBeNull();
+    expect(getViewingDemoCtaLabel(ZVEREV_VIEWING_DEMO)).toBe('Watch Zverev’s serve footage');
+
+    const harness = createYouTubeHarness();
+    const onOpenLocalRef = vi.fn();
+    render(
+      <WatchZverevScreen
+        clip={ZVEREV_VIEWING_DEMO}
+        playerFactory={harness.factory}
+        onSelectOwnFile={vi.fn()}
+        onOpenLocalReference={onOpenLocalRef}
+        onBackHome={vi.fn()}
+      />,
+    );
+
+    act(() => {
+      harness.emitError(150);
+    });
+
+    expect(document.getElementById('watch-demo-player-status')!.dataset.state).toBe('unavailable');
+    expect(document.getElementById('watch-demo-fallback-card')).toBeInTheDocument();
+    expect(document.getElementById('watch-demo-error-reason')!.textContent).toMatch(/150\/101/i);
+    expect(document.getElementById('btn-retry-demo-embed')).toBeInTheDocument();
+    expect(document.getElementById('link-watch-on-youtube')).toBeInTheDocument();
+    expect(document.getElementById('btn-demo-analyze-own-cta')).toBeInTheDocument();
+
+    const openLocalBtn = document.getElementById('btn-open-local-reference');
+    expect(openLocalBtn).toBeInTheDocument();
+    fireEvent.click(openLocalBtn!);
+    expect(onOpenLocalRef).toHaveBeenCalledTimes(1);
+  });
+
+  it('LocalReferenceViewer plays, marks start/end, previews, steps frames, replaces, and clears a local file without mislabeling it as Zverev', () => {
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:local-ref-clip');
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    render(<LocalReferenceViewer onSelectOwnServe={vi.fn()} onBack={vi.fn()} />);
+
+    // Must never claim an arbitrary local file is Alexander Zverev
+    expect(document.body.textContent).not.toMatch(/Alexander Zverev/i);
+    expect(document.body.textContent).toMatch(/Private playback on this device only/i);
+
+    const file = new File(['mp4'], 'my-local-ref.mp4', { type: 'video/mp4' });
+    fireEvent.change(document.getElementById('input-local-reference-file')!, {
+      target: { files: [file] },
+    });
+    expect(createUrlSpy).toHaveBeenCalledWith(file);
+
+    const video = document.getElementById('local-reference-video') as HTMLVideoElement;
+    Object.defineProperty(video, 'duration', { value: 6, configurable: true });
+    fireEvent(video, new Event('loadedmetadata'));
+
+    video.currentTime = 1.0;
+    fireEvent.click(document.getElementById('btn-local-ref-mark-start')!);
+    video.currentTime = 3.2;
+    fireEvent.click(document.getElementById('btn-local-ref-mark-end')!);
+
+    fireEvent.click(document.getElementById('btn-local-ref-preview')!);
+    expect(playSpy).toHaveBeenCalled();
+    expect(video.currentTime).toBeCloseTo(1.0, 2);
+
+    fireEvent.click(document.getElementById('btn-local-ref-step-fwd')!);
+    expect(video.currentTime).toBeGreaterThan(1.0);
+
+    fireEvent.click(document.getElementById('btn-local-ref-clear')!);
+    expect(revokeUrlSpy).toHaveBeenCalledWith('blob:local-ref-clip');
+    expect(document.getElementById('local-reference-video')).toBeNull();
+  });
+});
+

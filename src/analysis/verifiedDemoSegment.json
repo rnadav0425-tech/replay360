@@ -1,4 +1,5 @@
 {
+  "segmentsBySource": {},
   "verifiedSegment": null,
-  "notes": "Populate ONLY after visually confirming Alexander Zverev's documented first serve via the private local Mark this serve tool. Must include sourceKey matching the active media source."
+  "notes": "Store separately verified first-serve segments keyed by stable sourceKey (including assetId and revision). Never copy test timestamps or reuse YouTube compilation timestamps on a trimmed native MP4."
 }

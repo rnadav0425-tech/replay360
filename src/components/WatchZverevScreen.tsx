@@ -3,8 +3,11 @@ import {
   AlertCircle,
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ExternalLink,
+  Film,
   Loader2,
   Lock,
   Play,
@@ -13,9 +16,9 @@ import {
 } from 'lucide-react';
 import {
   buildYouTubeWatchUrl,
-  getClipSourceKey,
+  DEMO_CARRYOVER_QUESTION,
+  getVerifiedSegmentForSource,
   resolveDemoSourceOrder,
-  validateVerifiedSegment,
   type DemoPlaybackSource,
   type ViewingDemoClip,
   type ViewingDemoPrompt,
@@ -52,7 +55,8 @@ interface WatchZverevScreenProps {
   playbackWatchdogMs?: number;
   /** Optional clock polling interval in ms (defaults to 100) */
   pollIntervalMs?: number;
-  onSelectOwnFile: (file: File) => void;
+  onSelectOwnFile: (file: File, carryoverQuestion?: string) => void;
+  onOpenLocalReference?: () => void;
   onBackHome: () => void;
 }
 
@@ -87,6 +91,7 @@ export function WatchZverevScreen({
   playbackWatchdogMs = 4_500,
   pollIntervalMs = 100,
   onSelectOwnFile,
+  onOpenLocalReference,
   onBackHome,
 }: WatchZverevScreenProps) {
   const sourceOrder = useMemo<DemoPlaybackSource[]>(() => {
@@ -119,11 +124,12 @@ export function WatchZverevScreen({
   const isNativeVideo = activeSource === 'native';
 
   const [mediaDurationSec, setMediaDurationSec] = useState<number | null>(null);
+  const [nativePlaybackRate, setNativePlaybackRate] = useState<number>(1);
+  const [unverifiedBackupIdx, setUnverifiedBackupIdx] = useState<number | null>(null);
 
-  const expectedSourceKey = getClipSourceKey(clip, activeSource);
   const verifiedSegment = useMemo(
-    () => validateVerifiedSegment(clip.verifiedSegment, expectedSourceKey, mediaDurationSec),
-    [clip.verifiedSegment, expectedSourceKey, mediaDurationSec],
+    () => getVerifiedSegmentForSource(clip, activeSource, mediaDurationSec),
+    [clip, activeSource, mediaDurationSec],
   );
   const verifiedSegmentRef = useRef(verifiedSegment);
   useEffect(() => {
@@ -181,16 +187,29 @@ export function WatchZverevScreen({
         ytContainerRef.current.innerHTML = '';
       }
 
-      // If another delivery source is configured (e.g., approved native clip when YouTube fails), switch automatically
       const nextIdx = sourceIndex + 1;
       if (nextIdx < sourceOrder.length) {
         const nextSource = sourceOrder[nextIdx];
+        const currentHadVerified = Boolean(getVerifiedSegmentForSource(clip, activeSource));
+        const nextHasVerified = Boolean(getVerifiedSegmentForSource(clip, nextSource));
+
+        // Never silently downgrade a verified first-serve native clip into an unverified YouTube compilation!
+        if (currentHadVerified && !nextHasVerified) {
+          setUnverifiedBackupIdx(nextIdx);
+          setErrorReason(
+            `${reason} The backup YouTube source is an unverified multi-stroke compilation, so Replay 360 did not switch automatically.`,
+          );
+          setPlayerState('unavailable');
+          return;
+        }
+
         setFallbackNotice(
           nextSource === 'native'
             ? 'YouTube playback was unavailable here, so Replay 360 switched to the approved native video player.'
             : 'The native video stream was unavailable, so Replay 360 switched to the official YouTube player.',
         );
         setErrorReason(null);
+        setUnverifiedBackupIdx(null);
         setMediaDurationSec(null);
         setPlayerState('loading');
         setSourceIndex(nextIdx);
@@ -200,7 +219,7 @@ export function WatchZverevScreen({
       setErrorReason(reason);
       setPlayerState('unavailable');
     },
-    [clearTimers, sourceIndex, sourceOrder],
+    [clearTimers, sourceIndex, sourceOrder, clip, activeSource],
   );
 
   const stopBoundedPlaybackIfReached = useCallback(
@@ -580,7 +599,7 @@ export function WatchZverevScreen({
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
       setMediaDurationSec(dur);
 
-      const validated = validateVerifiedSegment(clip.verifiedSegment, expectedSourceKey, dur);
+      const validated = getVerifiedSegmentForSource(clip, 'native', dur);
       if (validated) {
         el.currentTime = validated.startSec;
         setCurrentTimeSec(validated.startSec);
@@ -653,7 +672,6 @@ export function WatchZverevScreen({
     el.addEventListener('error', onError);
     window.addEventListener('offline', onOffline);
 
-    // Handle case where metadata was already ready synchronously
     if (el.readyState >= 1) {
       onLoadedMetadata();
     }
@@ -669,7 +687,6 @@ export function WatchZverevScreen({
       el.removeEventListener('ended', onEnded);
       el.removeEventListener('error', onError);
       window.removeEventListener('offline', onOffline);
-      // Stop audio and release decoder cleanly when leaving the screen
       try {
         el.pause();
         el.removeAttribute('src');
@@ -682,10 +699,7 @@ export function WatchZverevScreen({
     isNativeVideo,
     simulateUnavailable,
     queryUnavailable,
-    clip.nativeVideoUrl,
-    clip.verifiedSegment,
-    clip.isTemporaryLocalPreview,
-    expectedSourceKey,
+    clip,
     initTimeoutMs,
     retryNonce,
     clearTimers,
@@ -696,10 +710,6 @@ export function WatchZverevScreen({
 
   const isPlayerReady = playerState !== 'loading' && playerState !== 'unavailable';
 
-  /**
-   * Starts or restarts playback cleanly at targetSec while preserving the verifiedSegment.endSec
-   * boundary via official loadVideoById (YouTube) or explicit time seek + boundary guard (native).
-   */
   const playBoundedFrom = useCallback(
     (targetSec: number) => {
       if (!isPlayerReady) return;
@@ -714,6 +724,7 @@ export function WatchZverevScreen({
       if (isNativeVideo) {
         const el = nativeVideoRef.current;
         if (!el) return;
+        el.playbackRate = nativePlaybackRate;
         el.currentTime = targetSec;
         if (verifiedSegment && targetSec < verifiedSegment.endSec - 0.25) {
           awaitingSeekResetRef.current = false;
@@ -726,12 +737,10 @@ export function WatchZverevScreen({
             userRequestedPlaybackRef.current = false;
             const errName = err instanceof Error ? err.name : '';
             if (errName === 'NotAllowedError') {
-              // Genuine browser autoplay policy block
               setPlayerState('needs_tap');
             } else if (errName === 'AbortError') {
               setPlayerState('paused');
             } else {
-              // Unsupported format, broken source, or decoder failure — do NOT mislabel as autoplay!
               failOrSwitchSource(
                 err instanceof Error && err.message
                   ? err.message
@@ -780,6 +789,7 @@ export function WatchZverevScreen({
       isPlayerReady,
       armPlaybackWatchdog,
       isNativeVideo,
+      nativePlaybackRate,
       verifiedSegment,
       clip.youtubeVideoId,
       failOrSwitchSource,
@@ -796,6 +806,23 @@ export function WatchZverevScreen({
     if (!isPlayerReady) return;
     setActivePromptId(prompt.id);
     playBoundedFrom(prompt.timestampSec);
+  };
+
+  const handleStepNativeFrame = (dir: -1 | 1) => {
+    const el = nativeVideoRef.current;
+    if (!el || !isNativeVideo || !isPlayerReady) return;
+    el.pause();
+    const maxT = mediaDurationSec ?? (Number.isFinite(el.duration) ? el.duration : 0);
+    const next = Math.max(0, Math.min(maxT || Number.MAX_SAFE_INTEGER, el.currentTime + dir * (1 / 30)));
+    el.currentTime = next;
+    setCurrentTimeSec(next);
+  };
+
+  const handleChangeNativeSpeed = (rate: number) => {
+    setNativePlaybackRate(rate);
+    if (nativeVideoRef.current) {
+      nativeVideoRef.current.playbackRate = rate;
+    }
   };
 
   const handleTapPlay = () => {
@@ -815,6 +842,7 @@ export function WatchZverevScreen({
     setPlaybackConfirmed(false);
     setErrorReason(null);
     setFallbackNotice(null);
+    setUnverifiedBackupIdx(null);
     setActivePromptId(null);
     setMediaDurationSec(null);
     setSourceIndex(0);
@@ -822,10 +850,23 @@ export function WatchZverevScreen({
     setRetryNonce((n) => n + 1);
   };
 
+  const handleOpenUnverifiedBackup = () => {
+    if (unverifiedBackupIdx === null) return;
+    clearTimers();
+    setErrorReason(null);
+    setFallbackNotice(
+      'Opened general multi-stroke serve footage on YouTube (first-serve timestamps not verified).',
+    );
+    setMediaDurationSec(null);
+    setPlayerState('loading');
+    setSourceIndex(unverifiedBackupIdx);
+    setUnverifiedBackupIdx(null);
+  };
+
   const handleOwnFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      onSelectOwnFile(file);
+      onSelectOwnFile(file, DEMO_CARRYOVER_QUESTION);
     }
     e.target.value = '';
   };
@@ -835,13 +876,13 @@ export function WatchZverevScreen({
 
   const statusText =
     playerState === 'loading'
-      ? 'Loading player...'
+      ? 'Loading...'
       : playerState === 'ready'
         ? 'Ready'
         : playerState === 'playing'
           ? playbackConfirmed
             ? `Playing · ${formatClock(currentTimeSec)}`
-            : 'Starting playback...'
+            : 'Starting...'
           : playerState === 'paused'
             ? `Paused · ${formatClock(currentTimeSec)}`
             : playerState === 'ended'
@@ -849,12 +890,13 @@ export function WatchZverevScreen({
                 ? 'First serve complete'
                 : 'Ended'
               : playerState === 'needs_tap'
-                ? 'Tap Play to start'
+                ? 'Tap Play'
                 : 'Unavailable';
 
   return (
     <main className="watch-demo-page">
-      <div className="watch-demo-topbar">
+      {/* Clean minimal header so video appears immediately on phones */}
+      <div className="watch-demo-clean-header">
         <button
           id="btn-watch-demo-back"
           type="button"
@@ -865,30 +907,21 @@ export function WatchZverevScreen({
           <span>Home</span>
         </button>
 
-        <div className="watch-demo-badges">
-          {clip.isTemporaryLocalPreview && (
-            <span id="badge-temp-local-preview" className="badge badge-lime">
-              Temporary local preview
-            </span>
-          )}
-          {clip.isSlowMotion && <span className="badge badge-warn">Slow motion</span>}
-          <span className="badge" data-source={activeSource} id="watch-demo-source-badge">
-            {isNativeVideo ? 'Native video player' : 'Viewing only · via YouTube'}
-          </span>
-          <span id="watch-demo-player-status" className="badge mono" data-state={playerState}>
-            {statusText}
-          </span>
-        </div>
+        <h1 className="watch-demo-clean-title">
+          {verifiedSegment
+            ? `${clip.playerName} — First serve`
+            : `${clip.playerName} — Serve footage`}
+        </h1>
 
-        <button
-          id="btn-demo-analyze-own"
-          type="button"
-          className="btn btn-sm btn-primary"
-          onClick={() => ownFileInputRef.current?.click()}
+        <span
+          id="watch-demo-player-status"
+          className="badge mono"
+          data-state={playerState}
+          style={{ marginLeft: 'auto' }}
         >
-          <Upload size={14} />
-          <span>Analyze my serve</span>
-        </button>
+          {statusText}
+        </span>
+
         <input
           ref={ownFileInputRef}
           id="input-demo-own-video"
@@ -946,6 +979,17 @@ export function WatchZverevScreen({
                     <RotateCcw size={14} />
                     <span>Try again</span>
                   </button>
+                  {unverifiedBackupIdx !== null && (
+                    <button
+                      id="btn-open-unverified-backup"
+                      type="button"
+                      className="btn"
+                      onClick={handleOpenUnverifiedBackup}
+                    >
+                      <Play size={14} />
+                      <span>Open general YouTube footage</span>
+                    </button>
+                  )}
                   {!clip.isTemporaryLocalPreview && (
                     <a
                       id="link-fallback-watch-youtube"
@@ -1019,7 +1063,7 @@ export function WatchZverevScreen({
             )}
           </div>
 
-          {/* Primary playback actions directly under the video */}
+          {/* Primary playback controls directly underneath the video */}
           <div className="watch-demo-controls-bar">
             <div className="watch-demo-controls-left">
               <button
@@ -1032,6 +1076,45 @@ export function WatchZverevScreen({
                 <RotateCcw size={13} />
                 <span>{verifiedSegment ? 'Replay first serve' : 'Restart video'}</span>
               </button>
+
+              {isNativeVideo && (
+                <>
+                  <button
+                    id="btn-demo-step-back"
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!isPlayerReady}
+                    onClick={() => handleStepNativeFrame(-1)}
+                    aria-label="Previous frame"
+                  >
+                    <ChevronLeft size={13} />
+                    <span>-1f</span>
+                  </button>
+                  <button
+                    id="btn-demo-step-fwd"
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!isPlayerReady}
+                    onClick={() => handleStepNativeFrame(1)}
+                    aria-label="Next frame"
+                  >
+                    <span>+1f</span>
+                    <ChevronRight size={13} />
+                  </button>
+                  {[0.25, 0.5, 1].map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!isPlayerReady}
+                      data-active={nativePlaybackRate === rate}
+                      onClick={() => handleChangeNativeSpeed(rate)}
+                    >
+                      {rate}×
+                    </button>
+                  ))}
+                </>
+              )}
 
               {!clip.isTemporaryLocalPreview && (
                 <a
@@ -1049,7 +1132,7 @@ export function WatchZverevScreen({
 
             {verifiedSegment && (
               <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                Segment: {formatClock(verifiedSegment.startSec)} – {formatClock(verifiedSegment.endSec)}
+                {formatClock(verifiedSegment.startSec)} – {formatClock(verifiedSegment.endSec)}
               </span>
             )}
           </div>
@@ -1076,31 +1159,29 @@ export function WatchZverevScreen({
           </div>
         </section>
 
-        {/* Focused coach-style side panel */}
+        {/* Concise observation & handoff panel (single Analyze my serve action) */}
         <aside className="watch-demo-aside" aria-label="Serve viewing notes">
           <section className="finding-card">
             <div className="finding-card-top">
               <span className="section-label" style={{ margin: 0 }}>
                 {clip.eventLabel}
               </span>
-              <span className="badge">Viewing only</span>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                {clip.isSlowMotion && <span className="badge badge-warn">Slow motion</span>}
+                <span className="badge" data-source={activeSource} id="watch-demo-source-badge">
+                  {isNativeVideo ? 'Native video player' : 'Viewing only'}
+                </span>
+              </div>
             </div>
-
-            <h1 className="finding-headline">
-              {verifiedSegment
-                ? `${clip.playerName} — First serve`
-                : `${clip.playerName} — Serve footage`}
-            </h1>
 
             {verifiedSegment ? (
               <>
                 <p className="finding-sub">
-                  Watch one complete first serve from preparation through landing, then tap either
-                  moment below to jump straight to it and pause to study the frame.
+                  Watch the full delivery uninterrupted, then tap either moment below to see what
+                  the camera captures.
                 </p>
 
                 <div className="watch-demo-prompts">
-                  <div className="section-label">Key moments in this serve</div>
                   <div className="watch-demo-prompt-list">
                     {verifiedSegment.prompts.map((prompt) => (
                       <button
@@ -1143,8 +1224,21 @@ export function WatchZverevScreen({
               onClick={() => ownFileInputRef.current?.click()}
             >
               <Upload size={15} />
-              <span>Analyze my serve</span>
+              <span>Now analyze my serve</span>
             </button>
+
+            {onOpenLocalReference && (
+              <button
+                id="btn-open-local-reference"
+                type="button"
+                className="btn btn-sm"
+                style={{ width: '100%' }}
+                onClick={onOpenLocalReference}
+              >
+                <Film size={14} />
+                <span>Open a reference clip on this device</span>
+              </button>
+            )}
 
             {/* Expandable technical & privacy details */}
             <div className="collapsible-panel" style={{ marginTop: 4 }}>

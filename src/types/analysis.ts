@@ -5,6 +5,7 @@ export type SupportedMovement = 'tennis_serve';
 export type AppScreen =
   | 'start'
   | 'watch_demo'
+  | 'local_reference'
   | 'setup'
   | 'compare_setup'
   | 'review'

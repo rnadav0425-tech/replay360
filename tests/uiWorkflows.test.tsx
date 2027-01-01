@@ -232,7 +232,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     fireEvent.change(document.getElementById('input-demo-own-video')!, {
       target: { files: [ownFile] },
     });
-    expect(onSelectOwnFile).toHaveBeenCalledWith(ownFile);
+    expect(onSelectOwnFile).toHaveBeenCalledWith(ownFile, expect.stringMatching(/knees/i));
     unmount();
 
     // When verifiedSegment IS populated, clickable prompts appear and replay targets verified start

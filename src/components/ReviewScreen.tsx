@@ -54,6 +54,8 @@ interface ReviewScreenProps {
   onOpenConsistency?: () => void;
   /** Optional badge label when inspecting a serve inside an active consistency set (e.g. "Serve 2") */
   activeServeLabel?: string;
+  /** Optional learning question carried over from the viewing demo */
+  carryoverQuestion?: string | null;
   onOverrideEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
   /** Opens a second local video file for synchronized comparison against this serve */
   onSelectComparisonFile?: (file: File) => void;
@@ -84,6 +86,7 @@ export function ReviewScreen({
   onChangeResultTag,
   onOpenConsistency,
   activeServeLabel,
+  carryoverQuestion = null,
   onOverrideEvent,
   onSelectComparisonFile,
   onCompareWithVerifiedReference,
@@ -469,6 +472,13 @@ export function ReviewScreen({
                     )}
                   </div>
                 </div>
+
+                {carryoverQuestion && !video.isReferenceClip && (
+                  <div id="review-carryover-question" className="carryover-question-banner">
+                    <span className="carryover-question-label">Question from reference video</span>
+                    <span>{carryoverQuestion}</span>
+                  </div>
+                )}
 
                 <h1 className="finding-headline">{summaryCopy.headline}</h1>
                 <p className="finding-sub">{summaryCopy.sentence}</p>

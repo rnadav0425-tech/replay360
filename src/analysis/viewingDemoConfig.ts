@@ -2,6 +2,9 @@ import persistedDemoSegment from './verifiedDemoSegment.json';
 
 export type DemoPlaybackSource = 'native' | 'youtube';
 
+export const DEMO_CARRYOVER_QUESTION =
+  'When do my knees start to straighten relative to my tossing hand?';
+
 export interface ViewingDemoPrompt {
   id: 'tossing_hand' | 'knees' | string;
   label: string;
@@ -11,11 +14,14 @@ export interface ViewingDemoPrompt {
 
 export interface VerifiedViewingSegment {
   /**
-   * Exact media source identifier this segment was visually verified against
-   * (e.g., "youtube:FxLdbzwcbDQ", "native:https://...", or "local:temp-preview").
-   * Prevents YouTube timestamps from ever being reused on a separately trimmed native clip.
+   * Exact media source identifier this segment was visually verified against,
+   * including revision for native assets (e.g., "youtube:FxLdbzwcbDQ" or "native:zverev-cincy-2014@v1").
    */
   sourceKey: string;
+  /** Optional stable asset ID matching ViewingDemoClip.nativeAssetId or youtubeVideoId */
+  assetId?: string;
+  /** Optional revision tag so replacing an MP4 under the same URL invalidates old annotations */
+  revision?: string;
   /** Exact start of the verified first-serve motion in seconds (just before preparation) */
   startSec: number;
   /** Exact end of the verified first-serve motion in seconds (just after landing) */
@@ -34,6 +40,9 @@ export interface ViewingDemoClip {
    * for website use is supplied (via env config VITE_ZVEREV_NATIVE_VIDEO_URL or local preview).
    */
   nativeVideoUrl?: string;
+  /** Stable native asset ID + revision so replacing an MP4 at the same URL never inherits stale timestamps */
+  nativeAssetId?: string;
+  nativeRevision?: string;
   /** Optional poster image URL taken from the actual authorized footage when permitted */
   posterUrl?: string;
   /** True ONLY when testing a temporary local file chosen inside the private Mark this serve tool */
@@ -44,8 +53,12 @@ export interface ViewingDemoClip {
   eventLabel: string;
   isSlowMotion: boolean;
   /**
-   * Populated ONLY with visually confirmed timestamps bound to a matching sourceKey.
-   * Kept null until confirmed so Replay 360 never guesses timestamps or shows the kick serve.
+   * Separately verified segments keyed by sourceKey so native MP4 and YouTube compilation
+   * never share or overwrite each other's timestamps.
+   */
+  segmentsBySource?: Record<string, VerifiedViewingSegment>;
+  /**
+   * Legacy single verified segment field (validated strictly against expectedSourceKey).
    */
   verifiedSegment: VerifiedViewingSegment | null;
 }
@@ -53,23 +66,31 @@ export interface ViewingDemoClip {
 export function getClipSourceKey(clip: ViewingDemoClip, source: DemoPlaybackSource): string {
   if (source === 'native') {
     if (clip.isTemporaryLocalPreview) return 'local:temp-preview';
-    return `native:${clip.nativeVideoUrl ?? ''}`;
+    if (clip.nativeAssetId) {
+      const rev = clip.nativeRevision ? `@${clip.nativeRevision}` : '';
+      return `native:${clip.nativeAssetId}${rev}`;
+    }
+    const rev = clip.nativeRevision ? `@${clip.nativeRevision}` : '';
+    return `native:${clip.nativeVideoUrl ?? ''}${rev}`;
   }
   return `youtube:${clip.youtubeVideoId}`;
 }
 
 /**
- * Validates that a verified segment belongs to the exact active video source, has valid bounds
- * inside the clip's duration (when known), and keeps every prompt inside [startSec, endSec].
- * Returns null if stale, mismatched, or invalid so Replay 360 never applies broken timestamps.
+ * Validates that a verified segment belongs to the exact active video source + revision,
+ * has valid bounds inside the clip's duration (when known), and keeps every prompt inside [startSec, endSec].
  */
 export function validateVerifiedSegment(
   segment: VerifiedViewingSegment | null | undefined,
   expectedSourceKey: string,
   mediaDurationSec?: number | null,
+  expectedRevision?: string,
 ): VerifiedViewingSegment | null {
   if (!segment) return null;
   if (typeof segment.sourceKey !== 'string' || segment.sourceKey !== expectedSourceKey) {
+    return null;
+  }
+  if (expectedRevision && segment.revision && segment.revision !== expectedRevision) {
     return null;
   }
   if (!Number.isFinite(segment.startSec) || !Number.isFinite(segment.endSec)) {
@@ -107,6 +128,24 @@ export function validateVerifiedSegment(
 }
 
 /**
+ * Resolves the verified first-serve segment specifically for the requested playback source.
+ * Never reuses YouTube compilation timestamps on a native MP4 or vice versa.
+ */
+export function getVerifiedSegmentForSource(
+  clip: ViewingDemoClip,
+  source: DemoPlaybackSource,
+  mediaDurationSec?: number | null,
+): VerifiedViewingSegment | null {
+  const expectedKey = getClipSourceKey(clip, source);
+  const expectedRev = source === 'native' ? clip.nativeRevision : undefined;
+  const fromMap = clip.segmentsBySource?.[expectedKey];
+  if (fromMap) {
+    return validateVerifiedSegment(fromMap, expectedKey, mediaDurationSec, expectedRev);
+  }
+  return validateVerifiedSegment(clip.verifiedSegment, expectedKey, mediaDurationSec, expectedRev);
+}
+
+/**
  * Determines the ordered delivery sources for a viewing demo clip.
  * - Preferred: approved native video URL (works even when YouTube is blocked)
  * - Secondary: official YouTube IFrame Player API (skipped for temporary local file previews)
@@ -125,62 +164,72 @@ export function resolveDemoSourceOrder(clip: ViewingDemoClip): DemoPlaybackSourc
   return ['youtube'];
 }
 
-function readConfiguredNativeVideoUrl(): string | undefined {
-  const raw = import.meta.env.VITE_ZVEREV_NATIVE_VIDEO_URL;
+function readEnvString(raw: unknown): string | undefined {
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
 }
 
-function readConfiguredPosterUrl(): string | undefined {
-  const raw = import.meta.env.VITE_ZVEREV_NATIVE_POSTER_URL;
-  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
-}
-
-function readPersistedVerifiedSegment(
-  primarySourceKey: string,
-): VerifiedViewingSegment | null {
-  const envJson = import.meta.env.VITE_ZVEREV_VERIFIED_SEGMENT_JSON;
-  if (typeof envJson === 'string' && envJson.trim().length > 0) {
-    try {
-      const parsed = JSON.parse(envJson) as VerifiedViewingSegment;
-      return validateVerifiedSegment(parsed, primarySourceKey);
-    } catch {
-      return null;
-    }
+function readPersistedSegmentsMap(): Record<string, VerifiedViewingSegment> {
+  const map: Record<string, VerifiedViewingSegment> = {};
+  const persisted = persistedDemoSegment as {
+    segmentsBySource?: Record<string, VerifiedViewingSegment>;
+    verifiedSegment?: VerifiedViewingSegment | null;
+  };
+  if (persisted.segmentsBySource) {
+    Object.assign(map, persisted.segmentsBySource);
+  }
+  if (persisted.verifiedSegment && persisted.verifiedSegment.sourceKey) {
+    map[persisted.verifiedSegment.sourceKey] = persisted.verifiedSegment;
   }
 
-  const fileSegment = (
-    persistedDemoSegment as { verifiedSegment?: VerifiedViewingSegment | null }
-  ).verifiedSegment;
-  return validateVerifiedSegment(fileSegment ?? null, primarySourceKey);
+  const envJson = readEnvString(import.meta.env.VITE_ZVEREV_VERIFIED_SEGMENT_JSON);
+  if (envJson) {
+    try {
+      const parsed = JSON.parse(envJson) as VerifiedViewingSegment;
+      if (parsed && parsed.sourceKey) {
+        map[parsed.sourceKey] = parsed;
+      }
+    } catch {
+      // Ignore malformed env JSON
+    }
+  }
+  return map;
 }
 
-const configuredNativeUrl = readConfiguredNativeVideoUrl();
-const configuredPosterUrl = readConfiguredPosterUrl();
-const defaultPrimarySourceKey = configuredNativeUrl
-  ? `native:${configuredNativeUrl}`
-  : 'youtube:FxLdbzwcbDQ';
+const configuredNativeUrl = readEnvString(import.meta.env.VITE_ZVEREV_NATIVE_VIDEO_URL);
+const configuredNativeAssetId = readEnvString(import.meta.env.VITE_ZVEREV_NATIVE_ASSET_ID);
+const configuredNativeRevision = readEnvString(import.meta.env.VITE_ZVEREV_NATIVE_REVISION);
+const configuredPosterUrl = readEnvString(import.meta.env.VITE_ZVEREV_NATIVE_POSTER_URL);
+const persistedSegmentsMap = readPersistedSegmentsMap();
 
-/**
- * Viewing-only Zverev demo configuration.
- * - Preferred delivery: approved native media URL via VITE_ZVEREV_NATIVE_VIDEO_URL (when authorized).
- * - Fallback/secondary delivery: official YouTube IFrame Player API (TennisUnleashed, Cincinnati 2014).
- * - verifiedSegment loads from src/analysis/verifiedDemoSegment.json (or VITE_ZVEREV_VERIFIED_SEGMENT_JSON)
- *   and is automatically invalidated if its sourceKey does not match the active media source.
- */
-export const ZVEREV_VIEWING_DEMO: ViewingDemoClip = {
+const defaultBaseClip: ViewingDemoClip = {
   id: 'zverev-cincinnati-2014-demo',
   playerName: 'Alexander Zverev',
   youtubeVideoId: 'FxLdbzwcbDQ',
   watchUrl: 'https://www.youtube.com/watch?v=FxLdbzwcbDQ',
   nativeVideoUrl: configuredNativeUrl,
+  nativeAssetId: configuredNativeAssetId,
+  nativeRevision: configuredNativeRevision,
   posterUrl: configuredPosterUrl,
   title: 'Alexander Zverev Slow Motion 1st Serve, Kick Serve and Groundstrokes | Cincinnati 2014',
   creatorName: 'TennisUnleashed',
   creatorUrl: 'https://www.youtube.com/@TennisUnleashed',
   eventLabel: 'Cincinnati 2014 · Slow motion',
   isSlowMotion: true,
-  verifiedSegment: readPersistedVerifiedSegment(defaultPrimarySourceKey),
+  segmentsBySource: persistedSegmentsMap,
+  verifiedSegment: null,
 };
+
+const defaultPrimarySource = resolveDemoSourceOrder(defaultBaseClip)[0];
+defaultBaseClip.verifiedSegment = getVerifiedSegmentForSource(defaultBaseClip, defaultPrimarySource);
+
+/**
+ * Viewing-only Zverev demo configuration.
+ * - Preferred delivery: approved native media URL via VITE_ZVEREV_NATIVE_VIDEO_URL (when authorized).
+ * - Secondary delivery: official YouTube IFrame Player API (TennisUnleashed, Cincinnati 2014).
+ * - Per-source segments load from src/analysis/verifiedDemoSegment.json (or VITE_ZVEREV_VERIFIED_SEGMENT_JSON)
+ *   and are validated against the active sourceKey and revision.
+ */
+export const ZVEREV_VIEWING_DEMO: ViewingDemoClip = defaultBaseClip;
 
 /**
  * Returns the honest public CTA label:
@@ -189,8 +238,7 @@ export const ZVEREV_VIEWING_DEMO: ViewingDemoClip = {
  */
 export function getViewingDemoCtaLabel(clip: ViewingDemoClip): string {
   const sources = resolveDemoSourceOrder(clip);
-  const primaryKey = getClipSourceKey(clip, sources[0]);
-  const valid = validateVerifiedSegment(clip.verifiedSegment, primaryKey);
+  const valid = getVerifiedSegmentForSource(clip, sources[0]);
   return valid ? 'Watch Zverev’s first serve' : 'Watch Zverev’s serve footage';
 }
 
@@ -198,8 +246,7 @@ export function getViewingDemoCtaLabel(clip: ViewingDemoClip): string {
  * Builds an external YouTube watch URL (deep-linking to the verified YouTube start when valid).
  */
 export function buildYouTubeWatchUrl(clip: ViewingDemoClip, timestampSec?: number | null): string {
-  const ytKey = getClipSourceKey(clip, 'youtube');
-  const validYtSeg = validateVerifiedSegment(clip.verifiedSegment, ytKey);
+  const validYtSeg = getVerifiedSegmentForSource(clip, 'youtube');
   const target = timestampSec ?? validYtSeg?.startSec ?? null;
   if (target !== null && target > 0) {
     return `${clip.watchUrl}&t=${Math.floor(target)}s`;

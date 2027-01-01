@@ -7,6 +7,7 @@ import {
 } from './analysis/precomputedDemo';
 import { applyUserEventOverride } from './analysis/serveTimingDetector';
 import {
+  DEMO_CARRYOVER_QUESTION,
   isLocalMarkServeAllowed,
   isMarkServeRouteRequested,
   ZVEREV_VIEWING_DEMO,
@@ -14,6 +15,7 @@ import {
 } from './analysis/viewingDemoConfig';
 import { CompareScreen } from './components/CompareScreen';
 import { ConsistencyScreen } from './components/ConsistencyScreen';
+import { LocalReferenceViewer } from './components/LocalReferenceViewer';
 import {
   MarkServeDevTool,
   type MarkedServePreviewPayload,
@@ -109,6 +111,7 @@ export function App({
   const [athleteContext, setAthleteContext] = useState<AthleteContext>(DEFAULT_CONTEXT);
   const [analysis, setAnalysis] = useState<ServeTimingAnalysis | null>(null);
   const [primaryResultTag, setPrimaryResultTag] = useState<ServeResultTag | null>(null);
+  const [carryoverQuestion, setCarryoverQuestion] = useState<string | null>(null);
 
   // 3-Serve Practice Set ("Check my consistency")
   const [practiceSlots, setPracticeSlots] = useState<
@@ -219,6 +222,7 @@ export function App({
       setAthleteContext(DEFAULT_CONTEXT);
       setAnalysis(null);
       setPrimaryResultTag(null);
+      setCarryoverQuestion(null);
       setPracticeSlots([null, null, null]);
       setActiveReviewSlotIndex(null);
       setPendingConsistencySlot(null);
@@ -1165,7 +1169,10 @@ export function App({
               errorMessage={uploadError}
               defaultGuideOpen={startGuideOpen}
               viewingDemo={activeViewingDemo}
-              onSelectFile={handleSelectFile}
+              onSelectFile={(file) => {
+                setCarryoverQuestion(null);
+                void handleSelectFile(file);
+              }}
               onOpenViewingDemo={() => setScreen('watch_demo')}
               onDismissError={() => setUploadError(null)}
             />
@@ -1174,8 +1181,22 @@ export function App({
           {screen === 'watch_demo' && (
             <WatchZverevScreen
               clip={activeViewingDemo}
-              onSelectOwnFile={handleSelectFile}
+              onSelectOwnFile={(file, question) => {
+                setCarryoverQuestion(question ?? DEMO_CARRYOVER_QUESTION);
+                void handleSelectFile(file);
+              }}
+              onOpenLocalReference={() => setScreen('local_reference')}
               onBackHome={() => setScreen('start')}
+            />
+          )}
+
+          {screen === 'local_reference' && (
+            <LocalReferenceViewer
+              onSelectOwnServe={(file) => {
+                setCarryoverQuestion(DEMO_CARRYOVER_QUESTION);
+                void handleSelectFile(file);
+              }}
+              onBack={() => setScreen('watch_demo')}
             />
           )}
         </>
@@ -1255,6 +1276,7 @@ export function App({
           }}
           onOpenConsistency={handleOpenConsistency}
           activeServeLabel={activeReviewSlot ? activeReviewSlot.label : undefined}
+          carryoverQuestion={carryoverQuestion}
           onOverrideEvent={handleOverrideEvent}
           onSelectComparisonFile={(file) => {
             setComparisonSource(null);

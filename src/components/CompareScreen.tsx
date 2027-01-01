@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -10,11 +10,11 @@ import {
   Film,
   Pause,
   Play,
-  RefreshCw,
   Repeat,
   RotateCcw,
   Scissors,
   Sliders,
+  Upload,
 } from 'lucide-react';
 import {
   buildComparisonInsight,
@@ -35,19 +35,22 @@ interface CompareScreenProps {
   userAnalysis: ServeTimingAnalysis;
   referenceVideo: VideoMetadata;
   referenceAnalysis: ServeTimingAnalysis;
-  referencePlayerName?: string;
-  /** True ONLY when pairing the bundled Sample player clip with the pro reference clip. */
-  isDemoComparison?: boolean;
-  /** True ONLY when demo results came from validated precomputed-demo.json. */
-  isPrecomputedDemo?: boolean;
-  isRerunningDemo?: boolean;
-  rerunDemoProgressText?: string | null;
-  onRerunDemoLive?: () => void;
   onOverrideUserEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
+  onSelectComparisonFile?: (file: File) => void;
+  isPreparingComparison?: boolean;
   onAdjustTrim?: () => void;
   onInspectSeparately?: () => void;
   onBackToReview: () => void;
-  onAnalyzeOwnServe?: () => void;
+}
+
+interface TimelineTickItem {
+  id: 'sync' | 'subject' | 'ref';
+  className: string;
+  label: string;
+  title: string;
+  rawPct: number;
+  labelPct: number;
+  lane: 0 | 1;
 }
 
 const COMPARE_SPEEDS = [1, 0.5, 0.25] as const;
@@ -57,22 +60,65 @@ function formatRelativeTime(relSec: number): string {
   return `${relSec > 0 ? '+' : ''}${relSec.toFixed(2)}s`;
 }
 
+function getShortLabel(fullLabel: string, fallback: string): string {
+  const trimmed = fullLabel.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.toLowerCase() === 'your serve') return 'You';
+  if (trimmed.toLowerCase() === 'second serve') return '2nd';
+  return trimmed.split(/\s+/)[0] || fallback;
+}
+
+/**
+ * Places timeline marker pills across two staggered horizontal lanes whenever two ticks fall
+ * close together so marker labels never collide on 375px / 390px phone screens or desktop.
+ */
+function buildStaggeredTicks(
+  items: Array<{
+    id: 'sync' | 'subject' | 'ref';
+    className: string;
+    label: string;
+    title: string;
+    rawPct: number;
+  }>,
+): TimelineTickItem[] {
+  const sorted = [...items].sort((a, b) => a.rawPct - b.rawPct);
+  const lastPctByLane: [number, number] = [-100, -100];
+  const MIN_SEPARATION_PCT = 20;
+
+  return sorted.map((item) => {
+    const labelPct = Math.max(7, Math.min(93, item.rawPct));
+    const distLane0 = labelPct - lastPctByLane[0];
+    const distLane1 = labelPct - lastPctByLane[1];
+
+    let lane: 0 | 1 = 0;
+    if (distLane0 >= MIN_SEPARATION_PCT) {
+      lane = 0;
+    } else if (distLane1 >= MIN_SEPARATION_PCT) {
+      lane = 1;
+    } else {
+      lane = distLane1 > distLane0 ? 1 : 0;
+    }
+    lastPctByLane[lane] = labelPct;
+
+    return {
+      ...item,
+      labelPct,
+      lane,
+    };
+  });
+}
+
 export function CompareScreen({
   userVideo,
   userAnalysis,
   referenceVideo,
   referenceAnalysis,
-  referencePlayerName = 'Zarina Diyas',
-  isDemoComparison = false,
-  isPrecomputedDemo = false,
-  isRerunningDemo = false,
-  rerunDemoProgressText = null,
-  onRerunDemoLive,
   onOverrideUserEvent,
+  onSelectComparisonFile,
+  isPreparingComparison = false,
   onAdjustTrim,
   onInspectSeparately,
   onBackToReview,
-  onAnalyzeOwnServe,
 }: CompareScreenProps) {
   const userVideoRef = useRef<HTMLVideoElement | null>(null);
   const refVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -80,6 +126,7 @@ export function CompareScreen({
   const refCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const userBoxRef = useRef<HTMLDivElement | null>(null);
   const refBoxRef = useRef<HTMLDivElement | null>(null);
+  const swapFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [syncAnchor, setSyncAnchor] = useState<ComparisonSyncAnchor>('toss_peak');
   // Start playing both serves continuously at normal speed (1x) first
@@ -103,9 +150,11 @@ export function CompareScreen({
   const [techDetailsOpen, setTechDetailsOpen] = useState<boolean>(false);
   const [resizeNonce, setResizeNonce] = useState<number>(0);
 
-  const subjectLabel = isDemoComparison ? 'Sample player' : 'Your serve';
-  const subjectShort = isDemoComparison ? 'Sample' : 'You';
-  const refShortName = referencePlayerName.split(' ')[0] || referencePlayerName;
+  // Derive ALL player titles, subtitles, and optional credits strictly from selected clips
+  const subjectLabel = userVideo.displayLabel ?? 'Your serve';
+  const referenceLabel = referenceVideo.displayLabel ?? 'Second serve';
+  const subjectShort = getShortLabel(subjectLabel, 'You');
+  const refShortName = getShortLabel(referenceLabel, '2nd');
 
   const syncPlan = useMemo(
     () => computeComparisonSyncPlan(userAnalysis, referenceAnalysis, syncAnchor),
@@ -115,10 +164,11 @@ export function CompareScreen({
   const insight = useMemo(
     () =>
       buildComparisonInsight(userAnalysis, referenceAnalysis, syncPlan, {
-        referenceName: referencePlayerName,
-        isDemoComparison,
+        subjectLabel,
+        referenceName: referenceLabel,
+        isReferencePro: Boolean(referenceVideo.isReferenceClip),
       }),
-    [userAnalysis, referenceAnalysis, syncPlan, referencePlayerName, isDemoComparison],
+    [userAnalysis, referenceAnalysis, syncPlan, subjectLabel, referenceLabel, referenceVideo.isReferenceClip],
   );
 
   const canSyncToss =
@@ -490,17 +540,31 @@ export function CompareScreen({
     renderDualOverlays(nextUserSec, refDisplayTimeSec);
   };
 
-  const relToPct = (rel: number): number => {
-    if (syncPlan.sharedDurationSec <= 0) return 0;
-    const raw = ((rel - syncPlan.sharedMinRelSec) / syncPlan.sharedDurationSec) * 100;
-    return Math.max(0, Math.min(100, raw));
+  const handleSwapFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && onSelectComparisonFile) {
+      onSelectComparisonFile(file);
+    }
+    e.target.value = '';
   };
 
-  const isRelInShared = (rel: number | null): rel is number =>
-    rel !== null &&
-    syncPlan.canSync &&
-    rel >= syncPlan.sharedMinRelSec - 0.015 &&
-    rel <= syncPlan.sharedMaxRelSec + 0.015;
+  const relToPct = useCallback(
+    (rel: number): number => {
+      if (syncPlan.sharedDurationSec <= 0) return 0;
+      const raw = ((rel - syncPlan.sharedMinRelSec) / syncPlan.sharedDurationSec) * 100;
+      return Math.max(0, Math.min(100, raw));
+    },
+    [syncPlan.sharedDurationSec, syncPlan.sharedMinRelSec],
+  );
+
+  const isRelInShared = useCallback(
+    (rel: number | null): rel is number =>
+      rel !== null &&
+      syncPlan.canSync &&
+      rel >= syncPlan.sharedMinRelSec - 0.015 &&
+      rel <= syncPlan.sharedMaxRelSec + 0.015,
+    [syncPlan.canSync, syncPlan.sharedMinRelSec, syncPlan.sharedMaxRelSec],
+  );
 
   const userHasManualMarker =
     userAnalysis.tossWristPeak.origin === 'user_adjusted' ||
@@ -508,62 +572,64 @@ export function CompareScreen({
 
   const secondaryFocus: ObservationFocus = syncAnchor === 'toss_peak' ? 'leg_extension' : 'toss_peak';
   const secondaryShortLabel =
-    syncAnchor === 'toss_peak' ? 'knees' : 'highest tossing hand';
+    syncAnchor === 'toss_peak' ? 'knees' : 'tossing hand';
+  const anchorShortLabel =
+    syncAnchor === 'toss_peak' ? 'highest tossing hand' : 'knees straighten';
+
+  const staggeredTicks = useMemo(() => {
+    const raw: Array<{
+      id: 'sync' | 'subject' | 'ref';
+      className: string;
+      label: string;
+      title: string;
+      rawPct: number;
+    }> = [];
+    if (isRelInShared(0)) {
+      raw.push({
+        id: 'sync',
+        className: 'compare-tick-sync',
+        label: 'Sync 0s',
+        title: `Aligned at ${anchorShortLabel} (0.00s)`,
+        rawPct: relToPct(0),
+      });
+    }
+    if (isRelInShared(syncPlan.userSecondaryRelSec)) {
+      raw.push({
+        id: 'subject',
+        className: 'compare-tick-user',
+        label: `${subjectShort} ${secondaryShortLabel === 'knees' ? 'knees' : 'hand'}`,
+        title: `${subjectLabel}: ${secondaryShortLabel} (${formatRelativeTime(syncPlan.userSecondaryRelSec)})`,
+        rawPct: relToPct(syncPlan.userSecondaryRelSec),
+      });
+    }
+    if (isRelInShared(syncPlan.refSecondaryRelSec)) {
+      raw.push({
+        id: 'ref',
+        className: 'compare-tick-ref',
+        label: `${refShortName} ${secondaryShortLabel === 'knees' ? 'knees' : 'hand'}`,
+        title: `${referenceLabel}: ${secondaryShortLabel} (${formatRelativeTime(syncPlan.refSecondaryRelSec)})`,
+        rawPct: relToPct(syncPlan.refSecondaryRelSec),
+      });
+    }
+    return buildStaggeredTicks(raw);
+  }, [
+    isRelInShared,
+    relToPct,
+    syncPlan.userSecondaryRelSec,
+    syncPlan.refSecondaryRelSec,
+    anchorShortLabel,
+    subjectShort,
+    subjectLabel,
+    refShortName,
+    referenceLabel,
+    secondaryShortLabel,
+  ]);
+
   const showManualMarkingControls =
-    !isDemoComparison &&
-    (!syncPlan.canSync || insight.missingUserMoments.length > 0 || manualDrawerOpen);
+    !syncPlan.canSync || insight.missingUserMoments.length > 0 || manualDrawerOpen;
 
   return (
     <main className="compare-page">
-      {/* Pre-analyzed example banner (demo only) */}
-      {isDemoComparison && (
-        <div id="compare-demo-banner" className="compare-demo-banner">
-          <div className="compare-demo-banner-left">
-            <span
-              id="badge-demo-source"
-              className={isPrecomputedDemo ? 'badge badge-lime' : 'badge badge-ok'}
-            >
-              {isPrecomputedDemo ? 'Pre-analyzed example' : 'Analyzed live on your device'}
-            </span>
-            <span className="compare-demo-banner-note">
-              {isPrecomputedDemo
-                ? 'Generated locally with the same pose detector used for uploads.'
-                : 'Re-analyzed fresh in your browser.'}
-            </span>
-          </div>
-
-          <div className="compare-demo-banner-actions">
-            {onRerunDemoLive && (
-              <button
-                id="btn-rerun-demo-live"
-                type="button"
-                className="btn btn-sm"
-                disabled={isRerunningDemo}
-                onClick={onRerunDemoLive}
-              >
-                <RefreshCw size={13} />
-                <span>
-                  {isRerunningDemo
-                    ? rerunDemoProgressText ?? 'Re-analyzing...'
-                    : 'Run analysis again'}
-                </span>
-              </button>
-            )}
-            {onAnalyzeOwnServe && (
-              <button
-                id="btn-compare-analyze-own"
-                type="button"
-                className="btn btn-sm btn-secondary-lime"
-                onClick={onAnalyzeOwnServe}
-              >
-                <Film size={13} />
-                <span>Analyze my serve</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Top compact toolbar: Back, Sync mode toggle, Highlights toggle */}
       <div className="compare-topbar">
         <button
@@ -573,7 +639,7 @@ export function CompareScreen({
           onClick={onBackToReview}
         >
           <ArrowLeft size={14} />
-          <span>{isDemoComparison ? 'Home' : 'Back to review'}</span>
+          <span>Back to review</span>
         </button>
 
         <div className="compare-sync-group" role="group" aria-label="Synchronize videos at">
@@ -609,27 +675,55 @@ export function CompareScreen({
           </button>
         </div>
 
-        <button
-          id="btn-compare-highlights"
-          type="button"
-          className="btn btn-sm"
-          onClick={() => setShowHighlights((prev) => !prev)}
-          aria-pressed={showHighlights}
-        >
-          {showHighlights ? <Eye size={14} /> : <EyeOff size={14} />}
-          <span>{showHighlights ? 'Hide highlights' : 'Show highlights'}</span>
-        </button>
+        <div className="compare-topbar-right">
+          {onSelectComparisonFile && (
+            <>
+              <button
+                id="btn-compare-swap-video"
+                type="button"
+                className="btn btn-sm"
+                disabled={isPreparingComparison}
+                onClick={() => swapFileInputRef.current?.click()}
+              >
+                <Upload size={13} />
+                <span>{isPreparingComparison ? 'Loading...' : 'Swap 2nd serve'}</span>
+              </button>
+              <input
+                ref={swapFileInputRef}
+                id="input-compare-swap-file"
+                type="file"
+                accept="video/*,.mp4,.mov,.webm,.m4v"
+                style={{ display: 'none' }}
+                onChange={handleSwapFileChange}
+              />
+            </>
+          )}
+
+          <button
+            id="btn-compare-highlights"
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setShowHighlights((prev) => !prev)}
+            aria-pressed={showHighlights}
+          >
+            {showHighlights ? <Eye size={14} /> : <EyeOff size={14} />}
+            <span>{showHighlights ? 'Hide highlights' : 'Show highlights'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Side-by-side (desktop) / Stacked (mobile) Dual Video Stage */}
       <section className="compare-stage-grid" aria-label="Synchronized serve comparison">
-        {/* Left/Top: Sample player OR Your serve (NEVER calls sample "Your serve") */}
+        {/* Left/Top: Subject clip */}
         <div className="compare-video-pane" id="compare-pane-user">
           <div className="compare-pane-header">
             <div className="compare-pane-label-group">
               <span id="compare-subject-label" className="compare-pane-title">
                 {subjectLabel}
               </span>
+              {userVideo.subtitle && (
+                <span className="compare-pane-sub">{userVideo.subtitle}</span>
+              )}
               {userHasManualMarker && (
                 <span className="badge badge-lime">Manually marked</span>
               )}
@@ -658,14 +752,16 @@ export function CompareScreen({
           </div>
         </div>
 
-        {/* Right/Bottom: Professional reference (Zarina Diyas, accurately labeled temporary ref) */}
+        {/* Right/Bottom: Comparison clip (derived strictly from referenceVideo metadata) */}
         <div className="compare-video-pane" id="compare-pane-ref">
           <div className="compare-pane-header">
             <div className="compare-pane-label-group">
               <span id="compare-ref-label" className="compare-pane-title">
-                {referencePlayerName}
+                {referenceLabel}
               </span>
-              <span className="compare-pane-sub">Temporary reference · Wimbledon 2017</span>
+              {referenceVideo.subtitle && (
+                <span className="compare-pane-sub">{referenceVideo.subtitle}</span>
+              )}
             </div>
             <span className="compare-pane-time mono">{refDisplayTimeSec.toFixed(2)}s</span>
           </div>
@@ -709,33 +805,21 @@ export function CompareScreen({
           <>
             <div className="compare-scrubber-wrap">
               <div className="compare-scrubber-track-markers" aria-hidden="true">
-                {isRelInShared(0) && (
-                  <div
-                    className="compare-tick compare-tick-sync"
-                    style={{ left: `${relToPct(0)}%` }}
-                    title="Synchronized moment (0.00s)"
-                  >
-                    <span>Sync</span>
+                {staggeredTicks.map((tick) => (
+                  <div key={tick.id}>
+                    <div
+                      className={`compare-tick-stem compare-tick-stem-lane-${tick.lane} ${tick.className}`}
+                      style={{ left: `${tick.rawPct}%` }}
+                    />
+                    <div
+                      className={`compare-tick ${tick.className} compare-tick-lane-${tick.lane}`}
+                      style={{ left: `${tick.labelPct}%` }}
+                      title={tick.title}
+                    >
+                      <span>{tick.label}</span>
+                    </div>
                   </div>
-                )}
-                {isRelInShared(syncPlan.userSecondaryRelSec) && (
-                  <div
-                    className="compare-tick compare-tick-user"
-                    style={{ left: `${relToPct(syncPlan.userSecondaryRelSec)}%` }}
-                    title={`${subjectLabel} ${secondaryShortLabel}`}
-                  >
-                    <span>{subjectShort}</span>
-                  </div>
-                )}
-                {isRelInShared(syncPlan.refSecondaryRelSec) && (
-                  <div
-                    className="compare-tick compare-tick-ref"
-                    style={{ left: `${relToPct(syncPlan.refSecondaryRelSec)}%` }}
-                    title={`${referencePlayerName} ${secondaryShortLabel}`}
-                  >
-                    <span>{refShortName}</span>
-                  </div>
-                )}
+                ))}
               </div>
 
               <input
@@ -805,7 +889,7 @@ export function CompareScreen({
               </div>
             </div>
 
-            {/* Quick pause-on-event chips with accurate single-event highlights */}
+            {/* Quick pause-on-event chips dynamically generated from the active sync anchor */}
             <div className="compare-event-pause-row" aria-label="Pause on key moments">
               {isRelInShared(0) && (
                 <button
@@ -815,11 +899,7 @@ export function CompareScreen({
                   onClick={() => handlePauseOnEvent(0, syncAnchor)}
                 >
                   <Pause size={12} />
-                  <span>
-                    {syncAnchor === 'toss_peak'
-                      ? 'Pause: highest tossing hand'
-                      : 'Pause: knees straighten'}
-                  </span>
+                  <span>Pause: {anchorShortLabel}</span>
                 </button>
               )}
               {isRelInShared(syncPlan.userSecondaryRelSec) && (
@@ -864,7 +944,7 @@ export function CompareScreen({
         )}
       </section>
 
-      {/* One prominent "Show me the difference" CTA + plain-English observation + What to look for + 3-serve check */}
+      {/* One prominent "Show me the difference" CTA + sync-aware What to look for + 3-serve check */}
       <section className="compare-insight-section" aria-label="Observed timing comparison">
         {insight.status === 'trimmed_out_of_shared_window' ? (
           <div id="compare-trimmed-out-card" className="compare-insight-card compare-insight-warn" role="alert">
@@ -876,7 +956,7 @@ export function CompareScreen({
               <p className="compare-insight-sentence">{insight.sentence}</p>
               <p className="compare-lookfor-text">{insight.whatToLookFor}</p>
               <div className="compare-recovery-actions">
-                {onAdjustTrim && !isDemoComparison && (
+                {onAdjustTrim && (
                   <button
                     id="btn-compare-adjust-trim"
                     type="button"
@@ -909,7 +989,7 @@ export function CompareScreen({
                 )}
               </div>
               <p className="compare-insight-sentence">{insight.sentence}</p>
-              <p className="compare-lookfor-text">
+              <p id="compare-what-to-look-for" className="compare-lookfor-text">
                 <strong>What to look for:</strong> {insight.whatToLookFor}
               </p>
             </div>
@@ -935,93 +1015,91 @@ export function CompareScreen({
           </div>
         )}
 
-        {/* Practical 3-serve repeatability check + non-fault reminder */}
+        {/* Practical 3-serve repeatability check + non-fault reminder (credits derived only from clip metadata) */}
         <div className="compare-next-step-card">
           <div className="compare-next-step-label">Check if this pattern repeats</div>
           <p className="compare-next-step-text">{insight.nextStep}</p>
           <p className="compare-neutral-note">
-            {insight.neutralReminder} · Temporary pro reference: {referencePlayerName} (Wimbledon
-            2017) · Filmed by John Lees Edmondson (CC BY-SA 4.0) · Not an endorsement.
+            {insight.neutralReminder}
+            {referenceVideo.creditLine ? ` · ${referenceVideo.creditLine}` : ''}
           </p>
         </div>
 
-        {/* Manual correction controls (only for athlete's own uploaded serve) */}
-        {!isDemoComparison && (
-          <section className="collapsible-panel">
-            <button
-              id="btn-compare-manual-toggle"
-              type="button"
-              className="collapsible-trigger"
-              aria-expanded={showManualMarkingControls}
-              onClick={() => setManualDrawerOpen((prev) => !prev)}
-            >
-              <span className="collapsible-trigger-left">
-                <Crosshair size={15} />
-                <span>Mark or adjust moments on your serve</span>
-              </span>
-              {showManualMarkingControls ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </button>
+        {/* Manual correction controls for your serve */}
+        <section className="collapsible-panel">
+          <button
+            id="btn-compare-manual-toggle"
+            type="button"
+            className="collapsible-trigger"
+            aria-expanded={showManualMarkingControls}
+            onClick={() => setManualDrawerOpen((prev) => !prev)}
+          >
+            <span className="collapsible-trigger-left">
+              <Crosshair size={15} />
+              <span>Mark or adjust moments on your serve</span>
+            </span>
+            {showManualMarkingControls ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </button>
 
-            {showManualMarkingControls && (
-              <div className="collapsible-body compare-manual-body">
-                <p className="compare-manual-hint">
-                  Scrub your clip to the exact frame you see, then tap a button below. Any manual
-                  correction is labeled clearly as your marker.
-                </p>
+          {showManualMarkingControls && (
+            <div className="collapsible-body compare-manual-body">
+              <p className="compare-manual-hint">
+                Scrub your clip to the exact frame you see, then tap a button below. Any manual
+                correction is labeled clearly as your marker.
+              </p>
 
-                <div className="compare-manual-scrubber-row">
-                  <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Your serve: {userDisplayTimeSec.toFixed(2)}s
-                  </span>
-                  <input
-                    id="compare-manual-user-scrubber"
-                    type="range"
-                    className="compare-scrubber"
-                    aria-label="Scrub your serve to mark a moment manually"
-                    min={userAnalysis.trimWindow.startSec}
-                    max={userAnalysis.trimWindow.endSec}
-                    step={0.01}
-                    value={userDisplayTimeSec}
-                    onChange={(e) => handleManualScrubUserOnly(Number(e.target.value))}
-                  />
-                </div>
-
-                <div className="compare-manual-actions">
-                  <button
-                    id="btn-compare-mark-toss"
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => onOverrideUserEvent('toss_peak', userDisplayTimeSec)}
-                  >
-                    Mark highest tossing hand at {userDisplayTimeSec.toFixed(2)}s
-                  </button>
-                  <button
-                    id="btn-compare-mark-knees"
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => onOverrideUserEvent('leg_extension', userDisplayTimeSec)}
-                  >
-                    Mark knees at {userDisplayTimeSec.toFixed(2)}s
-                  </button>
-                  {userHasManualMarker && (
-                    <button
-                      id="btn-compare-reset-manual"
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      onClick={() => {
-                        onOverrideUserEvent('toss_peak', null);
-                        onOverrideUserEvent('leg_extension', null);
-                      }}
-                    >
-                      <RotateCcw size={13} />
-                      <span>Reset to automatic</span>
-                    </button>
-                  )}
-                </div>
+              <div className="compare-manual-scrubber-row">
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {subjectLabel}: {userDisplayTimeSec.toFixed(2)}s
+                </span>
+                <input
+                  id="compare-manual-user-scrubber"
+                  type="range"
+                  className="compare-scrubber"
+                  aria-label="Scrub your serve to mark a moment manually"
+                  min={userAnalysis.trimWindow.startSec}
+                  max={userAnalysis.trimWindow.endSec}
+                  step={0.01}
+                  value={userDisplayTimeSec}
+                  onChange={(e) => handleManualScrubUserOnly(Number(e.target.value))}
+                />
               </div>
-            )}
-          </section>
-        )}
+
+              <div className="compare-manual-actions">
+                <button
+                  id="btn-compare-mark-toss"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onOverrideUserEvent('toss_peak', userDisplayTimeSec)}
+                >
+                  Mark highest tossing hand at {userDisplayTimeSec.toFixed(2)}s
+                </button>
+                <button
+                  id="btn-compare-mark-knees"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onOverrideUserEvent('leg_extension', userDisplayTimeSec)}
+                >
+                  Mark knees at {userDisplayTimeSec.toFixed(2)}s
+                </button>
+                {userHasManualMarker && (
+                  <button
+                    id="btn-compare-reset-manual"
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => {
+                      onOverrideUserEvent('toss_peak', null);
+                      onOverrideUserEvent('leg_extension', null);
+                    }}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset to automatic</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
 
         {/* Technical details hidden until requested */}
         <section className="collapsible-panel">
@@ -1049,7 +1127,7 @@ export function CompareScreen({
                   </div>
                 </div>
                 <div className="kv-cell">
-                  <div className="kv-label">{referencePlayerName} frames</div>
+                  <div className="kv-label">{referenceLabel} frames</div>
                   <div className="kv-value">
                     {referenceAnalysis.cadence.uniqueDecodedFrameCount} ({referenceAnalysis.cadence.medianIntervalMs ? `${Math.round(referenceAnalysis.cadence.medianIntervalMs)} ms` : '—'})
                   </div>
@@ -1061,7 +1139,7 @@ export function CompareScreen({
                   </div>
                 </div>
                 <div className="kv-cell">
-                  <div className="kv-label">{referencePlayerName} gap</div>
+                  <div className="kv-label">{referenceLabel} gap</div>
                   <div className="kv-value">
                     {insight.refDeltaMs !== null ? `${(insight.refDeltaMs / 1000).toFixed(2)}s` : '—'}
                   </div>

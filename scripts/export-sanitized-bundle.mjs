@@ -29,7 +29,6 @@ const APPROVED_PATHS = [
   'tsconfig.node.json',
   'vite.config.ts',
   'public/favicon.svg',
-  'public/samples',
   'scripts/sync-assets.mjs',
   'scripts/export-sanitized-bundle.mjs',
   'src',

@@ -28,12 +28,14 @@ export interface VideoMetadata {
   aspectRatio: number;
   orientation: 'portrait' | 'landscape' | 'square';
   objectUrl: string;
-  /** True only for the cleared sample clip bundled in public/samples/ */
-  isBundledSample?: boolean;
-  /** Optional featured player display name for cleared public demo clips */
-  samplePlayerName?: string;
-  /** Optional license/non-endorsement credit for cleared public demo clips */
-  sampleAttribution?: string;
+  /** True only when loaded from a verified bundled reference clip (never a user upload) */
+  isReferenceClip?: boolean;
+  /** Optional display label derived from the selected clip (e.g., player name or "Second serve") */
+  displayLabel?: string;
+  /** Optional short subtitle derived from clip metadata (e.g., "First serve") */
+  subtitle?: string;
+  /** Optional attribution/non-endorsement credit derived strictly from verified clip metadata */
+  creditLine?: string;
 }
 
 export interface TrimWindow {

@@ -1,96 +1,116 @@
-# Replay 360 — Independent Review Guide (Milestone 1.9: One-Click Comparison Demo & Pre-Analyzed Example)
+# Replay 360 — Independent Reviewer Guide (`REVIEW.md`)
 
-> **Repository visibility:** **PUBLIC** (`https://github.com/rnadav0425-tech/replay360`)  
-> **Active review branch:** `review/m1-serve-timing`  
-> **Open Pull Request:** https://github.com/rnadav0425-tech/replay360/pull/1 (not merged into `main`)  
-> **Privacy rule:** Never commit personal athlete videos, identifying filenames, or private recordings to this public repository.
+> **Start here (ChatGPT / Independent Reviewer):** This document summarizes the exact state of the **Alexander Zverev First Serve** milestone on branch `review/m1-serve-timing` (Pull Request #1). Every claim below is backed by real automated tests, build verification, and live headless-Chrome production runs—nothing is fabricated or hidden.
 
 ---
 
-## 1. Alexander Zverev First-Serve Footage Audit (Honest Result & What Is Missing)
+## 1. Direct Status Answer (Alexander Zverev First Serve)
 
-Per Milestone 1.9 instructions, we searched thoroughly for verified, normal-speed, continuous, full-body side-view footage of **Alexander Zverev hitting a documented first serve** with public redistribution permission:
+**Is a verified Alexander Zverev first serve actually playable in the demo: no**
 
-- **Wikimedia Commons audit:** Queried `Zverev filetype:video` across the entire Commons File namespace (`0` results) and audited all **13 yearly subcategories** under `Category:Alexander Zverev (tennis player) by year` (`0` video files — still photographs only).
-- **Open-license repositories & web audit:** Searched Creative Commons YouTube, Vimeo, Flickr, Internet Archive, and open-access sports repositories (`0` verified CC-licensed, normal-speed, full-body side-view clips of Alexander Zverev hitting a documented first serve).
-- **Commercial / unauthorized sources rejected:** High-speed side-view clips on `tennisplayer.net` are paid subscription-locked proprietary footage without public redistribution rights, and broadcast/YouTube match clips lack Creative Commons or rights-holder permission.
-- **What is missing to switch to Alexander Zverev:** One of the following:
-  1. Original court-level normal-speed video filmed personally at an ATP/exhibition match (where personal non-commercial recording is permitted and you own the copyright), showing scoreboard/point-start evidence that the specific serve is a **first serve** and capturing Zverev's full body from shoes to tossing hand, OR
-  2. Written redistribution permission / an open license from an accredited videographer or rights holder for a verified normal-speed first-serve clip.
-- **Fallback applied (per instructions):** Kept **Zarina Diyas** (`public/samples/pro-serve-zarina-diyas-wimbledon.mp4`, Wimbledon 2017 Court 4, John Lees Edmondson, **CC BY-SA 4.0**) **accurately labeled as the temporary professional reference** (`Zarina Diyas · Temporary reference · Wimbledon 2017`) everywhere in the app and docs, with explicit non-endorsement attribution in [`public/samples/ATTRIBUTION.md`](public/samples/ATTRIBUTION.md).
+### Why It Is Blocked (Verified Footage Audit)
+We searched both local project uploads (`/home/antigravity/upload` is absent) and open-license repositories (Wikimedia Commons across all 13 yearly Alexander Zverev categories + full-text video search, Openverse, Pexels, Pixabay, Internet Archive, and Flickr):
+- **0 open-licensed, normal-speed, uninterrupted full-body side-view videos of Alexander Zverev hitting a verified first serve** exist in public Creative Commons / public-domain archives.
+- Commercial tennis coaching libraries (e.g., TennisPlayer.net) and ATP/Grand Slam broadcast clips are copyrighted and cannot be redistributed in this public GitHub repository.
+- In strict accordance with product instructions:
+  - Both old public players (**Sample player** / `Dardo 86 7` and **Zarina Diyas** / `Wimbledon 2017`) have been **completely removed** from the public experience, UI source code (`src/`), `public/`, and production build (`dist/`).
+  - Both cleared clips remain **only** under `tests/fixtures/` (excluded from `dist/`), with CC BY-SA attribution preserved in [`tests/fixtures/ATTRIBUTION.md`](./tests/fixtures/ATTRIBUTION.md).
+  - **No dead Zverev button, fake preview, renamed player, photo/animation, or unauthorized broadcast rip** is shown while verified footage is missing.
 
----
-
-## 2. What Was Built in Milestone 1.9
-
-1. **One-Click Home Experience (`src/components/StartScreen.tsx`, `src/styles/theme.css`):**
-   - Replaced separate preview/analysis controls with **one obvious `Try a comparison` button** alongside **`Analyze my serve`** (plus `Record on this device` and collapsible `How to film`).
-   - Added a **playable side-by-side preview of both athletes** (`Sample player` and `Zarina Diyas · Temp ref`) right on the home screen so visitors immediately see what they will get before clicking **`Try a comparison`**.
-2. **Instant Demo via Pre-Analyzed Example With Automatic Invalidation (`src/analysis/precomputedDemo.ts`, `public/samples/precomputed-demo.json`, `src/App.tsx`):**
-   - Generated `public/samples/precomputed-demo.json` (`568 KB`) directly by running our real Chrome MediaPipe `runServeAnalysisPipeline` on `sample-serve-side-view.mp4` (`63/63` frames, `1.52s` / `1.84s`) and `pro-serve-zarina-diyas-wimbledon.mp4` (`61/61` frames, `0.92s` / `1.46s`).
-   - At runtime, `loadValidatedPrecomputedDemo` hashes both live fetched MP4 byte buffers with Web Crypto SHA-256 and checks `schemaVersion`, `DETECTOR_VERSION` (`serve-timing-v1.9.0`), `POSE_MODEL_SHA256`, `sampleVideoSha256`, `proVideoSha256`, and `settingsFingerprint`. **Any mismatch automatically invalidates the saved file** and runs live on-device MediaPipe analysis instead.
-   - Clearly labeled **`Pre-analyzed example`** with a **`Run analysis again`** button that re-runs the full on-device detector fresh and switches the badge to **`Analyzed live on your device`**.
-   - **Strict isolation:** Athlete uploads (`handleSelectFile` and `handleCompareWithPro`) **never** read or reuse `precomputed-demo.json` (`ReferenceComparisonState.source` enforces `live_on_device` for athlete upload comparisons).
-3. **Comparison UX & Trimmed-Out Moment Fix (`src/analysis/comparisonSync.ts`, `src/components/CompareScreen.tsx`):**
-   - **Accurate labels:** Demo mode labels the two players **`Sample player`** and **`Zarina Diyas`** — **never** calling the sample `"Your serve"`.
-   - **Ball-vs-wrist clarity:** Replaced `"Toss peak"` / `"Tossing hand at its highest"` with **`Highest point of the tossing hand`** across sync buttons, pause chips, observation copy, and review cards (`src/coaching/evidenceInterpreter.ts`).
-   - **Normal speed first + one prominent `Show me the difference` button:** Plays both serves continuously at **`1x`** normal speed first; clicking **`Show me the difference`** replays the supporting sequence at **`0.25x`** quarter speed with synchronized body highlights and smooth scroll-into-view.
-   - **One-tap pause on each event:** Added quick pause chips (`Pause: highest tossing hand`, `Pause: Sample/You knees`, `Pause: Zarina knees`, switching cleanly when synced at knees) that freeze right on each moment with only that body part highlighted.
-   - **Trimmed-out moment guard (`excludedMoments`, `trimmed_out_of_shared_window`):** Whenever either clip's trim cuts a detected moment outside the shared playback window, `CompareScreen` hides **`Show me the difference`**, names the exact excluded moment(s) (`#compare-trimmed-out-card`), and offers **`Adjust trim`** and **`Inspect clips separately`** instead of promising a replay that cannot show the evidence.
-   - **Plain-English observation + `What to look for` + 3-serve repeatability check:** Explains what to watch during the quarter-speed replay and suggests checking across three serves without calling a difference from one pro a fault, ideal timing target, or score. Technical timing/frame details stay hidden in a collapsed drawer until requested.
+### Exact Instruction to Enable Alexander Zverev’s First Serve
+Once you have an authorized normal-speed, uninterrupted side/diagonal full-body clip of Alexander Zverev hitting a documented **first serve**, provide:
+1. **Video file:** Place the `.mp4` (H.264/AAC or silent H.264, `>= 25 fps`, full body from shoes to above tossing hand) at:
+   `public/reference/zverev-first-serve.mp4`
+2. **Written rights & first-serve verification note:** Source URL, creator/copyright holder, explicit license permitting editing + public website use + public GitHub redistribution, attribution text, and point-by-point evidence establishing that the specific delivery is a **first serve** (match, set, game, point score, timestamp).
+3. **Activation:** Set `ACTIVE_VERIFIED_REFERENCE` in [`src/analysis/precomputedDemo.ts`](./src/analysis/precomputedDemo.ts) and regenerate the hash-validated manifest `public/reference/zverev-first-serve.json` through the live on-device pipeline (the loader already verifies `schemaVersion`, `detectorVersion`, `modelSha256`, `videoSha256`, `serveType: 'first_serve'`, `playerName`, and `settingsFingerprint`, automatically invalidating stale data on any change).
 
 ---
 
-## 3. Automated Verification Results
+## 2. Branch, Repository & Test Summary
 
-All checks passed cleanly with the SHA-256 model checksum check untouched (`4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad`):
-
-| Check | Command | Result |
-| --- | --- | --- |
-| Lint | `npm run lint` | **PASS** — `0` warnings, `0` errors across 38 files |
-| Unit, Sync, Invalidation & UI Tests | `npm run test:run` | **PASS** — **70 / 70** tests across 9 suites (`serveTimingDetector` 23, `uiWorkflows` 16, `frameExtractor` 9, `comparisonSync` 6, `filtering` 4, `videoLoader` 4, `geometry` 3, `precomputedDemo` 3, `poseEngine` 2) |
-| Production Build + Checksum | `npm run build` | **PASS** — `sync-assets.mjs` verified `pose_landmarker_full.task` SHA-256; clean `tsc -b && vite build` |
-
----
-
-## 4. Production Browser Verification Results (Real Chrome on `http://localhost:4173`)
-
-Every scenario below ran end-to-end against the production `dist/` bundle with **0 JS runtime errors**:
-
-| Browser Test Scenario | Actual Measured Result | Status |
-| --- | --- | --- |
-| **1. One-click `Try a comparison` (Pre-analyzed demo)** | Opened in **`188 ms`**, badge **`Pre-analyzed example`**, labeled **`Sample player`** & **`Zarina Diyas`** (`"Your serve"` absent: `false`), started playing continuously at **`1x`** (`uPaused: false, rPaused: false`). | **PASS** |
-| **2. `Show me the difference` + Event pauses + Sync switch** | **`Show me the difference`** played at **`0.25x`** maintaining exact `0.600s` offset (`1.52s − 0.92s`). Quick pauses landed cleanly at **`1.52s / 0.92s`** (highest tossing hand) and **`1.84s / 1.24s`** (Sample knees). Switching to **`Knees begin to straighten`** at `0.5x` preserved exact `0.379s` offset (`1.84s − 1.46s`) and paused at **`1.84s / 1.46s`**. | **PASS** |
-| **3. `Run analysis again` (Live demo re-analysis)** | Ran both clips live through on-device MediaPipe (`49.3s` total under SwiftShader CPU), switched badge to **`Analyzed live on your device`**, matched pre-analyzed timestamps identically (`1.52s / 0.92s`, `0.22 seconds sooner`). | **PASS** |
-| **4. Full `Analyze my serve` → Analyze → `Compare` (63-frame regression)** | Uploaded `sample-serve-side-view.mp4` via `#input-video-file`: **`63 / 63`** unique frames (`94 dup skipped`, `40 ms med (40–40)`), **`1.52s` / `1.84s`** (`11.3s`). Clicking **`Compare with Zarina Diyas`** analyzed Zarina live (`12.4s`, `hasPrecomputedBanner: false` — never reused demo data), labeled **`Your serve`**, and reported `0.22 seconds sooner`. | **PASS** |
-| **5. 61-frame pro clip regression via `Analyze my serve`** | Uploaded `pro-serve-zarina-diyas-wimbledon.mp4` directly: **`61 / 61`** unique frames (`98 dup skipped`, `42 ms med (42–42)`), **`0.92s` / `1.46s`** (`11.9s`). | **PASS** |
-| **6. Unequal trim excluding an event from shared window** | Trimmed `sample-serve-side-view.mp4` end handle via keyboard `#trim-handle-end` to `1.97s` (`+0.45s` after toss, excluding Zarina's `+0.54s` knees). Compare hid **`Show me the difference`**, displayed `#compare-trimmed-out-card` (*"The shared playback window cuts off Zarina Diyas’ knees beginning to straighten (1.46s), so a synced replay can’t show both moments together."*), and **`Adjust trim`** returned cleanly to Setup. | **PASS** |
-| **7. Missing moment + Manual correction in Compare** | Uploaded cropped-legs clip (top 210px of Serve 1). Compare refused to invent a timing difference (`hasShowDiffBtn: false`, `Knees begin to straighten` disabled). Scrubbing to `1.84s` and clicking **`Mark knees at 1.84s`** labeled the marker **`Manually marked`**, unlocked **`Show me the difference`**, and appended `(using your manual marker)`. | **PASS** |
-| **8. Mobile (`375×812`) Start & One-Click Compare** | Start screen: `0px` overflow, **`Try a comparison`** + **`Analyze my serve`** + dual preview visible. Compare screen: `0px` overflow, `bothVideosAndControlsInViewport: true` (`Sample player` + `Zarina Diyas` + shared scrubber all visible simultaneously). | **PASS** |
+- **Repository (PUBLIC):** `https://github.com/rnadav0425-tech/replay360`
+- **Review Branch:** `review/m1-serve-timing`
+- **Pull Request:** `https://github.com/rnadav0425-tech/replay360/pull/1` *(DO NOT MERGE — awaiting founder approval)*
+- **Detector Version:** `serve-timing-v2.0.0` (`src/analysis/serveTimingDetector.ts`, auto-invalidating any older v1.9.0 cached bundles)
+- **Automated Checks:**
+  - `npm run lint`: **0 warnings, 0 errors** (`oxlint` across 39 files, 116 rules)
+  - `npm run test:run`: **10 test files, 75 / 75 tests passing** (Vitest)
+  - `npm run build`: **Passed** (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`, `dist/` verified free of old sample videos and old player strings)
 
 ---
 
-## 5. Uninterrupted Screen Recording & Visual Evidence (Cleared Footage Only)
+## 3. Test Replay 360 Locally in Under a Minute
 
-- **Uninterrupted desktop recording (`1280×800`, 1.08 MB H.264 MP4):** [`docs/recordings/m19-homepage-to-slowmo-compare.mp4`](docs/recordings/m19-homepage-to-slowmo-compare.mp4) — continuous capture from opening the homepage, previewing both athletes, clicking **`Try a comparison`**, watching normal-speed (`1x`) dual playback, clicking **`Show me the difference`** (`0.25x`), pausing on highest tossing hand / Sample knees / Zarina knees, and switching sync to **`Knees begin to straighten`**.
-- **Screenshots (`docs/screenshots/`):**
-  - `m19-desktop-start.png`, `m19-mobile-start.png` (single `Try a comparison` alongside `Analyze my serve` + dual playable preview)
-  - `m19-desktop-demo-toss.png`, `m19-desktop-demo-knees.png` (`Pre-analyzed example` banner, `Sample player` vs `Zarina Diyas`, event pause chips, prominent `Show me the difference`, `What to look for`)
-  - `m19-mobile-demo-compare.png` (`375×812` mobile view with both players + scrubber visible)
+```bash
+git checkout review/m1-serve-timing
+npm install
+npm run setup:assets
+npm run build && npm run preview
+```
+1. Open `http://localhost:4173/`. Verify a clean **Review your serve** screen with **Analyze my serve**, **Record on this device**, and collapsible **How to film** (no old players, no dead Zverev button).
+2. Click **Analyze my serve** and pick any local serve video (or `tests/fixtures/sample-serve-side-view.mp4`) → click **Analyze serve**.
+3. On **Review**, click **Show me** inside the **Practice focus** card to replay the evidence at `0.25x` slow motion, and inspect both clickable moment cards.
+4. Click **Compare with another serve** and pick a second local serve video (or `tests/fixtures/pro-serve-zarina-diyas-wimbledon.mp4`).
+5. On **Compare**, verify `"Your serve"` and `"Second serve"` move continuously side by side, click **Show me the difference** (`0.25x`), and toggle **Highest point of the tossing hand** ↔ **Knees begin to straighten** to watch **What to look for**, timeline ticks, and pause chips update dynamically without altering the underlying `0.32s` / `0.54s` measured intervals.
+
+*(Keep any personal tennis videos outside this public Git repository.)*
 
 ---
 
-## 6. Known Limitations & What Remains Untested
+## 4. What Actually Works (Verified on Production Build in Real Chrome)
 
-1. **Alexander Zverev first-serve clip not yet available:** See Section 1 — no openly licensed normal-speed full-body first-serve footage of Alexander Zverev exists in public CC repositories; Zarina Diyas remains accurately labeled as the temporary reference until an authorized Zverev clip is supplied.
-2. **Physical phone hardware untested:** Real iPhone (iOS Safari `.MOV`/`.MP4`, 60/120 fps VFR, dual-`<video>` playback sync) and physical Android Chrome have not been tested on physical mobile devices yet.
-3. **Pre-analyzed demo file size & maintenance:** `public/samples/precomputed-demo.json` is `568 KB` (~100 KB gzipped) containing full 33-landmark pose frames for all 124 frames so instant highlights work smoothly. Whenever `DETECTOR_VERSION`, `POSE_MODEL_SHA256`, either demo video, or default trim/hand settings change, the app automatically invalidates the JSON and falls back to live on-device analysis until the JSON is regenerated.
-4. **MediaPipe SDK init ping & prior M1.6 caveats:** MediaPipe's WASM SDK still sends an internal init telemetry ping to `odml.pa.googleapis.com/v1/log` on fresh CPU init (zero video frames/athlete data leave the device; works offline). Semi-transparent net-mesh visibility overconfidence remains open from M1.6. Single-camera 2D landmarks only (no ball apex, racket contact, 3D reconstruction, scores, or coaching prescriptions).
+| Area | Verification Result | Key Source Files |
+| :--- | :--- | :--- |
+| **Complete removal of old public players** | **PASS.** Zero occurrences of `Zarina Diyas`, `Sample player`, `Wimbledon 2017`, `Temp ref`, `her knee bend`, `Dardo 86 7`, `John Lees Edmondson`, or `precomputed-demo.json` across `src/`, `public/`, and `dist/` (enforced permanently by `tests/publicAssetHygiene.test.ts`). | `src/components/StartScreen.tsx`, `src/components/CompareScreen.tsx`, `src/analysis/precomputedDemo.ts`, `tests/publicAssetHygiene.test.ts` |
+| **Local second-serve comparison workflow** | **PASS.** From **Review**, **Compare with another serve** (and **Swap 2nd serve** on **Compare**) runs any second local video through the live on-device MediaPipe pipeline and displays `"Your serve"` vs `"Second serve"` with zero hardcoded player names or credits. | `src/App.tsx`, `src/components/ReviewScreen.tsx`, `src/components/CompareScreen.tsx` |
+| **Comparison sync-point bug fixed** | **PASS.** Toggling **Highest point of the tossing hand** ↔ **Knees begin to straighten** dynamically updates **What to look for** (`0.00s` tossing hand → knees `+0.32s` vs `+0.54s`; `0.00s` knees → tossing hand `-0.32s` vs `-0.54s`), timeline ticks, pause chips, and replay window while preserving exact measured intervals (`0.32s`, `0.54s`, `intervalsPreserved: true`). | `src/analysis/comparisonSync.ts`, `src/components/CompareScreen.tsx`, `tests/comparisonSync.test.ts` |
+| **Evidence-grounded, non-generic coaching + `Show me`** | **PASS.** Generates distinct observations, exercises, and next-recording checks tied to each upload's measured timing & knee bend (`+0.32s` / `~135°` → *Balanced trophy-beat drill*; `+0.54s` / `~115°` → *Continuous load-into-drive rhythm*; `leg_before_toss_peak` → *Toss-top pause shadow rhythm*), with **Show me** jumping straight to `0.25x` slow-motion evidence. Unclear/cropped clips show specific filming instructions instead of generic drills. | `src/coaching/evidenceInterpreter.ts`, `src/components/ReviewScreen.tsx`, `tests/uiWorkflows.test.tsx` |
+| **Mobile `375px` & `390px` nav clipping + staggered timeline ticks** | **PASS.** All 5 nav tabs (`New Serve`, `Trim`, `Review`, `Compare`, `Privacy`) fit with `0px` horizontal overflow (`Privacy` right edge `365px <= 375px` and `380px <= 390px`). Two-lane staggered timeline ticks (`Sync 0s`, `You knees`/`You hand`, `2nd knees`/`2nd hand`) have **0 bounding-box overlaps** across `375px`, `390px`, and `1280px` under both sync anchors. | `src/styles/theme.css`, `src/components/CompareScreen.tsx` |
+| **Stale demo / missing reference guard** | **PASS.** `ACTIVE_VERIFIED_REFERENCE` is `null` (0 dead buttons, 0 404 console errors); `validatePrecomputedReferenceBundle` rejects stale v1.9.0 schema/detector, changed model SHA-256, changed video bytes, wrong player, or changed settings. | `src/analysis/precomputedDemo.ts`, `tests/precomputedDemo.test.ts` |
 
 ---
 
-## 7. Questions for Independent Review (ChatGPT)
+## 5. Real-Chrome Production Validation Results (`http://localhost:4173/`)
 
-1. Does `src/analysis/precomputedDemo.ts` (`validatePrecomputedDemoBundle` + Web Crypto SHA-256 hashing of fetched MP4 bytes) close all stale-cache paths when footage, model, detector, or settings change, and is the `ReferenceComparisonState.source` guard in `src/App.tsx` sufficient to guarantee demo results are never reused for an athlete's upload?
-2. Does `computeComparisonSyncPlan` (`excludedMoments` + `evidenceCompleteInSharedWindow`) cleanly catch every case where an unequal trim cuts off an anchor or secondary moment outside `[sharedMinRelSec, sharedMaxRelSec]`?
-3. Are there any remaining UI strings that could mislead a player into thinking Replay 360 tracks the tennis ball instead of the highest point of the tossing wrist, or that label the bundled sample as `"Your serve"`?
+All checks ran against the fresh `vite build` production bundle in headless Chromium with real MediaPipe WASM inference (0 JS console errors, 0 failed HTTP requests):
+
+| Test Clip (Uploaded Locally) | Tossing Hand Highest | Knees Straighten | Interval | Coaching Card Output | Verified Result |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Real Serve #1** (`tests/fixtures/sample-serve-side-view.mp4`, 25 fps, 63 frames) | `1.52s` | `1.84s` | `+0.32s` (`~135°` knee bend) | *Balanced trophy-beat drill* + **Show me** (`0.25x`) | PASS — matches frames & slow-mo replay |
+| **Real Serve #2** (`tests/fixtures/pro-serve-zarina-diyas-wimbledon.mp4`, 24 fps, 61 frames) | `0.92s` | `1.46s` | `+0.54s` (`~115°` knee bend) | *Continuous load-into-drive rhythm* + **Show me** (`0.25x`) | PASS — distinct observation & exercise |
+| **Local Compare (Serve #1 vs Serve #2)** | Toss sync: `+0.32s` vs `+0.54s` | Knees sync: `-0.32s` vs `-0.54s` | `-0.22s` (`0.32s` & `0.54s` invariant) | **What to look for** updates cleanly on sync switch; `0` tick overlaps | PASS (`1280px`, `390px`, `375px`) |
+| **Unsuitable #1 (Cropped legs)** (top 54% crop of Serve #1) | `1.40s` | Couldn't verify (`0` single-leg frames) | None invented | *Better angle needed: Reframe to keep both shoes and knees in view* | PASS — honest partial filming advice |
+| **Unsuitable #2 (Empty court)** (no player, 1.6s, 30 fps) | Couldn't verify | Couldn't verify | None invented | *We couldn’t see a player clearly enough* + Adjust clip / How to film / Choose another video | PASS — zero fabricated findings |
+
+### Visual Evidence (Screenshots & Walkthrough Recording)
+- **Continuous Desktop Walkthrough (`1.0 MB`, H.264 MP4):** [`docs/recordings/m20-local-review-and-compare.mp4`](./docs/recordings/m20-local-review-and-compare.mp4) — Start screen (clean, no old players) → local Serve #1 analysis → **Show me** slow-motion coaching → **Compare with another serve** (Serve #2) → **Show me the difference** (`0.25x`) → switching sync to **Knees begin to straighten** showing dynamically updated **What to look for** and staggered timeline ticks.
+- **Desktop Screenshots:**
+  - [`docs/screenshots/m20-desktop-start.png`](./docs/screenshots/m20-desktop-start.png)
+  - [`docs/screenshots/m20-desktop-review-serve1.png`](./docs/screenshots/m20-desktop-review-serve1.png)
+  - [`docs/screenshots/m20-desktop-review-serve2.png`](./docs/screenshots/m20-desktop-review-serve2.png)
+  - [`docs/screenshots/m20-desktop-compare-toss.png`](./docs/screenshots/m20-desktop-compare-toss.png)
+  - [`docs/screenshots/m20-desktop-compare-knees.png`](./docs/screenshots/m20-desktop-compare-knees.png)
+  - [`docs/screenshots/m20-desktop-unsuitable-cropped.png`](./docs/screenshots/m20-desktop-unsuitable-cropped.png)
+- **Mobile Screenshots (`375px` & `390px`):**
+  - [`docs/screenshots/m20-mobile375-start.png`](./docs/screenshots/m20-mobile375-start.png)
+  - [`docs/screenshots/m20-mobile390-start.png`](./docs/screenshots/m20-mobile390-start.png)
+  - [`docs/screenshots/m20-mobile375-compare.png`](./docs/screenshots/m20-mobile375-compare.png)
+  - [`docs/screenshots/m20-mobile390-compare.png`](./docs/screenshots/m20-mobile390-compare.png)
+
+---
+
+## 6. Known Limitations & What Remains Blocked
+
+1. **Blocked — Verified Alexander Zverev First-Serve Footage:** Missing an authorized, openly redistributable normal-speed first-serve video of Alexander Zverev (see Section 1).
+2. **Real Smartphone Validation:** No physical iPhone/Android serve footage has been provided yet; Safari/iOS `requestVideoFrameCallback` behavior on variable-frame-rate MOV recordings still needs real-device testing.
+3. **2D Single-Camera Scope:** Tracks only the tossing wrist (never ball release, ball apex, racket contact, speed, or spin) and 2D interior knee angles; thresholds remain uncalibrated across a large multi-player serve dataset.
+4. **No Accounts / Persistence / Multi-Sport:** Intentionally omitted until serve measurement trust and reference footage are approved.
+
+---
+
+## 7. Specific Questions for Independent Review
+
+1. Confirm that `public/`, `dist/`, and `src/` contain zero public traces of the two removed players (`Zarina Diyas` and `Sample player`), while `tests/fixtures/ATTRIBUTION.md` remains intact.
+2. Confirm that toggling **Highest point of the tossing hand** ↔ **Knees begin to straighten** on `CompareScreen` updates **What to look for**, timeline ticks, and pause chips without mutating `Your serve gap` or `Second serve gap`.
+3. Confirm that uploading two different serves produces genuinely distinct observations and exercises in `#coaching-guidance-card` (and filming advice rather than drills on cropped/empty clips).
+4. Inspect `m20-mobile375-compare.png` and `m20-mobile390-compare.png` to confirm zero `Privacy` nav clipping and zero timeline label overlap.

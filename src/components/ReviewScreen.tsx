@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   Check,
@@ -17,9 +17,11 @@ import {
   Sliders,
   Video,
 } from 'lucide-react';
+import type { VerifiedReferenceDescriptor } from '../analysis/precomputedDemo';
 import {
   buildMomentCards,
   buildPlainEnglishSummary,
+  buildServeCoachingGuidance,
   buildValidationReportMarkdown,
   formatDiffMs,
   formatMomentTimestamp,
@@ -41,8 +43,12 @@ interface ReviewScreenProps {
   video: VideoMetadata;
   analysis: ServeTimingAnalysis;
   blindValidationInitial?: boolean;
+  verifiedReference?: VerifiedReferenceDescriptor | null;
   onOverrideEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
-  onCompareWithPro?: () => void;
+  /** Opens a second local video file for synchronized comparison against this serve */
+  onSelectComparisonFile?: (file: File) => void;
+  /** Optional handler when a verified reference clip is available for 1-click comparison */
+  onCompareWithVerifiedReference?: () => void;
   isPreparingComparison?: boolean;
   comparisonProgressText?: string | null;
   comparisonError?: string | null;
@@ -63,8 +69,10 @@ export function ReviewScreen({
   video,
   analysis,
   blindValidationInitial = false,
+  verifiedReference = null,
   onOverrideEvent,
-  onCompareWithPro,
+  onSelectComparisonFile,
+  onCompareWithVerifiedReference,
   isPreparingComparison = false,
   comparisonProgressText = null,
   comparisonError = null,
@@ -79,6 +87,7 @@ export function ReviewScreen({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
   const [introReplayActive, setIntroReplayActive] = useState<boolean>(!blindValidationInitial);
+  const compareFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [blind, setBlind] = useState<BlindValidationMarkers>({
     tossPeakSec: null,
@@ -152,13 +161,14 @@ export function ReviewScreen({
   }, [analysis.trimWindow.startSec]);
 
   const momentCards = useMemo(
-    () => buildMomentCards(analysis, video.samplePlayerName),
-    [analysis, video.samplePlayerName],
+    () => buildMomentCards(analysis, video.isReferenceClip ? video.displayLabel : undefined),
+    [analysis, video.isReferenceClip, video.displayLabel],
   );
   const summaryCopy = useMemo(
-    () => buildPlainEnglishSummary(analysis, video.samplePlayerName),
-    [analysis, video.samplePlayerName],
+    () => buildPlainEnglishSummary(analysis, video.isReferenceClip ? video.displayLabel : undefined),
+    [analysis, video.isReferenceClip, video.displayLabel],
   );
+  const coachingGuidance = useMemo(() => buildServeCoachingGuidance(analysis), [analysis]);
   const noPerson = useMemo(() => isNoPersonAnalysis(analysis), [analysis]);
   const deviceSkipped = useMemo(() => isDeviceSkippedAnalysis(analysis), [analysis]);
   const anyOverride = useMemo(() => hasAnyUserOverride(analysis), [analysis]);
@@ -168,6 +178,25 @@ export function ReviewScreen({
     if (targetTimestampSec !== null) {
       requestPauseOnFrame(targetTimestampSec);
     }
+  };
+
+  const handleCoachingShowMe = () => {
+    const target = coachingGuidance.showMeTarget;
+    if (!target) return;
+    if (target.mode === 'replay_both') {
+      requestReplayBoth();
+    } else {
+      requestMomentSlowReplay(target.target, target.timestampSec);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCompareFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && onSelectComparisonFile) {
+      onSelectComparisonFile(file);
+    }
+    e.target.value = '';
   };
 
   const handleCopyValidationReport = async () => {
@@ -240,7 +269,7 @@ export function ReviewScreen({
 
               <div className="blind-step-row">
                 <div>
-                  <div className="blind-step-label">1. Tossing hand at its highest</div>
+                  <div className="blind-step-label">1. Highest point of the tossing hand</div>
                   <div className="mono" style={{ fontSize: 13, color: 'var(--accent-lime)' }}>
                     {blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : 'Not marked yet'}
                   </div>
@@ -360,7 +389,8 @@ export function ReviewScreen({
 
               <p className="finding-sub">
                 No clear player body appeared in this clip, so Replay 360 didn’t estimate either
-                moment. Make sure one server is well-lit and visible from shoes to tossing hand.
+                moment. Film from a steady side view 6–8 meters away with shoes and raised tossing
+                hand completely inside the frame.
               </p>
 
               <div className="recovery-actions">
@@ -397,13 +427,15 @@ export function ReviewScreen({
             </section>
           )}
 
-          {/* ==================== MAIN ATHLETE FINDING & CLICKABLE MOMENTS ==================== */}
+          {/* ==================== MAIN ATHLETE FINDING, EVIDENCE COACHING & CLICKABLE MOMENTS ==================== */}
           {!showBlindGate && !showCleanNoPersonState && !showDeviceSkippedState && (
             <>
               <section id="main-finding-card" className="finding-card">
                 <div className="finding-card-top">
                   <span className="section-label" style={{ margin: 0 }}>
-                    Serve Timing
+                    {video.isReferenceClip && video.displayLabel
+                      ? `${video.displayLabel}${video.subtitle ? ` · ${video.subtitle}` : ''}`
+                      : 'Serve Timing'}
                   </span>
                   {timingProvenanceBadge && (
                     <span className={timingProvenanceBadge.cls}>{timingProvenanceBadge.text}</span>
@@ -436,53 +468,132 @@ export function ReviewScreen({
                   </button>
                 )}
 
-                {!video.isBundledSample && onCompareWithPro && (
-                  <div className="compare-cta-stack">
-                    <button
-                      id="btn-compare-with-pro"
-                      type="button"
-                      className="btn btn-secondary-lime"
-                      style={{ width: '100%' }}
-                      disabled={isPreparingComparison}
-                      onClick={onCompareWithPro}
-                    >
-                      <Columns2 size={15} />
-                      <span>
-                        {isPreparingComparison
-                          ? 'Preparing Zarina Diyas comparison...'
-                          : 'Compare with Zarina Diyas'}
-                      </span>
-                    </button>
-
-                    {isPreparingComparison && comparisonProgressText && (
-                      <div className="compare-prep-row" role="status" aria-live="polite">
-                        <span>{comparisonProgressText}</span>
-                        {onCancelComparison && (
-                          <button
-                            id="btn-cancel-compare-prep"
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            onClick={onCancelComparison}
-                          >
-                            Cancel
-                          </button>
-                        )}
-                      </div>
+                {/* Comparison action: verified reference (when present) OR pick a second local serve video */}
+                <div className="compare-cta-stack">
+                  {!video.isReferenceClip &&
+                    verifiedReference &&
+                    onCompareWithVerifiedReference && (
+                      <button
+                        id="btn-compare-with-reference"
+                        type="button"
+                        className="btn btn-secondary-lime"
+                        style={{ width: '100%' }}
+                        disabled={isPreparingComparison}
+                        onClick={onCompareWithVerifiedReference}
+                      >
+                        <Columns2 size={15} />
+                        <span>
+                          {isPreparingComparison
+                            ? `Preparing ${verifiedReference.playerName} comparison...`
+                            : `Compare my serve with ${verifiedReference.playerName}`}
+                        </span>
+                      </button>
                     )}
 
-                    {comparisonError && (
-                      <div className="alert-box alert-box-error" role="alert">
-                        <AlertCircle size={15} />
-                        <span>{comparisonError}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
+                  {onSelectComparisonFile && (
+                    <>
+                      <button
+                        id="btn-compare-local-video"
+                        type="button"
+                        className={
+                          !video.isReferenceClip && verifiedReference
+                            ? 'btn btn-sm'
+                            : 'btn btn-secondary-lime'
+                        }
+                        style={{ width: '100%' }}
+                        disabled={isPreparingComparison}
+                        onClick={() => compareFileInputRef.current?.click()}
+                      >
+                        <Columns2 size={15} />
+                        <span>
+                          {isPreparingComparison
+                            ? 'Analyzing second serve...'
+                            : video.isReferenceClip && video.displayLabel
+                              ? `Compare my serve with ${video.displayLabel}`
+                              : 'Compare with another serve'}
+                        </span>
+                      </button>
+                      <input
+                        ref={compareFileInputRef}
+                        id="input-compare-video-file"
+                        type="file"
+                        accept="video/*,.mp4,.mov,.webm,.m4v"
+                        style={{ display: 'none' }}
+                        onChange={handleCompareFileChange}
+                      />
+                    </>
+                  )}
 
-                {video.sampleAttribution && (
-                  <p className="review-sample-credit">{video.sampleAttribution}</p>
+                  {isPreparingComparison && comparisonProgressText && (
+                    <div className="compare-prep-row" role="status" aria-live="polite">
+                      <span>{comparisonProgressText}</span>
+                      {onCancelComparison && (
+                        <button
+                          id="btn-cancel-compare-prep"
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={onCancelComparison}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {comparisonError && (
+                    <div className="alert-box alert-box-error" role="alert">
+                      <AlertCircle size={15} />
+                      <span>{comparisonError}</span>
+                    </div>
+                  )}
+                </div>
+
+                {video.creditLine && (
+                  <p className="review-sample-credit">{video.creditLine}</p>
                 )}
               </section>
+
+              {/* Evidence-grounded coaching card with "Show me" + practical exercise + next-recording check */}
+              {!video.isReferenceClip && (
+                <section
+                  id="coaching-guidance-card"
+                  className={`coaching-card ${
+                    coachingGuidance.kind === 'needs_better_footage' ? 'coaching-card-warn' : ''
+                  }`}
+                  aria-label="Serve observation and practice check"
+                >
+                  <div className="coaching-card-head">
+                    <span className="section-label" style={{ margin: 0 }}>
+                      {coachingGuidance.kicker}
+                    </span>
+                    {coachingGuidance.showMeTarget && (
+                      <button
+                        id="btn-coaching-show-me"
+                        type="button"
+                        className="btn btn-sm btn-secondary-lime"
+                        onClick={handleCoachingShowMe}
+                      >
+                        <Play size={12} />
+                        <span>{coachingGuidance.showMeTarget.label}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <p id="coaching-observation-text" className="coaching-observation">
+                    {coachingGuidance.observation}
+                  </p>
+
+                  <div className="coaching-exercise-block">
+                    <div className="coaching-exercise-title">{coachingGuidance.exerciseTitle}</div>
+                    <p className="coaching-exercise-steps">{coachingGuidance.exerciseSteps}</p>
+                  </div>
+
+                  <div className="coaching-check-row">
+                    <strong>Check on your next recording:</strong>{' '}
+                    <span>{coachingGuidance.nextRecordingCheck}</span>
+                  </div>
+                </section>
+              )}
 
               {/* Two simple, clickable finding cards */}
               <div className="moment-cards-stack">
@@ -619,7 +730,7 @@ export function ReviewScreen({
                   </thead>
                   <tbody>
                     <tr>
-                      <td>Toss peak</td>
+                      <td>Tossing hand</td>
                       <td>{blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : '—'}</td>
                       <td>
                         {analysis.autoTossWristPeak.timestampSec !== null
@@ -707,7 +818,7 @@ export function ReviewScreen({
 
                   <div className="drawer-action-card">
                     <div className="telemetry-head">
-                      <span>Tossing hand at its highest</span>
+                      <span>Highest point of the tossing hand</span>
                       <span className="mono" style={{ color: 'var(--accent-lime)' }}>
                         {formatMomentTimestamp(
                           analysis.tossWristPeak.timestampSec,

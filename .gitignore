@@ -19,14 +19,15 @@ private-footage/
 *.m4v
 *.avi
 *.mkv
-# Explicitly cleared open-license media (see public/samples/ATTRIBUTION.md)
-!public/samples/sample-serve-side-view.mp4
-!public/samples/pro-serve-zarina-diyas-wimbledon.mp4
+# Explicitly cleared open-license test fixtures (excluded from public/ and dist/; see tests/fixtures/ATTRIBUTION.md)
+!tests/fixtures/sample-serve-side-view.mp4
+!tests/fixtures/pro-serve-zarina-diyas-wimbledon.mp4
 !docs/recordings/m16-real-serve-journey.mp4
 !docs/recordings/m17-pro-serve-journey.mp4
 !docs/recordings/m18-compare-desktop.mp4
 !docs/recordings/m18-compare-mobile.mp4
 !docs/recordings/m19-homepage-to-slowmo-compare.mp4
+!docs/recordings/m20-local-review-and-compare.mp4
 
 # Environment & secrets — NEVER commit keys, tokens, or credentials
 .env

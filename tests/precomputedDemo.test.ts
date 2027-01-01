@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildDemoSettingsFingerprint,
+  ACTIVE_VERIFIED_REFERENCE,
+  buildReferenceSettingsFingerprint,
   computeBufferSha256Hex,
-  PRECOMPUTED_DEMO_SCHEMA_VERSION,
-  validatePrecomputedDemoBundle,
-  type ExpectedDemoFingerprint,
-  type PrecomputedDemoBundle,
+  PRECOMPUTED_REFERENCE_SCHEMA_VERSION,
+  validatePrecomputedReferenceBundle,
+  type ExpectedReferenceFingerprint,
+  type PrecomputedReferenceBundle,
 } from '../src/analysis/precomputedDemo';
 import { analyzeServeTiming, DETECTOR_VERSION } from '../src/analysis/serveTimingDetector';
 import { POSE_MODEL_SHA256 } from '../src/pose/poseEngine';
@@ -24,34 +25,38 @@ function makeMinimalAnalysis() {
   });
 }
 
-describe('precomputedDemo — automatic invalidation on footage, model, detector, or settings changes', () => {
-  const expected: ExpectedDemoFingerprint = {
+describe('precomputedReference — automatic invalidation on footage, model, detector, or settings changes', () => {
+  const expected: ExpectedReferenceFingerprint = {
     detectorVersion: DETECTOR_VERSION,
     modelSha256: POSE_MODEL_SHA256,
-    sampleVideoSha256: 'aaaa1111',
-    proVideoSha256: 'bbbb2222',
-    settingsFingerprint: buildDemoSettingsFingerprint({
-      sampleTrim: { startSec: 0, endSec: 2.52 },
-      sampleHand: 'right',
-      proTrim: { startSec: 0, endSec: 2.54 },
-      proHand: 'right',
+    videoSha256: 'aaaa1111',
+    settingsFingerprint: buildReferenceSettingsFingerprint({
+      trim: { startSec: 0, endSec: 2.5 },
+      dominantHand: 'right',
     }),
+    expectedPlayerName: 'Alexander Zverev',
   };
 
-  const validBundle: PrecomputedDemoBundle = {
-    schemaVersion: PRECOMPUTED_DEMO_SCHEMA_VERSION,
+  const validBundle: PrecomputedReferenceBundle = {
+    schemaVersion: PRECOMPUTED_REFERENCE_SCHEMA_VERSION,
     generatedAtIso: '2027-01-01T00:00:00.000Z',
     detectorVersion: expected.detectorVersion,
     modelSha256: expected.modelSha256,
-    sampleVideoSha256: expected.sampleVideoSha256,
-    proVideoSha256: expected.proVideoSha256,
+    videoSha256: expected.videoSha256,
     settingsFingerprint: expected.settingsFingerprint,
-    sampleAnalysis: makeMinimalAnalysis(),
-    proAnalysis: makeMinimalAnalysis(),
+    playerName: 'Alexander Zverev',
+    serveType: 'first_serve',
+    subtitle: 'First serve',
+    creditLine: 'Verified test attribution',
+    analysis: makeMinimalAnalysis(),
   };
 
-  it('accepts a bundle when schema, detector version, model SHA-256, video hashes, and settings all match', () => {
-    const res = validatePrecomputedDemoBundle(validBundle, expected);
+  it('keeps ACTIVE_VERIFIED_REFERENCE null while verified Alexander Zverev first-serve footage is missing', () => {
+    expect(ACTIVE_VERIFIED_REFERENCE).toBeNull();
+  });
+
+  it('accepts a bundle when schema, detector version, model SHA-256, video hash, first-serve tag, and settings all match', () => {
+    const res = validatePrecomputedReferenceBundle(validBundle, expected);
     expect(res.valid).toBe(true);
   });
 
@@ -60,38 +65,42 @@ describe('precomputedDemo — automatic invalidation on footage, model, detector
     const h2 = await computeBufferSha256Hex(new Uint8Array([1, 2, 3, 5]).buffer);
     expect(h1).not.toBe(h2);
 
-    const sampleChanged = validatePrecomputedDemoBundle(
-      { ...validBundle, sampleVideoSha256: 'different-hash' },
+    const changed = validatePrecomputedReferenceBundle(
+      { ...validBundle, videoSha256: 'different-hash' },
       expected,
     );
-    expect(sampleChanged.valid).toBe(false);
-    expect(sampleChanged.reason).toMatch(/Sample player footage changed/i);
-
-    const proChanged = validatePrecomputedDemoBundle(
-      { ...validBundle, proVideoSha256: 'different-hash' },
-      expected,
-    );
-    expect(proChanged.valid).toBe(false);
-    expect(proChanged.reason).toMatch(/Professional reference footage changed/i);
+    expect(changed.valid).toBe(false);
+    expect(changed.reason).toMatch(/Reference footage changed/i);
   });
 
-  it('automatically invalidates when model checksum, detector version, or settings change', () => {
+  it('automatically invalidates stale schema, old detector version, changed model checksum, wrong player, or changed settings', () => {
+    // Old v1.9.0 schema / detector version must always be rejected
     expect(
-      validatePrecomputedDemoBundle({ ...validBundle, modelSha256: 'other-model' }, expected).valid,
+      validatePrecomputedReferenceBundle({ ...validBundle, schemaVersion: 1 }, expected).valid,
     ).toBe(false);
     expect(
-      validatePrecomputedDemoBundle({ ...validBundle, detectorVersion: 'serve-timing-v0.0.1' }, expected)
+      validatePrecomputedReferenceBundle(
+        { ...validBundle, detectorVersion: 'serve-timing-v1.9.0' },
+        expected,
+      ).valid,
+    ).toBe(false);
+    expect(
+      validatePrecomputedReferenceBundle({ ...validBundle, modelSha256: 'other-model' }, expected)
         .valid,
     ).toBe(false);
     expect(
-      validatePrecomputedDemoBundle(
+      validatePrecomputedReferenceBundle(
+        { ...validBundle, playerName: 'Different Player' },
+        expected,
+      ).valid,
+    ).toBe(false);
+    expect(
+      validatePrecomputedReferenceBundle(
         {
           ...validBundle,
-          settingsFingerprint: buildDemoSettingsFingerprint({
-            sampleTrim: { startSec: 0.2, endSec: 2.52 },
-            sampleHand: 'right',
-            proTrim: { startSec: 0, endSec: 2.54 },
-            proHand: 'right',
+          settingsFingerprint: buildReferenceSettingsFingerprint({
+            trim: { startSec: 0.2, endSec: 2.5 },
+            dominantHand: 'right',
           }),
         },
         expected,

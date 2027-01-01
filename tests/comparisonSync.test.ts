@@ -82,7 +82,7 @@ function makeSyntheticServe(params: {
   });
 }
 
-describe('comparisonSync — pure time-shift synchronization and honest difference reporting', () => {
+describe('comparisonSync — pure time-shift synchronization, dynamic sync copy, and honest reporting', () => {
   it('synchronizes by constant time shift at tossing hand or knees without stretching rhythm', () => {
     const user = makeSyntheticServe({
       durationSec: 2.52,
@@ -104,7 +104,6 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
       5,
     );
 
-    // Verify 1:1 pure time shift across multiple relative points (never time-stretching)
     const p1 = mapRelativeToClipTimes(tossPlan, -0.4, user.trimWindow, ref.trimWindow);
     const p2 = mapRelativeToClipTimes(tossPlan, 0.0, user.trimWindow, ref.trimWindow);
     const p3 = mapRelativeToClipTimes(tossPlan, 0.5, user.trimWindow, ref.trimWindow);
@@ -114,7 +113,6 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
     expect(p3.userTimeSec - p1.userTimeSec).toBeCloseTo(p3.refTimeSec - p1.refTimeSec, 5);
     expect(p3.userTimeSec - p3.refTimeSec).toBeCloseTo(tossPlan.timeOffsetSec!, 5);
 
-    // Switching anchor to knees aligns knees at r = 0 while preserving 1:1 rhythm
     const kneePlan = computeComparisonSyncPlan(user, ref, 'leg_extension');
     expect(kneePlan.canSync).toBe(true);
     const atKnees = mapRelativeToClipTimes(kneePlan, 0, user.trimWindow, ref.trimWindow);
@@ -122,8 +120,54 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
     expect(atKnees.refTimeSec).toBeCloseTo(ref.legExtensionOnset.timestampSec!, 4);
   });
 
+  it('REGRESSION: switching sync anchor updates What to look for and evidence window without changing measured intervals', () => {
+    const user = makeSyntheticServe({
+      durationSec: 2.6,
+      fps: 30,
+      tossPeakSec: 1.2,
+      kneeTroughSec: 1.46,
+    });
+    const ref = makeSyntheticServe({
+      durationSec: 2.6,
+      fps: 30,
+      tossPeakSec: 1.0,
+      kneeTroughSec: 1.52,
+    });
+
+    const tossPlan = computeComparisonSyncPlan(user, ref, 'toss_peak');
+    const kneePlan = computeComparisonSyncPlan(user, ref, 'leg_extension');
+
+    const tossInsight = buildComparisonInsight(user, ref, tossPlan, {
+      subjectLabel: 'Your serve',
+      referenceName: 'Second serve',
+    });
+    const kneeInsight = buildComparisonInsight(user, ref, kneePlan, {
+      subjectLabel: 'Your serve',
+      referenceName: 'Second serve',
+    });
+
+    // Underlying measured intervals MUST stay 100% invariant when switching alignment
+    expect(tossInsight.userDeltaMs).toBe(kneeInsight.userDeltaMs);
+    expect(tossInsight.refDeltaMs).toBe(kneeInsight.refDeltaMs);
+    expect(tossInsight.diffMs).toBe(kneeInsight.diffMs);
+
+    // Aligned at tossing hand peak: describes tossing hand at 0.00s and knees next (+0.xxs)
+    expect(tossInsight.whatToLookFor).toMatch(/align at 0\.00s at the highest point of the tossing hand/i);
+    expect(tossInsight.whatToLookFor).toMatch(/knees begin straightening/i);
+    expect(tossInsight.whatToLookFor).not.toMatch(/her knee bend/i);
+
+    // Aligned at knees straightening: MUST describe knees at 0.00s and tossing hands earlier (-0.xxs), NEVER wrists peaking together at 0.00s
+    expect(kneeInsight.whatToLookFor).toMatch(/align at 0\.00s when the knees begin to straighten/i);
+    expect(kneeInsight.whatToLookFor).toMatch(/tossing hand peaked/i);
+    expect(kneeInsight.whatToLookFor).not.toMatch(/tossing wrists peak together at 0\.00s/i);
+    expect(kneeInsight.whatToLookFor).not.toBe(tossInsight.whatToLookFor);
+
+    // Evidence window shifts into negative relative time when synced at knees (toss precedes knees)
+    expect(tossPlan.evidenceWindowRel!.endRelSec).toBeGreaterThan(0.3);
+    expect(kneePlan.evidenceWindowRel!.startRelSec).toBeLessThan(-0.3);
+  });
+
   it('plays strictly the shared time overlap when clip lengths and trim windows are unequal', () => {
-    // Short user clip (1.60s, toss near 0.90s -> [-0.90, +0.70]) vs long ref clip (4.00s, toss near 2.00s -> [-2.00, +2.00])
     const shortUser = makeSyntheticServe({
       durationSec: 1.6,
       fps: 30,
@@ -143,12 +187,9 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
 
     const plan = computeComparisonSyncPlan(shortUser, longRef, 'toss_peak');
     expect(plan.canSync).toBe(true);
-    // Shared start is bounded by shortUser's 0.20s trim start (~ -0.70s before toss)
     expect(plan.sharedMinRelSec).toBeCloseTo(0.2 - shortUser.tossWristPeak.timestampSec!, 3);
-    // Shared end is bounded by shortUser's 1.60s trim end (~ +0.70s after toss)
     expect(plan.sharedMaxRelSec).toBeCloseTo(1.6 - shortUser.tossWristPeak.timestampSec!, 3);
 
-    // Requesting out-of-range relative times clamps cleanly inside BOTH trim windows
     const beforeStart = mapRelativeToClipTimes(plan, -5.0, shortUser.trimWindow, longRef.trimWindow);
     const afterEnd = mapRelativeToClipTimes(plan, +5.0, shortUser.trimWindow, longRef.trimWindow);
     expect(beforeStart.userTimeSec).toBeGreaterThanOrEqual(shortUser.trimWindow.startSec - 1e-6);
@@ -172,7 +213,6 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
       kneeTroughSec: 1.42,
     });
 
-    // Can still sync at tossing hand, but knee anchor cannot sync and insight refuses to fabricate a diff
     const tossPlan = computeComparisonSyncPlan(missingLegsUser, ref, 'toss_peak');
     const kneePlan = computeComparisonSyncPlan(missingLegsUser, ref, 'leg_extension');
     expect(tossPlan.canSync).toBe(true);
@@ -185,22 +225,22 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
     expect(missingInsight.clickable).toBe(false);
     expect(missingInsight.missingUserMoments).toEqual(['leg_extension']);
 
-    // User manually marks knees at 1.24s (0.24s after toss vs ref's ~0.55s -> clearly sooner)
     const manuallyCorrected = applyUserEventOverride(missingLegsUser, 'leg_extension', 1.24);
     const updatedPlan = computeComparisonSyncPlan(manuallyCorrected, ref, 'toss_peak');
-    const updatedInsight = buildComparisonInsight(manuallyCorrected, ref, updatedPlan);
+    const updatedInsight = buildComparisonInsight(manuallyCorrected, ref, updatedPlan, {
+      referenceName: 'Second serve',
+    });
 
     expect(updatedInsight.status).toBe('measurable_difference');
     expect(updatedInsight.usesUserCorrection).toBe(true);
     expect(updatedInsight.clickable).toBe(true);
-    expect(updatedInsight.sentence).toMatch(/sooner than in Zarina Diyas’ serve/i);
+    expect(updatedInsight.sentence).toMatch(/sooner than in the second serve/i);
     expect(updatedInsight.sentence).toMatch(/using your manual marker/i);
     expect(updatedInsight.nextStep).toMatch(/record three more serves/i);
-    expect(updatedInsight.neutralReminder).toMatch(/not a technique fault/i);
+    expect(updatedInsight.neutralReminder).toMatch(/not automatically a fault/i);
   });
 
-  it('accounts for different frame rates (60 fps vs 24 fps, and low fps) when deciding if a difference is distinguishable', () => {
-    // 60 fps user clip with nearly identical timing delta to 24 fps reference clip (~25ms apart)
+  it('accounts for different frame rates (60 fps vs 24 fps) when deciding if a difference is distinguishable and updates What to look for by sync anchor', () => {
     const user60fps = makeSyntheticServe({
       durationSec: 2.5,
       fps: 60,
@@ -217,12 +257,17 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
     const thresholdMs = computeComparisonResolutionThresholdMs(user60fps, ref24fps);
     expect(thresholdMs).toBeGreaterThanOrEqual(50);
 
-    const closePlan = computeComparisonSyncPlan(user60fps, ref24fps, 'toss_peak');
-    const closeInsight = buildComparisonInsight(user60fps, ref24fps, closePlan);
-    expect(closeInsight.status).toBe('too_close_to_tell');
-    expect(closeInsight.sentence).toMatch(/too close to distinguish/i);
+    const closeTossPlan = computeComparisonSyncPlan(user60fps, ref24fps, 'toss_peak');
+    const closeTossInsight = buildComparisonInsight(user60fps, ref24fps, closeTossPlan);
+    expect(closeTossInsight.status).toBe('too_close_to_tell');
+    expect(closeTossInsight.sentence).toMatch(/too close to distinguish/i);
+    expect(closeTossInsight.whatToLookFor).toMatch(/tossing hand reaches its highest point/i);
 
-    // Clear 0.24s difference between a 60 fps user clip and 24 fps reference clip IS distinguishable
+    const closeKneePlan = computeComparisonSyncPlan(user60fps, ref24fps, 'leg_extension');
+    const closeKneeInsight = buildComparisonInsight(user60fps, ref24fps, closeKneePlan);
+    expect(closeKneeInsight.status).toBe('too_close_to_tell');
+    expect(closeKneeInsight.whatToLookFor).toMatch(/knees begin to straighten/i);
+
     const fasterUser60fps = makeSyntheticServe({
       durationSec: 2.5,
       fps: 60,
@@ -230,31 +275,33 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
       kneeTroughSec: 1.2,
     });
     const clearPlan = computeComparisonSyncPlan(fasterUser60fps, ref24fps, 'toss_peak');
-    const clearInsight = buildComparisonInsight(fasterUser60fps, ref24fps, clearPlan);
+    const clearInsight = buildComparisonInsight(fasterUser60fps, ref24fps, clearPlan, {
+      referenceName: 'Alexander Zverev',
+      isReferencePro: true,
+    });
     expect(clearInsight.status).toBe('measurable_difference');
     expect(clearInsight.diffMs!).toBeLessThan(-150);
-    expect(clearInsight.sentence).toMatch(/sooner than in Zarina Diyas’ serve/i);
+    expect(clearInsight.sentence).toMatch(/sooner than in Alexander Zverev’s serve/i);
+    expect(clearInsight.neutralReminder).toMatch(/not a technique fault/i);
     expect(clearInsight.clickable).toBe(true);
     expect(clearInsight.evidenceWindowRel).not.toBeNull();
   });
 
   it('flags excluded moments when either clip trim cuts an event outside the shared replay window instead of promising a broken replay', () => {
-    // User clip ends only 0.40s after tossing hand peak, while Zarina's knees straighten ~0.55s after her tossing hand peak
     const shortEndUser = makeSyntheticServe({
       durationSec: 1.92,
       fps: 25,
       tossPeakSec: 1.52,
       kneeTroughSec: 1.78,
       trimStartSec: 0.0,
-      trimEndSec: 1.92, // only +0.40s after user's 1.52s toss peak
+      trimEndSec: 1.92,
     });
-    // Ensure user's knee extension is detected inside its own clip
     const userWithKnees = applyUserEventOverride(shortEndUser, 'leg_extension', 1.84);
     const ref = makeSyntheticServe({
       durationSec: 2.54,
       fps: 24,
       tossPeakSec: 0.92,
-      kneeTroughSec: 1.42, // ref knees open around ~1.47s (+0.55s after toss -> OUTSIDE user's +0.40s shared window!)
+      kneeTroughSec: 1.42,
     });
 
     const plan = computeComparisonSyncPlan(userWithKnees, ref, 'toss_peak');
@@ -265,37 +312,11 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
     expect(plan.excludedMoments[0].moment).toBe('leg_extension');
 
     const insight = buildComparisonInsight(userWithKnees, ref, plan, {
-      referenceName: 'Zarina Diyas',
-      isDemoComparison: false,
+      referenceName: 'Second serve',
     });
     expect(insight.status).toBe('trimmed_out_of_shared_window');
     expect(insight.clickable).toBe(false);
     expect(insight.evidenceWindowRel).toBeNull();
-    expect(insight.sentence).toMatch(/cuts off Zarina Diyas’ knees beginning to straighten/i);
-  });
-
-  it('uses "Sample player" phrasing in demo mode and never calls the sample "Your serve"', () => {
-    const sample = makeSyntheticServe({
-      durationSec: 2.52,
-      fps: 25,
-      tossPeakSec: 1.52,
-      kneeTroughSec: 1.8,
-    });
-    const ref = makeSyntheticServe({
-      durationSec: 2.54,
-      fps: 24,
-      tossPeakSec: 0.92,
-      kneeTroughSec: 1.42,
-    });
-
-    const plan = computeComparisonSyncPlan(sample, ref, 'toss_peak');
-    const demoInsight = buildComparisonInsight(sample, ref, plan, {
-      referenceName: 'Zarina Diyas',
-      isDemoComparison: true,
-    });
-    expect(demoInsight.status).toBe('measurable_difference');
-    expect(demoInsight.sentence).toMatch(/Sample player’s/i);
-    expect(demoInsight.sentence).not.toMatch(/\byour knees\b/i);
-    expect(demoInsight.whatToLookFor).toMatch(/tossing wrists/i);
+    expect(insight.sentence).toMatch(/cuts off the second serve’s knees beginning to straighten/i);
   });
 });

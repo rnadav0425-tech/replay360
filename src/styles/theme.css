@@ -1855,10 +1855,10 @@ button:disabled {
 @media (max-width: 760px) {
   .top-nav {
     height: auto;
-    padding: 10px 14px 8px;
+    padding: 8px 10px 6px;
     flex-wrap: wrap;
-    row-gap: 8px;
-    column-gap: 10px;
+    row-gap: 6px;
+    column-gap: 8px;
   }
 
   .top-nav-left {
@@ -1879,17 +1879,42 @@ button:disabled {
     width: 100%;
     padding-top: 6px;
     border-top: 1px solid var(--border-subtle);
-    overflow-x: auto;
-    gap: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    overflow-x: visible;
+    gap: 2px;
   }
 
   .nav-tab {
-    padding: 0 7px;
+    padding: 0 6px;
+    height: 28px;
     font-size: 11.5px;
     gap: 4px;
     white-space: nowrap;
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    justify-content: center;
   }
+}
+
+@media (max-width: 480px) {
+  .nav-tabs {
+    gap: 2px;
+  }
+
+  .nav-tab {
+    padding: 0 5px;
+    font-size: 11px;
+    letter-spacing: -0.01em;
+  }
+
+  .nav-tab svg,
+  .nav-tab-dot {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
 
   .privacy-indicator {
     padding: 4px 8px;
@@ -2256,7 +2281,7 @@ button:disabled {
 
 .compare-scrubber-wrap {
   position: relative;
-  padding-top: 18px;
+  padding-top: 40px;
 }
 
 .compare-scrubber-track-markers {
@@ -2264,34 +2289,75 @@ button:disabled {
   top: 0;
   left: 6px;
   right: 6px;
-  height: 18px;
+  height: 40px;
   pointer-events: none;
+}
+
+.compare-tick-stem {
+  position: absolute;
+  bottom: 0;
+  width: 1.5px;
+  transform: translateX(-50%);
+  opacity: 0.72;
+  z-index: 1;
+}
+
+.compare-tick-stem-lane-0 {
+  top: 16px;
+}
+
+.compare-tick-stem-lane-1 {
+  top: 35px;
+}
+
+.compare-tick-stem.compare-tick-sync {
+  background: rgba(242, 245, 248, 0.55);
+}
+
+.compare-tick-stem.compare-tick-user {
+  background: var(--accent-lime);
+}
+
+.compare-tick-stem.compare-tick-ref {
+  background: var(--accent-cyan);
 }
 
 .compare-tick {
   position: absolute;
-  top: 0;
   transform: translateX(-50%);
   font-family: var(--font-mono);
   font-size: 10px;
+  line-height: 1.25;
   font-weight: 600;
-  padding: 1px 5px;
+  padding: 2px 6px;
   border-radius: 3px;
   white-space: nowrap;
+  z-index: 2;
+}
+
+.compare-tick-lane-0 {
+  top: 0;
+}
+
+.compare-tick-lane-1 {
+  top: 19px;
 }
 
 .compare-tick-sync {
-  background: rgba(242, 245, 248, 0.14);
+  background: #222830;
+  border: 1px solid rgba(242, 245, 248, 0.28);
   color: var(--text-primary);
 }
 
 .compare-tick-user {
-  background: var(--accent-lime-dim);
+  background: #1b2412;
+  border: 1px solid var(--accent-lime-border);
   color: var(--accent-lime);
 }
 
 .compare-tick-ref {
-  background: var(--accent-cyan-dim);
+  background: #10242c;
+  border: 1px solid var(--accent-cyan-border);
   color: var(--accent-cyan);
 }
 
@@ -2681,6 +2747,104 @@ button:disabled {
     justify-content: center;
   }
 }
+
+/* ==================== MILESTONE 2.0: CLEAN START HERO, COACHING CARD & COMPARE CONTROLS ==================== */
+
+.start-layout-single {
+  max-width: 680px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.reference-single-preview-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #050709;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.compare-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.coaching-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-2);
+}
+
+.coaching-card-warn {
+  border-color: var(--status-warn-border);
+  background: var(--status-warn-bg);
+}
+
+.coaching-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coaching-observation {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.coaching-exercise-block {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.coaching-exercise-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-lime);
+}
+
+.coaching-exercise-steps {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.coaching-check-row {
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+.coaching-check-row strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .compare-topbar-right {
+    margin-left: auto;
+  }
+}
+
 
 
 

@@ -2,6 +2,23 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.7.0-m2.0] — Milestone: Alexander Zverev First Serve (Footage Blocked; Core Fixes & Local Compare Ready — Pending Founder Approval)
+
+### Removed
+- **Old Public Players Removed Completely (`public/samples/` removed, `src/`, `dist/`):** Removed **Sample player** (`Dardo 86 7`) and **Zarina Diyas** (`Wimbledon 2017`) completely from the homepage, preview, default comparison, labels, credits, `public/`, and `dist/` (as well as `public/samples/precomputed-demo.json`). Both open-licensed clips were moved strictly into `tests/fixtures/` (excluded from Vite's production build) with CC BY-SA attribution preserved in `tests/fixtures/ATTRIBUTION.md`.
+
+### Added
+- **Local Second-Serve Comparison (`src/App.tsx`, `src/components/ReviewScreen.tsx`, `src/components/CompareScreen.tsx`):** Added **Compare with another serve** on `ReviewScreen` and **Swap 2nd serve** on `CompareScreen` so athletes can compare any two local serve videos side by side through the live on-device MediaPipe pipeline without hardcoded player names or credits.
+- **Evidence-Grounded, Non-Generic Coaching (`src/coaching/evidenceInterpreter.ts`, `src/components/ReviewScreen.tsx`):** Added `buildServeCoachingGuidance` showing one clip-specific observation, a **`Show me`** control jumping straight to `0.25x` slow-motion evidence, one tailored practical exercise, and a concrete check for the next recording (or specific filming instructions when footage is cropped/unclear).
+- **Verified Reference Loader Ready for Alexander Zverev (`src/analysis/precomputedDemo.ts`, `DETECTOR_VERSION = 'serve-timing-v2.0.0'`):** Replaced the old two-player demo loader with a strict single-reference validator (`validatePrecomputedReferenceBundle`, `ACTIVE_VERIFIED_REFERENCE = null` while verified Zverev footage is absent — zero dead buttons or fake previews).
+- **5 New Regression Tests (`75 / 75` passing) + Real-Chrome Validation & Walkthrough:** Added `tests/publicAssetHygiene.test.ts`, expanded `tests/comparisonSync.test.ts`, `tests/precomputedDemo.test.ts`, and `tests/uiWorkflows.test.tsx`, validated 2 real serves + 2 unsuitable clips in Chrome at `1280px`, `390px`, and `375px`, and recorded `docs/recordings/m20-local-review-and-compare.mp4`.
+
+### Fixed
+- **Comparison Sync-Point `"What to look for"` Bug (`src/analysis/comparisonSync.ts`, `src/components/CompareScreen.tsx`):** Dynamically generated **What to look for**, timeline tick labels, pause chips, and replay window from the active sync anchor (`toss_peak` vs `leg_extension`) without altering underlying measured intervals; removed hardcoded `"her knee bend"`, `"Wimbledon 2017"`, and `"Temp ref"` strings.
+- **Mobile Navigation Clipping & Timeline Label Crowding (`src/styles/theme.css`, `src/components/CompareScreen.tsx`):** Fixed clipped `Privacy` nav tab at `375px` and `390px` (`0px` overflow across all 5 tabs) and added two-lane staggered timeline marker placement with clean below-pill stems (`0` bounding-box overlaps).
+
+---
+
 ## [0.6.0-m1.9] — Milestone 1.9: One-Click Comparison Demo & Pre-Analyzed Example (Pending Founder Approval)
 
 ### Added

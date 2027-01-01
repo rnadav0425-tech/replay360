@@ -126,31 +126,56 @@ function makeFullServeAnalysis(): ServeTimingAnalysis {
 }
 
 describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
-  it('StartScreen exposes one obvious Try a comparison action alongside Analyze my serve and dual playable preview', () => {
-    const onTryComparisonDemo = vi.fn();
+  it('StartScreen shows clean Analyze my serve + Record when verified reference footage is missing and never renders dead Zverev or old player buttons', () => {
     render(
       <StartScreen
         isLoadingVideo={false}
         errorMessage={null}
+        verifiedReference={null}
         onSelectFile={vi.fn()}
-        onTryComparisonDemo={onTryComparisonDemo}
         onDismissError={vi.fn()}
       />,
     );
 
-    const tryComparisonButtons = screen.getAllByRole('button', { name: /Try a comparison/i });
-    expect(tryComparisonButtons).toHaveLength(1);
     expect(screen.getByRole('button', { name: /Analyze my serve/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Record on this device/i })).toBeInTheDocument();
-    expect(document.getElementById('start-preview-sample-video')).toBeInTheDocument();
-    expect(document.getElementById('start-preview-pro-video')).toBeInTheDocument();
-    expect(screen.getByText(/not an endorsement/i)).toBeInTheDocument();
-
-    fireEvent.click(tryComparisonButtons[0]);
-    expect(onTryComparisonDemo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /Zverev/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Try a comparison/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Zarina/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sample player/i)).not.toBeInTheDocument();
   });
 
-  it('ReviewScreen explains a featured pro serve neutrally without claiming one pro timing is ideal for everyone', () => {
+  it('StartScreen renders a single playable reference preview and Watch action ONLY when a verified reference descriptor is supplied', () => {
+    const onWatchRef = vi.fn();
+    render(
+      <StartScreen
+        isLoadingVideo={false}
+        errorMessage={null}
+        verifiedReference={{
+          id: 'zverev-first-serve',
+          playerName: 'Alexander Zverev',
+          subtitle: 'First serve',
+          serveType: 'first_serve',
+          videoUrl: '/reference/zverev-first-serve.mp4',
+          precomputedUrl: '/reference/zverev-first-serve.json',
+          creditLine: 'Verified source credit · Not an endorsement',
+          dominantHand: 'right',
+        }}
+        onSelectFile={vi.fn()}
+        onWatchVerifiedReference={onWatchRef}
+        onDismissError={vi.fn()}
+      />,
+    );
+
+    const watchBtn = screen.getByRole('button', { name: /Watch Alexander Zverev’s first serve/i });
+    expect(watchBtn).toBeInTheDocument();
+    expect(document.getElementById('start-preview-reference-video')).toBeInTheDocument();
+    expect(screen.getByText(/Verified source credit/i)).toBeInTheDocument();
+    fireEvent.click(watchBtn);
+    expect(onWatchRef).toHaveBeenCalledTimes(1);
+  });
+
+  it('ReviewScreen explains a verified reference serve neutrally using derived clip metadata', () => {
     const full = makeFullServeAnalysis();
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
@@ -159,10 +184,10 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
       <ReviewScreen
         video={{
           ...mockVideo,
-          isBundledSample: true,
-          samplePlayerName: 'Zarina Diyas',
-          sampleAttribution:
-            'Zarina Diyas · Wimbledon 2017 · Filmed by John Lees Edmondson (CC BY-SA 4.0) · Not an endorsement',
+          isReferenceClip: true,
+          displayLabel: 'Alexander Zverev',
+          subtitle: 'First serve',
+          creditLine: 'Verified source · Not an endorsement',
         }}
         analysis={full}
         onOverrideEvent={vi.fn()}
@@ -172,10 +197,8 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
       />,
     );
 
-    expect(screen.getByText(/Zarina Diyas’ knees began to straighten/i)).toBeInTheDocument();
-    expect(
-      screen.getByText(/one tour player’s timing isn’t an ideal target for everyone/i),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Alexander Zverev’s knees began to straighten/i)).toBeInTheDocument();
+    expect(screen.getByText(/one serve isn’t an ideal target for everyone/i)).toBeInTheDocument();
     expect(screen.getByText(/Not an endorsement/i)).toBeInTheDocument();
 
     playSpy.mockRestore();
@@ -321,9 +344,14 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     expect(copiedText).not.toContain('IMG_9941');
     expect(copiedText).not.toContain('Jane_Doe');
 
-    // Bundled sample clip uses generic cleared sample label without leaking local paths
-    const sampleReport = buildValidationReportMarkdown({
-      video: { ...mockVideo, isBundledSample: true, fileName: 'sample-serve-side-view.mp4' },
+    // Reference serve clip uses its displayLabel without leaking local paths
+    const refReport = buildValidationReportMarkdown({
+      video: {
+        ...mockVideo,
+        isReferenceClip: true,
+        displayLabel: 'Reference serve clip',
+        fileName: 'private-local-file.mp4',
+      },
       analysis: partial,
       blind: {
         tossPeakSec: 1.0,
@@ -333,8 +361,8 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
         note: '',
       },
     });
-    expect(sampleReport).toContain('Cleared sample clip');
-    expect(sampleReport).not.toContain('sample-serve-side-view.mp4');
+    expect(refReport).toContain('Reference serve clip');
+    expect(refReport).not.toContain('private-local-file.mp4');
   });
 
   it('starts normal-speed 1x replay, shows clear Play serve button if autoplay is blocked, and lets tapping a finding replay in slow motion', async () => {
@@ -473,49 +501,106 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     expect(inGap.synchronizedFrame).toBeNull();
   });
 
-  it('shows one prominent Compare with Zarina Diyas button on user serve reviews and hides it on the bundled demo itself', () => {
-    const full = makeFullServeAnalysis();
-    const onCompare = vi.fn();
+  it('ReviewScreen provides Compare with another serve local picker and distinct evidence-grounded coaching with Show me', () => {
+    const compactServe = makeFullServeAnalysis(); // ~0.34s leg after toss
+    const extendedServe = applyUserEventOverride(
+      applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
+      'leg_extension',
+      1.52,
+    );
+    const earlyLegServe = applyUserEventOverride(
+      applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 1.2),
+      'leg_extension',
+      0.95,
+    );
+    const partialServe = makePartialServeAnalysis();
+
+    const onSelectComparisonFile = vi.fn();
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
 
     const { unmount } = render(
       <ReviewScreen
         video={mockVideo}
-        analysis={full}
+        analysis={compactServe}
         onOverrideEvent={vi.fn()}
-        onCompareWithPro={onCompare}
+        onSelectComparisonFile={onSelectComparisonFile}
         onRetrim={vi.fn()}
         onShowFilmingGuide={vi.fn()}
         onNewVideo={vi.fn()}
       />,
     );
 
-    const compareBtn = screen.getByRole('button', { name: /Compare with Zarina Diyas/i });
-    expect(compareBtn).toBeInTheDocument();
-    fireEvent.click(compareBtn);
-    expect(onCompare).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /Compare with another serve/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Zarina/i })).not.toBeInTheDocument();
+
+    // Coaching card shows specific observation, Show me button, exercise, and next-recording check
+    const compactObs = document.getElementById('coaching-observation-text')!.textContent!;
+    expect(compactObs).toMatch(/compact transition/i);
+    const showMeBtn = screen.getByRole('button', { name: /^Show me$/i });
+    expect(showMeBtn).toBeInTheDocument();
+    fireEvent.click(showMeBtn);
+    const reviewVideo = document.getElementById('review-video') as HTMLVideoElement;
+    expect(reviewVideo.playbackRate).toBe(0.25);
+
+    // Local second-serve file picker invokes onSelectComparisonFile
+    const fileInput = document.getElementById('input-compare-video-file') as HTMLInputElement;
+    const secondFile = new File(['mock'], 'second.mp4', { type: 'video/mp4' });
+    fireEvent.change(fileInput, { target: { files: [secondFile] } });
+    expect(onSelectComparisonFile).toHaveBeenCalledWith(secondFile);
     unmount();
 
-    // Bundled Zarina Diyas demo itself should NOT show "Compare with Zarina Diyas"
-    render(
+    // Extended trophy hold produces genuinely different observation & exercise
+    const r2 = render(
       <ReviewScreen
-        video={{ ...mockVideo, isBundledSample: true, samplePlayerName: 'Zarina Diyas' }}
-        analysis={full}
+        video={mockVideo}
+        analysis={extendedServe}
         onOverrideEvent={vi.fn()}
-        onCompareWithPro={onCompare}
         onRetrim={vi.fn()}
         onShowFilmingGuide={vi.fn()}
         onNewVideo={vi.fn()}
       />,
     );
-    expect(screen.queryByRole('button', { name: /Compare with Zarina Diyas/i })).not.toBeInTheDocument();
+    const extendedObs = document.getElementById('coaching-observation-text')!.textContent!;
+    expect(extendedObs).toMatch(/longer trophy hold/i);
+    expect(extendedObs).not.toBe(compactObs);
+    r2.unmount();
+
+    // Early leg drive produces genuinely different observation & exercise
+    const r3 = render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={earlyLegServe}
+        onOverrideEvent={vi.fn()}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+    expect(document.getElementById('coaching-observation-text')!.textContent).toMatch(
+      /before your tossing hand reached its highest point/i,
+    );
+    r3.unmount();
+
+    // Partial / unclear clip explains how to film a better attempt instead of inventing a drill
+    render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={partialServe}
+        onOverrideEvent={vi.fn()}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Better angle needed/i)).toBeInTheDocument();
+    expect(screen.getByText(/Reframe to keep both shoes and knees in view/i)).toBeInTheDocument();
 
     playSpy.mockRestore();
     pauseSpy.mockRestore();
   });
 
-  it('CompareScreen starts at 1x normal speed, uses Highest point of the tossing hand, and Show me the difference replays at 0.25x', () => {
+  it('REGRESSION: CompareScreen updates What to look for, timeline ticks, and pause controls when switching sync anchor without hardcoded old player copy', () => {
     const userServe = makeFullServeAnalysis(); // ~0.34s leg after toss
     const refServe = applyUserEventOverride(
       applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
@@ -534,12 +619,10 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
         userAnalysis={userServe}
         referenceVideo={{
           ...mockVideo,
-          objectUrl: 'blob:http://localhost/ref-video',
-          isBundledSample: true,
-          samplePlayerName: 'Zarina Diyas',
+          objectUrl: 'blob:http://localhost/second-video',
+          displayLabel: 'Second serve',
         }}
         referenceAnalysis={refServe}
-        referencePlayerName="Zarina Diyas"
         onOverrideUserEvent={vi.fn()}
         onBackToReview={vi.fn()}
       />,
@@ -552,20 +635,21 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     expect(rVideo.playbackRate).toBe(1);
 
     expect(screen.getByText('Your serve')).toBeInTheDocument();
-    expect(screen.getByText('Zarina Diyas')).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /Highest point of the tossing hand/i }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Knees begin to straighten/i })).toBeInTheDocument();
+    expect(screen.getByText('Second serve')).toBeInTheDocument();
+    // Zero hardcoded old player credits or gendered phrasing
+    expect(screen.queryByText(/Zarina/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Wimbledon/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Temp ref/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/her knee bend/i)).not.toBeInTheDocument();
 
-    // One prominent "Show me the difference" button + What to look for + practical 3-serve check
-    const showDiffBtn = screen.getByRole('button', { name: /Show me the difference/i });
-    expect(showDiffBtn).toBeInTheDocument();
-    expect(screen.getByText(/What to look for:/i)).toBeInTheDocument();
-    expect(screen.getByText(/Record three more serves/i)).toBeInTheDocument();
-    expect(screen.getByText(/not a technique fault/i)).toBeInTheDocument();
+    // Synced at Highest point of the tossing hand by default
+    const lookForEl = document.getElementById('compare-what-to-look-for')!;
+    const tossLookFor = lookForEl.textContent!;
+    expect(tossLookFor).toMatch(/align at 0\.00s at the highest point of the tossing hand/i);
+    expect(tossLookFor).toMatch(/knees begin straightening/i);
 
     // Clicking "Show me the difference" replays at quarter speed (0.25x)
+    const showDiffBtn = screen.getByRole('button', { name: /Show me the difference/i });
     fireEvent.click(showDiffBtn);
     expect(uVideo.playbackRate).toBe(0.25);
     expect(rVideo.playbackRate).toBe(0.25);
@@ -575,17 +659,27 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     expect(uVideo.playbackRate).toBe(0.5);
     expect(rVideo.playbackRate).toBe(0.5);
 
-    // Switching to Knees begin to straighten updates active anchor
+    // CRITICAL REGRESSION: Switching to "Knees begin to straighten" MUST update What to look for!
     const kneesSyncBtn = screen.getByRole('button', { name: /Knees begin to straighten/i });
     fireEvent.click(kneesSyncBtn);
     expect(kneesSyncBtn).toHaveAttribute('data-active', 'true');
+
+    const kneesLookFor = document.getElementById('compare-what-to-look-for')!.textContent!;
+    expect(kneesLookFor).toMatch(/align at 0\.00s when the knees begin to straighten/i);
+    expect(kneesLookFor).toMatch(/tossing hand peaked/i);
+    expect(kneesLookFor).not.toMatch(/tossing wrists peak together at 0\.00s/i);
+    expect(kneesLookFor).not.toBe(tossLookFor);
+
+    // Pause chips dynamically reflect the active sync anchor
+    expect(document.getElementById('btn-pause-sync-anchor')!.textContent).toMatch(/knees straighten/i);
+    expect(document.getElementById('btn-pause-subject-secondary')!.textContent).toMatch(/tossing hand/i);
 
     playSpy.mockRestore();
     pauseSpy.mockRestore();
   });
 
-  it('CompareScreen labels demo mode as Sample player + Pre-analyzed example with Run analysis again and never calls it Your serve', () => {
-    const sampleServe = makeFullServeAnalysis();
+  it('CompareScreen derives player name, subtitle, and credit strictly from referenceVideo metadata when comparing against a verified reference', () => {
+    const userServe = makeFullServeAnalysis();
     const refServe = applyUserEventOverride(
       applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
       'leg_extension',
@@ -594,37 +688,31 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     refServe.tossWristPeak.origin = 'auto';
     refServe.legExtensionOnset.origin = 'auto';
 
-    const onRerunLive = vi.fn();
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
 
     render(
       <CompareScreen
-        userVideo={{ ...mockVideo, isBundledSample: true, samplePlayerName: 'Sample player' }}
-        userAnalysis={sampleServe}
+        userVideo={mockVideo}
+        userAnalysis={userServe}
         referenceVideo={{
           ...mockVideo,
           objectUrl: 'blob:http://localhost/ref-video',
-          isBundledSample: true,
-          samplePlayerName: 'Zarina Diyas',
+          isReferenceClip: true,
+          displayLabel: 'Alexander Zverev',
+          subtitle: 'First serve',
+          creditLine: 'Verified source credit · Not an endorsement',
         }}
         referenceAnalysis={refServe}
-        referencePlayerName="Zarina Diyas"
-        isDemoComparison={true}
-        isPrecomputedDemo={true}
-        onRerunDemoLive={onRerunLive}
         onOverrideUserEvent={vi.fn()}
         onBackToReview={vi.fn()}
       />,
     );
 
-    expect(screen.getByText('Sample player')).toBeInTheDocument();
-    expect(screen.queryByText('Your serve')).not.toBeInTheDocument();
-    expect(screen.getByText(/Pre-analyzed example/i)).toBeInTheDocument();
-
-    const rerunBtn = screen.getByRole('button', { name: /Run analysis again/i });
-    fireEvent.click(rerunBtn);
-    expect(onRerunLive).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Your serve')).toBeInTheDocument();
+    expect(screen.getByText('Alexander Zverev')).toBeInTheDocument();
+    expect(screen.getByText('First serve')).toBeInTheDocument();
+    expect(screen.getByText(/Verified source credit/i)).toBeInTheDocument();
 
     playSpy.mockRestore();
     pauseSpy.mockRestore();
@@ -632,7 +720,6 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
 
   it('CompareScreen explains excluded trimmed moments and offers Adjust trim + Inspect clips separately instead of promising a broken replay', () => {
     const tightUser = makeFullServeAnalysis();
-    // Clip trim ends right at 1.25s (~0.25s after toss), cutting off Zarina's 1.52s (+0.62s) knee moment!
     tightUser.trimWindow = { startSec: 0.2, endSec: 1.38 };
     const refServe = applyUserEventOverride(
       applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
@@ -654,11 +741,9 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
         referenceVideo={{
           ...mockVideo,
           objectUrl: 'blob:http://localhost/ref-video',
-          isBundledSample: true,
-          samplePlayerName: 'Zarina Diyas',
+          displayLabel: 'Second serve',
         }}
         referenceAnalysis={refServe}
-        referencePlayerName="Zarina Diyas"
         onOverrideUserEvent={vi.fn()}
         onAdjustTrim={onAdjustTrim}
         onInspectSeparately={onInspectSeparately}
@@ -668,7 +753,7 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
 
     expect(screen.queryByRole('button', { name: /Show me the difference/i })).not.toBeInTheDocument();
     expect(document.getElementById('compare-trimmed-out-card')).toBeInTheDocument();
-    expect(screen.getByText(/cuts off Zarina Diyas’ knees beginning to straighten/i)).toBeInTheDocument();
+    expect(screen.getByText(/cuts off the second serve’s knees beginning to straighten/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Adjust trim/i }));
     expect(onAdjustTrim).toHaveBeenCalledTimes(1);
@@ -680,7 +765,7 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
   });
 
   it('CompareScreen refuses to invent a comparison on missing user events and lets the athlete mark manually', () => {
-    const partialUser = makePartialServeAnalysis(); // toss detected, knees missing
+    const partialUser = makePartialServeAnalysis();
     const fullRef = makeFullServeAnalysis();
     const onOverride = vi.fn();
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
@@ -693,11 +778,9 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
         referenceVideo={{
           ...mockVideo,
           objectUrl: 'blob:http://localhost/ref-video',
-          isBundledSample: true,
-          samplePlayerName: 'Zarina Diyas',
+          displayLabel: 'Second serve',
         }}
         referenceAnalysis={fullRef}
-        referencePlayerName="Zarina Diyas"
         onOverrideUserEvent={onOverride}
         onBackToReview={vi.fn()}
       />,

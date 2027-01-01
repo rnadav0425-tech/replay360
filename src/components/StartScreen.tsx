@@ -4,43 +4,37 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
-  Columns2,
   Lock,
   Pause,
   Play,
   Upload,
   Video,
 } from 'lucide-react';
-import {
-  PRO_REFERENCE_CLIP_URL,
-  SAMPLE_PLAYER_CLIP_URL,
-} from '../analysis/precomputedDemo';
+import type { VerifiedReferenceDescriptor } from '../analysis/precomputedDemo';
 import { FilmingGuide } from './FilmingGuide';
-
-export const FEATURED_PLAYER_NAME = 'Zarina Diyas';
-export const SAMPLE_SERVE_URL = PRO_REFERENCE_CLIP_URL;
-export const SAMPLE_SERVE_ATTRIBUTION =
-  'Temporary pro reference: Zarina Diyas · Wimbledon 2017 · Filmed by John Lees Edmondson (CC BY-SA 4.0) · Not an endorsement';
 
 interface StartScreenProps {
   isLoadingVideo: boolean;
-  isLoadingComparison?: boolean;
-  comparisonLoadingText?: string | null;
   errorMessage: string | null;
   defaultGuideOpen?: boolean;
+  /** Non-null ONLY when a verified, rights-cleared reference serve clip is bundled. */
+  verifiedReference?: VerifiedReferenceDescriptor | null;
+  isLoadingReference?: boolean;
+  referenceLoadingText?: string | null;
   onSelectFile: (file: File) => void;
-  onTryComparisonDemo: () => void;
+  onWatchVerifiedReference?: () => void;
   onDismissError: () => void;
 }
 
 export function StartScreen({
   isLoadingVideo,
-  isLoadingComparison = false,
-  comparisonLoadingText = null,
   errorMessage,
   defaultGuideOpen = false,
+  verifiedReference = null,
+  isLoadingReference = false,
+  referenceLoadingText = null,
   onSelectFile,
-  onTryComparisonDemo,
+  onWatchVerifiedReference,
   onDismissError,
 }: StartScreenProps) {
   const [isDragging, setIsDragging] = useState(false);
@@ -48,8 +42,7 @@ export function StartScreen({
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
-  const samplePreviewRef = useRef<HTMLVideoElement | null>(null);
-  const proPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const refPreviewRef = useRef<HTMLVideoElement | null>(null);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -68,38 +61,36 @@ export function StartScreen({
     }
   };
 
-  const toggleDualPreview = () => {
-    const v1 = samplePreviewRef.current;
-    const v2 = proPreviewRef.current;
-    if (!v1 || !v2) return;
-
-    if (v1.paused && v2.paused) {
-      void Promise.all([
-        v1.play().catch(() => {}),
-        v2.play().catch(() => {}),
-      ]);
+  const toggleReferencePreview = () => {
+    const el = refPreviewRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play().catch(() => {});
       setPreviewPlaying(true);
     } else {
-      v1.pause();
-      v2.pause();
+      el.pause();
       setPreviewPlaying(false);
     }
   };
 
-  const busy = isLoadingVideo || isLoadingComparison;
+  const busy = isLoadingVideo || isLoadingReference;
+  const hasVerifiedReference = Boolean(verifiedReference && onWatchVerifiedReference);
 
   return (
     <main className="page-container start-page-showcase">
-      <section className="start-layout-grid" aria-labelledby="start-heading">
-        {/* Left / Top column: Clear headline + Analyze my serve + Record + How to film */}
+      <section
+        className={hasVerifiedReference ? 'start-layout-grid' : 'start-layout-single'}
+        aria-labelledby="start-heading"
+      >
+        {/* Primary column: Clear headline + Analyze my serve + Record + How to film */}
         <div className="start-primary-col">
           <div className="start-hero-header">
             <h1 id="start-heading" className="start-title">
               Review your serve
             </h1>
             <p className="start-lead">
-              See two real serves move together, spot the clearest timing difference between the
-              highest point of the tossing hand and knee straightening, and replay it in slow motion.
+              See when your tossing hand reaches its highest point, when your knees begin to
+              straighten, and compare two serves side by side in slow motion.
             </p>
           </div>
 
@@ -116,30 +107,32 @@ export function StartScreen({
           >
             <div className="upload-actions-primary">
               <button
-                id="btn-try-comparison"
-                type="button"
-                className="btn btn-primary btn-lg"
-                disabled={busy}
-                onClick={onTryComparisonDemo}
-              >
-                <Columns2 size={18} />
-                <span>
-                  {isLoadingComparison
-                    ? comparisonLoadingText ?? 'Opening comparison...'
-                    : 'Try a comparison'}
-                </span>
-              </button>
-
-              <button
                 id="btn-choose-video"
                 type="button"
-                className="btn btn-secondary-lime btn-lg"
+                className="btn btn-primary btn-lg"
                 disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={17} />
                 <span>{isLoadingVideo ? 'Opening video...' : 'Analyze my serve'}</span>
               </button>
+
+              {hasVerifiedReference && verifiedReference && (
+                <button
+                  id="btn-watch-reference"
+                  type="button"
+                  className="btn btn-secondary-lime btn-lg"
+                  disabled={busy}
+                  onClick={onWatchVerifiedReference}
+                >
+                  <Play size={16} />
+                  <span>
+                    {isLoadingReference
+                      ? referenceLoadingText ?? 'Opening reference...'
+                      : `Watch ${verifiedReference.playerName}’s first serve`}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="upload-secondary-row">
@@ -223,76 +216,56 @@ export function StartScreen({
           </section>
         </div>
 
-        {/* Right / Secondary column: Playable side-by-side preview of BOTH athletes */}
-        <section
-          id="sample-comparison-card"
-          className="sample-serve-card"
-          aria-label={`Playable comparison preview: Sample player and ${FEATURED_PLAYER_NAME}`}
-        >
-          <div className="start-dual-preview-grid" onClick={toggleDualPreview}>
-            <div className="start-dual-preview-pane">
-              <div className="start-dual-preview-tag">Sample player</div>
-              <video
-                ref={samplePreviewRef}
-                id="start-preview-sample-video"
-                className="sample-preview-video"
-                src={SAMPLE_PLAYER_CLIP_URL}
-                playsInline
-                muted
-                loop
-                preload="metadata"
-              />
-            </div>
-
-            <div className="start-dual-preview-pane">
+        {/* Rendered ONLY when a verified, rights-cleared reference clip is actually available */}
+        {hasVerifiedReference && verifiedReference && (
+          <section
+            id="verified-reference-card"
+            className="sample-serve-card"
+            aria-label={`Playable preview: ${verifiedReference.playerName} ${verifiedReference.subtitle}`}
+          >
+            <div className="reference-single-preview-wrap" onClick={toggleReferencePreview}>
               <div className="start-dual-preview-tag">
-                {FEATURED_PLAYER_NAME} <span className="start-dual-preview-sub">· Temp ref</span>
+                {verifiedReference.playerName}{' '}
+                <span className="start-dual-preview-sub">· {verifiedReference.subtitle}</span>
               </div>
               <video
-                ref={proPreviewRef}
-                id="start-preview-pro-video"
+                ref={refPreviewRef}
+                id="start-preview-reference-video"
                 className="sample-preview-video"
-                src={PRO_REFERENCE_CLIP_URL}
+                src={verifiedReference.videoUrl}
                 playsInline
                 muted
                 loop
                 preload="metadata"
               />
+              <button
+                id="btn-reference-preview-toggle"
+                type="button"
+                className="sample-preview-play-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleReferencePreview();
+                }}
+                aria-label={previewPlaying ? 'Pause preview' : 'Play preview'}
+              >
+                {previewPlaying ? <Pause size={14} /> : <Play size={14} />}
+                <span>{previewPlaying ? 'Pause preview' : 'Play preview'}</span>
+              </button>
             </div>
 
-            <button
-              id="btn-dual-preview-toggle"
-              type="button"
-              className="sample-preview-play-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleDualPreview();
-              }}
-              aria-label={previewPlaying ? 'Pause comparison preview' : 'Play comparison preview'}
-            >
-              {previewPlaying ? <Pause size={14} /> : <Play size={14} />}
-              <span>{previewPlaying ? 'Pause preview' : 'Play preview'}</span>
-            </button>
-          </div>
-
-          <div className="sample-serve-footer">
-            <div className="sample-serve-meta">
-              <div className="sample-serve-kicker">What you’ll see in Try a comparison</div>
-              <h2 className="sample-serve-title">
-                Sample player vs. {FEATURED_PLAYER_NAME}
-              </h2>
-              <p className="sample-serve-desc">
-                Both serves play together at normal speed first, then one tap replays the timing
-                difference at quarter speed with body highlights.
-              </p>
+            <div className="sample-serve-footer">
+              <div className="sample-serve-meta">
+                <div className="sample-serve-kicker">{verifiedReference.subtitle}</div>
+                <h2 className="sample-serve-title">{verifiedReference.playerName}</h2>
+                <p className="sample-serve-desc">
+                  Watch the full serve at normal speed, inspect both timing moments in slow motion,
+                  and compare it with your own clip.
+                </p>
+              </div>
+              <p className="sample-serve-credit">{verifiedReference.creditLine}</p>
             </div>
-
-            <p className="sample-serve-credit">
-              Sample player: Dardo 86 7 (CC BY-SA 3.0) · Temporary pro reference: Zarina Diyas,
-              Wimbledon 2017, filmed by John Lees Edmondson (CC BY-SA 4.0) · Not an endorsement
-            </p>
-          </div>
-        </section>
+          </section>
+        )}
       </section>
     </main>
   );

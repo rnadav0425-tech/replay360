@@ -2,51 +2,66 @@ import { DETECTOR_VERSION } from './serveTimingDetector';
 import { POSE_MODEL_SHA256 } from '../pose/poseEngine';
 import type { DominantHand, ServeTimingAnalysis, TrimWindow } from '../types/analysis';
 
-export const PRECOMPUTED_DEMO_SCHEMA_VERSION = 1;
-export const PRECOMPUTED_DEMO_URL = `${import.meta.env.BASE_URL}samples/precomputed-demo.json`;
-export const SAMPLE_PLAYER_CLIP_URL = `${import.meta.env.BASE_URL}samples/sample-serve-side-view.mp4`;
-export const PRO_REFERENCE_CLIP_URL = `${import.meta.env.BASE_URL}samples/pro-serve-zarina-diyas-wimbledon.mp4`;
+export const PRECOMPUTED_REFERENCE_SCHEMA_VERSION = 2;
+export const VERIFIED_REFERENCE_VIDEO_URL = `${import.meta.env.BASE_URL}reference/zverev-first-serve.mp4`;
+export const VERIFIED_REFERENCE_BUNDLE_URL = `${import.meta.env.BASE_URL}reference/zverev-first-serve.json`;
 
-export interface PrecomputedDemoBundle {
+export interface VerifiedReferenceDescriptor {
+  id: string;
+  playerName: string;
+  subtitle: string;
+  serveType: 'first_serve';
+  videoUrl: string;
+  precomputedUrl: string;
+  creditLine: string;
+  dominantHand: DominantHand;
+}
+
+/**
+ * Active verified professional reference clip for the public build.
+ * Remains null until a verified, rights-cleared Alexander Zverev first-serve clip
+ * and its metadata manifest are added to public/reference/zverev-first-serve.mp4
+ * and public/reference/zverev-first-serve.json.
+ * Replay 360 never shows a dead button, fake preview, or substitute player while footage is absent.
+ */
+export const ACTIVE_VERIFIED_REFERENCE: VerifiedReferenceDescriptor | null = null;
+
+export interface PrecomputedReferenceBundle {
   schemaVersion: number;
   generatedAtIso: string;
   detectorVersion: string;
   modelSha256: string;
-  sampleVideoSha256: string;
-  proVideoSha256: string;
+  videoSha256: string;
   settingsFingerprint: string;
-  sampleAnalysis: ServeTimingAnalysis;
-  proAnalysis: ServeTimingAnalysis;
+  playerName: string;
+  serveType: 'first_serve';
+  subtitle: string;
+  creditLine: string;
+  analysis: ServeTimingAnalysis;
 }
 
-export interface ExpectedDemoFingerprint {
+export interface ExpectedReferenceFingerprint {
   detectorVersion: string;
   modelSha256: string;
-  sampleVideoSha256: string;
-  proVideoSha256: string;
+  videoSha256: string;
   settingsFingerprint: string;
+  expectedPlayerName?: string;
 }
 
-export interface DemoValidationResult {
+export interface ReferenceValidationResult {
   valid: boolean;
   reason?: string;
 }
 
 /**
- * Deterministic fingerprint of trim + handedness settings for the bundled demo pair.
- * Any change in default trim window or handedness automatically invalidates saved demo results.
+ * Deterministic fingerprint of trim + handedness settings for a verified reference clip.
+ * Any change in trim window or handedness automatically invalidates saved precomputed results.
  */
-export function buildDemoSettingsFingerprint(params: {
-  sampleTrim: TrimWindow;
-  sampleHand: DominantHand;
-  proTrim: TrimWindow;
-  proHand: DominantHand;
+export function buildReferenceSettingsFingerprint(params: {
+  trim: TrimWindow;
+  dominantHand: DominantHand;
 }): string {
-  const { sampleTrim, sampleHand, proTrim, proHand } = params;
-  return [
-    `sample:${sampleHand}:${sampleTrim.startSec.toFixed(3)}-${sampleTrim.endSec.toFixed(3)}`,
-    `pro:${proHand}:${proTrim.startSec.toFixed(3)}-${proTrim.endSec.toFixed(3)}`,
-  ].join('|');
+  return `ref:${params.dominantHand}:${params.trim.startSec.toFixed(3)}-${params.trim.endSec.toFixed(3)}`;
 }
 
 /**
@@ -60,96 +75,91 @@ export async function computeBufferSha256Hex(buffer: ArrayBuffer): Promise<strin
 }
 
 /**
- * Strictly validates a pre-analyzed demo bundle against live video hashes, pinned model hash,
- * detector version, and analysis settings. Automatically invalidates on any mismatch so stale
- * demo results are never shown. Used ONLY for the bundled demo—never for athlete uploads.
+ * Strictly validates a pre-analyzed reference bundle against live video bytes, pinned pose model
+ * checksum, detector version, and analysis settings. Automatically invalidates on any mismatch
+ * so stale demo results are never shown. Used ONLY for a verified reference clip—never for uploads.
  */
-export function validatePrecomputedDemoBundle(
+export function validatePrecomputedReferenceBundle(
   bundle: unknown,
-  expected: ExpectedDemoFingerprint,
-): DemoValidationResult {
+  expected: ExpectedReferenceFingerprint,
+): ReferenceValidationResult {
   if (!bundle || typeof bundle !== 'object') {
-    return { valid: false, reason: 'Pre-analyzed demo payload is missing or malformed.' };
+    return { valid: false, reason: 'Pre-analyzed reference payload is missing or malformed.' };
   }
-  const b = bundle as Partial<PrecomputedDemoBundle>;
+  const b = bundle as Partial<PrecomputedReferenceBundle>;
 
-  if (b.schemaVersion !== PRECOMPUTED_DEMO_SCHEMA_VERSION) {
-    return { valid: false, reason: 'Pre-analyzed demo schema version changed.' };
+  if (b.schemaVersion !== PRECOMPUTED_REFERENCE_SCHEMA_VERSION) {
+    return { valid: false, reason: 'Pre-analyzed reference schema version changed.' };
   }
   if (b.detectorVersion !== expected.detectorVersion) {
-    return { valid: false, reason: 'Detector version changed since demo was pre-analyzed.' };
+    return { valid: false, reason: 'Detector version changed since clip was pre-analyzed.' };
   }
   if (b.modelSha256 !== expected.modelSha256) {
-    return { valid: false, reason: 'Pose model checksum changed since demo was pre-analyzed.' };
+    return { valid: false, reason: 'Pose model checksum changed since clip was pre-analyzed.' };
   }
-  if (b.sampleVideoSha256 !== expected.sampleVideoSha256) {
-    return { valid: false, reason: 'Sample player footage changed since demo was pre-analyzed.' };
-  }
-  if (b.proVideoSha256 !== expected.proVideoSha256) {
-    return { valid: false, reason: 'Professional reference footage changed since demo was pre-analyzed.' };
+  if (b.videoSha256 !== expected.videoSha256) {
+    return { valid: false, reason: 'Reference footage changed since clip was pre-analyzed.' };
   }
   if (b.settingsFingerprint !== expected.settingsFingerprint) {
-    return { valid: false, reason: 'Demo analysis settings changed.' };
+    return { valid: false, reason: 'Reference analysis settings changed.' };
+  }
+  if (b.serveType !== 'first_serve') {
+    return { valid: false, reason: 'Reference bundle is not marked as a verified first serve.' };
+  }
+  if (
+    expected.expectedPlayerName &&
+    b.playerName !== expected.expectedPlayerName
+  ) {
+    return { valid: false, reason: 'Reference player identity does not match expected clip.' };
   }
 
   if (
-    !b.sampleAnalysis ||
-    !b.proAnalysis ||
-    !Array.isArray(b.sampleAnalysis.frames) ||
-    !Array.isArray(b.proAnalysis.frames) ||
-    b.sampleAnalysis.frames.length === 0 ||
-    b.proAnalysis.frames.length === 0
+    !b.analysis ||
+    !Array.isArray(b.analysis.frames) ||
+    b.analysis.frames.length === 0
   ) {
-    return { valid: false, reason: 'Pre-analyzed demo bundle is missing frame tracking data.' };
+    return { valid: false, reason: 'Pre-analyzed reference bundle is missing frame tracking data.' };
   }
 
   return { valid: true };
 }
 
 /**
- * Attempts to load and strictly validate public/samples/precomputed-demo.json against the live
- * fetched demo video bytes, current detector version, and pinned model checksum.
- * Returns null whenever validation fails (triggering fresh on-device analysis automatically).
+ * Loads and strictly validates a pre-analyzed reference JSON bundle against live video bytes,
+ * current detector version, and pinned model checksum. Returns null if missing or invalid
+ * (triggering fresh on-device analysis automatically).
  */
-export async function loadValidatedPrecomputedDemo(params: {
-  sampleBytes: ArrayBuffer;
-  proBytes: ArrayBuffer;
-  sampleTrim: TrimWindow;
-  sampleHand: DominantHand;
-  proTrim: TrimWindow;
-  proHand: DominantHand;
+export async function loadValidatedPrecomputedReference(params: {
+  precomputedUrl: string;
+  videoBytes: ArrayBuffer;
+  trim: TrimWindow;
+  dominantHand: DominantHand;
+  expectedPlayerName?: string;
   signal?: AbortSignal;
-}): Promise<{ sampleAnalysis: ServeTimingAnalysis; proAnalysis: ServeTimingAnalysis } | null> {
+}): Promise<ServeTimingAnalysis | null> {
   try {
-    const [resp, sampleVideoSha256, proVideoSha256] = await Promise.all([
-      fetch(PRECOMPUTED_DEMO_URL, { signal: params.signal, cache: 'no-cache' }),
-      computeBufferSha256Hex(params.sampleBytes),
-      computeBufferSha256Hex(params.proBytes),
+    const [resp, videoSha256] = await Promise.all([
+      fetch(params.precomputedUrl, { signal: params.signal, cache: 'no-cache' }),
+      computeBufferSha256Hex(params.videoBytes),
     ]);
     if (!resp.ok) return null;
 
     const json: unknown = await resp.json();
-    const expected: ExpectedDemoFingerprint = {
+    const expected: ExpectedReferenceFingerprint = {
       detectorVersion: DETECTOR_VERSION,
       modelSha256: POSE_MODEL_SHA256,
-      sampleVideoSha256,
-      proVideoSha256,
-      settingsFingerprint: buildDemoSettingsFingerprint({
-        sampleTrim: params.sampleTrim,
-        sampleHand: params.sampleHand,
-        proTrim: params.proTrim,
-        proHand: params.proHand,
+      videoSha256,
+      settingsFingerprint: buildReferenceSettingsFingerprint({
+        trim: params.trim,
+        dominantHand: params.dominantHand,
       }),
+      expectedPlayerName: params.expectedPlayerName,
     };
 
-    const check = validatePrecomputedDemoBundle(json, expected);
+    const check = validatePrecomputedReferenceBundle(json, expected);
     if (!check.valid) return null;
 
-    const validBundle = json as PrecomputedDemoBundle;
-    return {
-      sampleAnalysis: validBundle.sampleAnalysis,
-      proAnalysis: validBundle.proAnalysis,
-    };
+    return (json as PrecomputedReferenceBundle).analysis;
   } catch {
     return null;
   }

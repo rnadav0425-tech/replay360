@@ -67,9 +67,7 @@ export function StartScreen({
               Review your serve
             </h1>
             <p className="start-lead">
-              See when your tossing hand reaches its highest point, when your knees begin to
-              straighten, and compare two serves side by side—or watch Alexander Zverev’s slow-motion
-              serve footage first.
+              Replay your serve in slow motion and see how your tossing arm and legs move together.
             </p>
           </div>
 
@@ -84,6 +82,16 @@ export function StartScreen({
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
           >
+            {viewingDemo.posterUrl && (
+              <div className="start-demo-poster">
+                <img
+                  src={viewingDemo.posterUrl}
+                  alt={`${viewingDemo.playerName} serve preview frame`}
+                  className="start-demo-poster-img"
+                />
+              </div>
+            )}
+
             {/* Primary replay-tool action bar: side-by-side on desktop, stacked on mobile */}
             <div className="start-primary-actions">
               <button

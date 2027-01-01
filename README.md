@@ -6,12 +6,12 @@ Replay 360 runs pose tracking directly inside your browser using self-hosted Med
 
 ---
 
-## Current Milestone: Playable & Replayable Zverev First-Serve Demo (Official YouTube IFrame API + Private Dev Marker)
+## Current Milestone: Dual-Delivery Zverev Demo Repair & “Check My Consistency” (3-Serve Practice Set)
 
-- **Official YouTube IFrame Player API Viewing Demo:** Open the home screen and tap **Analyze my serve** (local, private on-device analysis) or **Watch Zverev’s serve footage** (upgrades automatically to **Watch Zverev’s first serve** once the founder locks in verified first-serve timestamps). Loads `https://www.youtube.com/iframe_api` strictly on demand (`0` YouTube requests on Home), tracks explicit player readiness/playback/error states, confirms real clock advancement, enforces bounded replay + moment-jump end times via `loadVideoById` + independent clock checks, handles blocked autoplay and errors cleanly, and supports optional native `<video playsInline>` playback.
-- **Private Dev-Only “Mark this serve” Tool (`localhost` / `DEV` only):** Open `http://localhost:4173/?markServe=1` (or `http://localhost:5173/?markServe=1`) to play the TennisUnleashed clip with normal controls, mark first-serve start/end and two visible moments, preview the bounded selection, test it in Replay 360, and copy the configuration JSON in one click.
-- **Independent Serve A vs Serve B Comparison:** From Review, tap **Compare with another serve** (or **Replace video** on Compare) to open **Prepare Serve B for comparison** with its own trim window, its own **Right-handed / Left-handed** selector, and safe **Cancel** preserving Serve A. Compares **Your serve** vs **Serve B** with pure time-shift alignment at **Highest point of the tossing hand** or **Knees begin to straighten**, dynamically updated **What to look for**, staggered timeline ticks (`Sync 0s`, `You`, `B`), and inline manual corrections.
-- **Credible Measured Observations & On-Device Privacy:** Presents the measured single-serve observation first, a **Show me** (`0.25x`) slow-motion replay, a clearly labeled **Suggested practice experiment (not a diagnosed mistake)**, self-hosted `@fontsource` Latin `.woff2` fonts, self-hosted MediaPipe WASM runtime, and SHA-256 verified `pose_landmarker_full.task`.
+- **3-Serve “Check My Consistency” Practice Review:** From Review, tap **Check my consistency** to combine Serve 1 with two more serves (from separate recordings or additional windows from the same longer practice video). Shows 3 clickable serve tiles, a shared timing timeline, optional athlete-reported result tags (`In`, `Net`, `Long`, `Wide`, `Not sure` — never inferred by pose tracking), missing-moment guidance (never counting missing data as `0 ms`), one-tap side-by-side comparison of any two serves, and expandable practice-set median, range, and frame-resolution details.
+- **Original Recording-Speed Guard & Coach-Style Review:** Lets athletes mark each recording as **Normal speed**, **Already slowed**, or **Not sure** (separate from playback speed). Non-normal clips stay replayable visually while withholding real-world millisecond claims. Review centers on **“What should I look at on my next serve?”**, separating **Camera measured**, **Show me**, **You reported**, and an optional non-prescriptive practice experiment.
+- **Dual-Delivery Zverev Viewing Demo & Private Local Marker:** Supports an approved external native media URL (`VITE_ZVEREV_NATIVE_VIDEO_URL`, with optional `VITE_ZVEREV_NATIVE_POSTER_URL` and `VITE_ZVEREV_VERIFIED_SEGMENT_JSON`) plus official YouTube IFrame Player API fallback (`TennisUnleashed`, Cincinnati 2014, `FxLdbzwcbDQ`), native startup timeouts, YouTube script retry cleanup, source-bound persistent segment validation (`src/analysis/verifiedDemoSegment.json`), and a strictly local-only **Mark this serve** tool supporting both local authorized MP4 files (with frame stepping) and YouTube.
+- **Session Privacy & Cleanup:** 100% on-device MediaPipe WASM pose tracking, self-hosted Latin `.woff2` fonts, SHA-256 verified `pose_landmarker_full.task`, temporary-by-default sessions, and a **Clear session** button releasing all local object URLs and timers.
 
 ---
 
@@ -33,19 +33,21 @@ npm run setup:assets
 npm run dev
 # Or test the production bundle directly:
 npm run build && npm run preview
+# Or launch local preview with the private Mark this serve dev tool enabled:
+npm run preview:mark-serve
 ```
 
 ### Testing, Linting & Export
 ```bash
-npm run test:run         # Run all 87 Vitest unit, integration, player, sync, hygiene, and UI tests
+npm run test:run         # Run all 95 Vitest unit, integration, player, consistency, sync, hygiene, and UI tests
 npm run lint             # Run oxlint across src/, tests/, scripts/
 npm run build            # Verify assets (prebuild), TypeScript check, and Vite production bundle
 npm run export:sanitized # Build an archive from an explicit allowlist of source & doc paths
 ```
 
-### Local QA & Dev-Only Routes
+### Local QA & Dev-Only Routes (Loopback `localhost` Only)
 ```bash
-http://localhost:4173/?markServe=1           # Private dev-only "Mark this serve" timestamp tool (localhost/DEV only)
+http://localhost:4173/?markServe=1           # Private dev-only "Mark this serve" tool (requires npm run dev or preview:mark-serve)
 http://localhost:5173/?simulateModelError=1  # Verify explicit pose-model failure handling
 ```
 

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronUp,
@@ -9,6 +10,7 @@ import {
   Crosshair,
   Eye,
   Film,
+  Layers,
   Pause,
   Play,
   Repeat,
@@ -35,6 +37,7 @@ import type {
   BlindValidationMarkers,
   ObservationFocus,
   OverlayVisibility,
+  ServeResultTag,
   ServeTimingAnalysis,
   VideoMetadata,
 } from '../types/analysis';
@@ -44,6 +47,13 @@ interface ReviewScreenProps {
   analysis: ServeTimingAnalysis;
   blindValidationInitial?: boolean;
   verifiedReference?: VerifiedReferenceDescriptor | null;
+  /** Optional athlete-reported result tag for this serve (never inferred by pose tracking) */
+  resultTag?: ServeResultTag | null;
+  onChangeResultTag?: (tag: ServeResultTag | null) => void;
+  /** Opens the 3-serve "Check my consistency" workflow starting with this serve as Serve 1 */
+  onOpenConsistency?: () => void;
+  /** Optional badge label when inspecting a serve inside an active consistency set (e.g. "Serve 2") */
+  activeServeLabel?: string;
   onOverrideEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
   /** Opens a second local video file for synchronized comparison against this serve */
   onSelectComparisonFile?: (file: File) => void;
@@ -70,6 +80,10 @@ export function ReviewScreen({
   analysis,
   blindValidationInitial = false,
   verifiedReference = null,
+  resultTag = null,
+  onChangeResultTag,
+  onOpenConsistency,
+  activeServeLabel,
   onOverrideEvent,
   onSelectComparisonFile,
   onCompareWithVerifiedReference,
@@ -168,7 +182,10 @@ export function ReviewScreen({
     () => buildPlainEnglishSummary(analysis, video.isReferenceClip ? video.displayLabel : undefined),
     [analysis, video.isReferenceClip, video.displayLabel],
   );
-  const coachingGuidance = useMemo(() => buildServeCoachingGuidance(analysis), [analysis]);
+  const coachingGuidance = useMemo(
+    () => buildServeCoachingGuidance(analysis, resultTag),
+    [analysis, resultTag],
+  );
   const noPerson = useMemo(() => isNoPersonAnalysis(analysis), [analysis]);
   const deviceSkipped = useMemo(() => isDeviceSkippedAnalysis(analysis), [analysis]);
   const anyOverride = useMemo(() => hasAnyUserOverride(analysis), [analysis]);
@@ -433,13 +450,24 @@ export function ReviewScreen({
               <section id="main-finding-card" className="finding-card">
                 <div className="finding-card-top">
                   <span className="section-label" style={{ margin: 0 }}>
-                    {video.isReferenceClip && video.displayLabel
-                      ? `${video.displayLabel}${video.subtitle ? ` · ${video.subtitle}` : ''}`
-                      : 'Serve Timing'}
+                    {activeServeLabel
+                      ? `${activeServeLabel} · Timing`
+                      : video.isReferenceClip && video.displayLabel
+                        ? `${video.displayLabel}${video.subtitle ? ` · ${video.subtitle}` : ''}`
+                        : 'Serve Timing'}
                   </span>
-                  {timingProvenanceBadge && (
-                    <span className={timingProvenanceBadge.cls}>{timingProvenanceBadge.text}</span>
-                  )}
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {analysis.recordingSpeed && analysis.recordingSpeed !== 'normal' && (
+                      <span className="badge badge-warn">
+                        {analysis.recordingSpeed === 'slow_motion'
+                          ? 'Already slowed'
+                          : 'Speed unknown'}
+                      </span>
+                    )}
+                    {timingProvenanceBadge && (
+                      <span className={timingProvenanceBadge.cls}>{timingProvenanceBadge.text}</span>
+                    )}
+                  </div>
                 </div>
 
                 <h1 className="finding-headline">{summaryCopy.headline}</h1>
@@ -468,8 +496,23 @@ export function ReviewScreen({
                   </button>
                 )}
 
-                {/* Comparison action: verified reference (when present) OR pick a second local serve video */}
+                {/* Comparison & 3-serve consistency actions */}
                 <div className="compare-cta-stack">
+                  {!video.isReferenceClip && onOpenConsistency && (
+                    <button
+                      id="btn-check-consistency"
+                      type="button"
+                      className="btn btn-secondary-lime"
+                      style={{ width: '100%' }}
+                      onClick={onOpenConsistency}
+                    >
+                      {activeServeLabel ? <ArrowLeft size={15} /> : <Layers size={15} />}
+                      <span>
+                        {activeServeLabel ? 'Back to 3-serve consistency set' : 'Check my consistency'}
+                      </span>
+                    </button>
+                  )}
+
                   {!video.isReferenceClip &&
                     verifiedReference &&
                     onCompareWithVerifiedReference && (
@@ -496,7 +539,7 @@ export function ReviewScreen({
                         id="btn-compare-local-video"
                         type="button"
                         className={
-                          !video.isReferenceClip && verifiedReference
+                          !video.isReferenceClip && (verifiedReference || onOpenConsistency)
                             ? 'btn btn-sm'
                             : 'btn btn-secondary-lime'
                         }
@@ -548,19 +591,48 @@ export function ReviewScreen({
                   )}
                 </div>
 
+                {/* Optional athlete-reported result tag (clearly separated from camera measurements) */}
+                {!video.isReferenceClip && onChangeResultTag && (
+                  <div className="result-tag-row" aria-label="Optional serve result">
+                    <span className="result-tag-label">Optional result (you mark this):</span>
+                    <div className="result-tag-pills">
+                      {(
+                        [
+                          { id: 'in', label: 'In' },
+                          { id: 'net', label: 'Net' },
+                          { id: 'long', label: 'Long' },
+                          { id: 'wide', label: 'Wide' },
+                          { id: 'not_sure', label: 'Not sure' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          id={`btn-review-result-${opt.id}`}
+                          type="button"
+                          className="result-tag-pill"
+                          data-active={resultTag === opt.id}
+                          onClick={() => onChangeResultTag(resultTag === opt.id ? null : opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {video.creditLine && (
                   <p className="review-sample-credit">{video.creditLine}</p>
                 )}
               </section>
 
-              {/* Evidence-grounded coaching card with "Show me" + optional practice experiment + multi-clip check */}
+              {/* Coach-style card built around "What should I look at on my next serve?" */}
               {!video.isReferenceClip && (
                 <section
                   id="coaching-guidance-card"
                   className={`coaching-card ${
                     coachingGuidance.kind === 'needs_better_footage' ? 'coaching-card-warn' : ''
                   }`}
-                  aria-label="Serve observation and practice experiment"
+                  aria-label="What to look at on your next serve"
                 >
                   <div className="coaching-card-head">
                     <span className="section-label" style={{ margin: 0 }}>
@@ -579,9 +651,17 @@ export function ReviewScreen({
                     )}
                   </div>
 
+                  <div className="coaching-layer-label">Camera measured</div>
                   <p id="coaching-observation-text" className="coaching-observation">
                     {coachingGuidance.observation}
                   </p>
+
+                  {coachingGuidance.athleteReportedNote && (
+                    <div id="coaching-athlete-reported" className="coaching-reported-box">
+                      <strong>You reported:</strong>{' '}
+                      <span>{coachingGuidance.athleteReportedNote}</span>
+                    </div>
+                  )}
 
                   <div className="coaching-exercise-block">
                     <div className="coaching-experiment-label">
@@ -592,7 +672,7 @@ export function ReviewScreen({
                   </div>
 
                   <div className="coaching-check-row">
-                    <strong>Check consistency across serves:</strong>{' '}
+                    <strong>Next recording check:</strong>{' '}
                     <span>{coachingGuidance.nextRecordingCheck}</span>
                   </div>
                 </section>

@@ -11,6 +11,7 @@ import {
 import type {
   AnalysisProgress,
   DominantHand,
+  RecordingSpeedScale,
   ServeTimingAnalysis,
   TrimWindow,
   VideoMetadata,
@@ -20,6 +21,7 @@ export interface RunServeAnalysisParams {
   video: VideoMetadata;
   trimWindow: TrimWindow;
   dominantHand: DominantHand;
+  recordingSpeed?: RecordingSpeedScale;
   signal?: AbortSignal;
   poseConfig?: PoseEngineConfig;
   onProgress?: (progress: AnalysisProgress) => void;
@@ -36,7 +38,15 @@ export interface RunServeAnalysisParams {
 export async function runServeAnalysisPipeline(
   params: RunServeAnalysisParams,
 ): Promise<ServeTimingAnalysis> {
-  const { video, trimWindow, dominantHand, signal, poseConfig, onProgress } = params;
+  const {
+    video,
+    trimWindow,
+    dominantHand,
+    recordingSpeed = 'normal',
+    signal,
+    poseConfig,
+    onProgress,
+  } = params;
 
   onProgress?.({
     stage: 'loading_model',
@@ -119,6 +129,7 @@ export async function runServeAnalysisPipeline(
       modelName: poseEngine.modelName,
       extractionMeta: extractionSummary,
     });
+    result.recordingSpeed = recordingSpeed;
 
     // Extract real local video thumbnails for detected moments (non-blocking if a browser rejects seek)
     if (!signal?.aborted) {

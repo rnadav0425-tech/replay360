@@ -13,6 +13,7 @@ import {
   type ViewingDemoClip,
 } from './analysis/viewingDemoConfig';
 import { CompareScreen } from './components/CompareScreen';
+import { ConsistencyScreen } from './components/ConsistencyScreen';
 import {
   MarkServeDevTool,
   type MarkedServePreviewPayload,
@@ -31,6 +32,9 @@ import type {
   AppScreen,
   AthleteContext,
   DominantHand,
+  PracticeServeSlot,
+  RecordingSpeedScale,
+  ServeResultTag,
   ServeTimingAnalysis,
   TrimWindow,
   VideoMetadata,
@@ -39,12 +43,22 @@ import type {
 const DEFAULT_CONTEXT: AthleteContext = {
   dominantHand: 'right',
   movement: 'tennis_serve',
+  recordingSpeed: 'normal',
   blindValidationMode: false,
 };
 
 interface ComparisonTargetState {
   video: VideoMetadata;
   analysis: ServeTimingAnalysis;
+}
+
+interface PendingConsistencySlotState {
+  slotIndex: 0 | 1 | 2;
+  video: VideoMetadata;
+  trimWindow: TrimWindow;
+  context: AthleteContext;
+  /** True when reusing Serve 1's existing objectUrl (so canceling must not revoke Serve 1's video) */
+  reusesExistingUrl: boolean;
 }
 
 export interface AppProps {
@@ -94,6 +108,18 @@ export function App({
   const [trimWindow, setTrimWindow] = useState<TrimWindow>({ startSec: 0, endSec: 0 });
   const [athleteContext, setAthleteContext] = useState<AthleteContext>(DEFAULT_CONTEXT);
   const [analysis, setAnalysis] = useState<ServeTimingAnalysis | null>(null);
+  const [primaryResultTag, setPrimaryResultTag] = useState<ServeResultTag | null>(null);
+
+  // 3-Serve Practice Set ("Check my consistency")
+  const [practiceSlots, setPracticeSlots] = useState<
+    [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null]
+  >([null, null, null]);
+  const [activeReviewSlotIndex, setActiveReviewSlotIndex] = useState<0 | 1 | 2 | null>(null);
+  const [pendingConsistencySlot, setPendingConsistencySlot] =
+    useState<PendingConsistencySlotState | null>(null);
+  const [isAnalyzingConsistencySlot, setIsAnalyzingConsistencySlot] = useState(false);
+  const [consistencyProgress, setConsistencyProgress] = useState<AnalysisProgress | null>(null);
+  const [consistencyError, setConsistencyError] = useState<string | null>(null);
 
   const [isLoadingVideo, setIsLoadingVideo] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -104,6 +130,7 @@ export function App({
 
   // Serve B (committed comparison target)
   const [comparisonTarget, setComparisonTarget] = useState<ComparisonTargetState | null>(null);
+  const [comparisonSource, setComparisonSource] = useState<ComparisonTargetState | null>(null);
   const [isPreparingComparison, setIsPreparingComparison] = useState(false);
   const [comparisonProgressText, setComparisonProgressText] = useState<string | null>(null);
   const [comparisonError, setComparisonError] = useState<string | null>(null);
@@ -119,27 +146,35 @@ export function App({
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const compareAbortRef = useRef<AbortController | null>(null);
+  const consistencyAbortRef = useRef<AbortController | null>(null);
   const currentObjectUrlRef = useRef<string | null>(null);
   const refObjectUrlRef = useRef<string | null>(null);
   const pendingServeBUrlRef = useRef<string | null>(null);
+  const consistencyOwnedUrlsRef = useRef<Set<string>>(new Set());
   // Monotonic run guards preventing stale async results from leaking across sessions
   const activeRunIdRef = useRef<number>(0);
   const compareRunIdRef = useRef<number>(0);
+  const consistencyRunIdRef = useRef<number>(0);
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [screen]);
 
   useEffect(() => {
+    const ownedConsistencyUrls = consistencyOwnedUrlsRef.current;
     return () => {
       activeRunIdRef.current += 1;
       compareRunIdRef.current += 1;
+      consistencyRunIdRef.current += 1;
       abortControllerRef.current?.abort();
       compareAbortRef.current?.abort();
+      consistencyAbortRef.current?.abort();
       releaseVideoObjectUrl(currentObjectUrlRef.current);
       releaseVideoObjectUrl(refObjectUrlRef.current);
       releaseVideoObjectUrl(pendingServeBUrlRef.current);
       releaseVideoObjectUrl(tempDemoObjectUrlRef.current);
+      ownedConsistencyUrls.forEach((url) => releaseVideoObjectUrl(url));
+      ownedConsistencyUrls.clear();
     };
   }, []);
 
@@ -161,10 +196,13 @@ export function App({
     (openGuide: boolean = false) => {
       activeRunIdRef.current += 1;
       compareRunIdRef.current += 1;
+      consistencyRunIdRef.current += 1;
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
       compareAbortRef.current?.abort();
       compareAbortRef.current = null;
+      consistencyAbortRef.current?.abort();
+      consistencyAbortRef.current = null;
       releaseVideoObjectUrl(currentObjectUrlRef.current);
       currentObjectUrlRef.current = null;
       releaseVideoObjectUrl(refObjectUrlRef.current);
@@ -173,12 +211,22 @@ export function App({
       pendingServeBUrlRef.current = null;
       releaseVideoObjectUrl(tempDemoObjectUrlRef.current);
       tempDemoObjectUrlRef.current = null;
+      consistencyOwnedUrlsRef.current.forEach((url) => releaseVideoObjectUrl(url));
+      consistencyOwnedUrlsRef.current.clear();
       setSessionDemoPreview(null);
       setVideo(null);
       setTrimWindow({ startSec: 0, endSec: 0 });
       setAthleteContext(DEFAULT_CONTEXT);
       setAnalysis(null);
+      setPrimaryResultTag(null);
+      setPracticeSlots([null, null, null]);
+      setActiveReviewSlotIndex(null);
+      setPendingConsistencySlot(null);
+      setIsAnalyzingConsistencySlot(false);
+      setConsistencyProgress(null);
+      setConsistencyError(null);
       setComparisonTarget(null);
+      setComparisonSource(null);
       setPendingServeBVideo(null);
       setPendingServeBTrim({ startSec: 0, endSec: 0 });
       setPendingServeBContext(DEFAULT_CONTEXT);
@@ -199,7 +247,12 @@ export function App({
   );
 
   const executeAnalysis = useCallback(
-    async (targetVideo: VideoMetadata, targetTrim: TrimWindow, dominantHand: DominantHand) => {
+    async (
+      targetVideo: VideoMetadata,
+      targetTrim: TrimWindow,
+      dominantHand: DominantHand,
+      recordingSpeed: RecordingSpeedScale = 'normal',
+    ) => {
       const runId = ++activeRunIdRef.current;
       abortControllerRef.current?.abort();
       const controller = new AbortController();
@@ -221,6 +274,7 @@ export function App({
           video: targetVideo,
           trimWindow: targetTrim,
           dominantHand,
+          recordingSpeed,
           signal: controller.signal,
           onProgress: (p) => {
             if (activeRunIdRef.current === runId) {
@@ -231,6 +285,20 @@ export function App({
 
         if (!controller.signal.aborted && activeRunIdRef.current === runId) {
           setAnalysis(result);
+          setActiveReviewSlotIndex(null);
+          setPracticeSlots((prev) => {
+            const slot0: PracticeServeSlot = {
+              slotIndex: 0,
+              label: 'Serve 1',
+              video: { ...targetVideo, displayLabel: 'Serve 1' },
+              trimWindow: targetTrim,
+              dominantHand,
+              recordingSpeed,
+              resultTag: prev[0]?.resultTag ?? primaryResultTag,
+              analysis: result,
+            };
+            return [slot0, prev[1], prev[2]];
+          });
           setScreen('review');
         }
       } catch (err) {
@@ -253,7 +321,7 @@ export function App({
         }
       }
     },
-    [],
+    [primaryResultTag],
   );
 
   const handleSelectFile = useCallback(async (file: File) => {
@@ -412,6 +480,7 @@ export function App({
         video: pendingServeBVideo,
         trimWindow: pendingServeBTrim,
         dominantHand: pendingServeBContext.dominantHand,
+        recordingSpeed: pendingServeBContext.recordingSpeed ?? 'normal',
         signal: controller.signal,
         onProgress: (p) => {
           if (
@@ -473,7 +542,14 @@ export function App({
         setIsAnalyzingServeB(false);
       }
     }
-  }, [video, analysis, pendingServeBVideo, pendingServeBTrim, pendingServeBContext.dominantHand]);
+  }, [
+    video,
+    analysis,
+    pendingServeBVideo,
+    pendingServeBTrim,
+    pendingServeBContext.dominantHand,
+    pendingServeBContext.recordingSpeed,
+  ]);
 
   const handleCancelServeBAnalysis = useCallback(() => {
     compareRunIdRef.current += 1;
@@ -630,8 +706,13 @@ export function App({
 
   const handleStartAnalysis = useCallback(async () => {
     if (!video) return;
-    await executeAnalysis(video, trimWindow, athleteContext.dominantHand);
-  }, [video, trimWindow, athleteContext.dominantHand, executeAnalysis]);
+    await executeAnalysis(
+      video,
+      trimWindow,
+      athleteContext.dominantHand,
+      athleteContext.recordingSpeed ?? 'normal',
+    );
+  }, [video, trimWindow, athleteContext.dominantHand, athleteContext.recordingSpeed, executeAnalysis]);
 
   const handleCancelAnalysis = useCallback(() => {
     activeRunIdRef.current += 1;
@@ -643,9 +724,67 @@ export function App({
 
   const handleOverrideEvent = useCallback(
     async (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => {
+      const slotIdx = activeReviewSlotIndex;
+      if (slotIdx !== null) {
+        // Override the inspected consistency slot and immediately recompute its analysis
+        setPracticeSlots((prev) => {
+          const current = prev[slotIdx];
+          if (!current) return prev;
+          const updatedAnalysis = applyUserEventOverride(current.analysis, target, timestampSec);
+          const next = [...prev] as [
+            PracticeServeSlot | null,
+            PracticeServeSlot | null,
+            PracticeServeSlot | null,
+          ];
+          next[slotIdx] = { ...current, analysis: updatedAnalysis };
+          return next;
+        });
+        if (slotIdx === 0) {
+          setAnalysis((prev) => (prev ? applyUserEventOverride(prev, target, timestampSec) : prev));
+        }
+        const slotVideoUrl = practiceSlots[slotIdx]?.video.objectUrl;
+        if (timestampSec !== null && slotVideoUrl) {
+          const thumb = await captureLocalFrameThumbnail(slotVideoUrl, timestampSec);
+          if (thumb) {
+            setPracticeSlots((prev) => {
+              const current = prev[slotIdx];
+              if (!current || current.video.objectUrl !== slotVideoUrl) return prev;
+              const updatedAnalysis = applyUserEventOverride(
+                current.analysis,
+                target,
+                timestampSec,
+                thumb,
+              );
+              const next = [...prev] as [
+                PracticeServeSlot | null,
+                PracticeServeSlot | null,
+                PracticeServeSlot | null,
+              ];
+              next[slotIdx] = { ...current, analysis: updatedAnalysis };
+              return next;
+            });
+            if (slotIdx === 0) {
+              setAnalysis((prev) =>
+                prev ? applyUserEventOverride(prev, target, timestampSec, thumb) : prev,
+              );
+            }
+          }
+        }
+        return;
+      }
+
       setAnalysis((prev) => {
         if (!prev) return prev;
         return applyUserEventOverride(prev, target, timestampSec);
+      });
+      setPracticeSlots((prev) => {
+        const slot0 = prev[0];
+        if (!slot0) return prev;
+        return [
+          { ...slot0, analysis: applyUserEventOverride(slot0.analysis, target, timestampSec) },
+          prev[1],
+          prev[2],
+        ];
       });
 
       if (timestampSec !== null && video) {
@@ -659,10 +798,258 @@ export function App({
             if (currentEvent.timestampSec !== timestampSec) return prev;
             return applyUserEventOverride(prev, target, timestampSec, thumb);
           });
+          setPracticeSlots((prev) => {
+            const slot0 = prev[0];
+            if (!slot0) return prev;
+            return [
+              {
+                ...slot0,
+                analysis: applyUserEventOverride(slot0.analysis, target, timestampSec, thumb),
+              },
+              prev[1],
+              prev[2],
+            ];
+          });
         }
       }
     },
-    [video],
+    [video, activeReviewSlotIndex, practiceSlots],
+  );
+
+  // ==================== 3-SERVE "CHECK MY CONSISTENCY" WORKFLOW ====================
+  const handleOpenConsistency = useCallback(() => {
+    if (video && analysis) {
+      setPracticeSlots((prev) => {
+        if (prev[0]) return prev;
+        const slot0: PracticeServeSlot = {
+          slotIndex: 0,
+          label: 'Serve 1',
+          video: { ...video, displayLabel: 'Serve 1' },
+          trimWindow,
+          dominantHand: athleteContext.dominantHand,
+          recordingSpeed: athleteContext.recordingSpeed ?? analysis.recordingSpeed ?? 'normal',
+          resultTag: primaryResultTag,
+          analysis,
+        };
+        return [slot0, prev[1], prev[2]];
+      });
+    }
+    setActiveReviewSlotIndex(null);
+    setScreen('consistency');
+  }, [video, analysis, trimWindow, athleteContext, primaryResultTag]);
+
+  const handleUpdateResultTag = useCallback(
+    (slotIndex: 0 | 1 | 2, tag: ServeResultTag | null) => {
+      if (slotIndex === 0) {
+        setPrimaryResultTag(tag);
+      }
+      setPracticeSlots((prev) => {
+        const target = prev[slotIndex];
+        if (!target) return prev;
+        const next = [...prev] as [
+          PracticeServeSlot | null,
+          PracticeServeSlot | null,
+          PracticeServeSlot | null,
+        ];
+        next[slotIndex] = { ...target, resultTag: tag };
+        return next;
+      });
+    },
+    [],
+  );
+
+  const clearPendingConsistencySlot = useCallback(() => {
+    consistencyRunIdRef.current += 1;
+    consistencyAbortRef.current?.abort();
+    consistencyAbortRef.current = null;
+    setPendingConsistencySlot((prev) => {
+      if (prev && !prev.reusesExistingUrl) {
+        consistencyOwnedUrlsRef.current.delete(prev.video.objectUrl);
+        releaseVideoObjectUrl(prev.video.objectUrl);
+      }
+      return null;
+    });
+    setIsAnalyzingConsistencySlot(false);
+    setConsistencyProgress(null);
+    setConsistencyError(null);
+  }, []);
+
+  const handleAddConsistencySlotFile = useCallback(
+    async (slotIndex: 0 | 1 | 2, file: File) => {
+      const token = ++consistencyRunIdRef.current;
+      consistencyAbortRef.current?.abort();
+      consistencyAbortRef.current = null;
+      setConsistencyError(null);
+
+      try {
+        const meta = await loadLocalVideoMetadata(file);
+        if (consistencyRunIdRef.current !== token) {
+          releaseVideoObjectUrl(meta.objectUrl);
+          return;
+        }
+        consistencyOwnedUrlsRef.current.add(meta.objectUrl);
+        setPendingConsistencySlot({
+          slotIndex,
+          video: { ...meta, displayLabel: `Serve ${slotIndex + 1}` },
+          trimWindow: { startSec: 0, endSec: meta.durationSec },
+          context: {
+            dominantHand: athleteContext.dominantHand,
+            movement: 'tennis_serve',
+            recordingSpeed: 'normal',
+            blindValidationMode: false,
+          },
+          reusesExistingUrl: false,
+        });
+        setScreen('consistency_setup');
+      } catch (err) {
+        if (consistencyRunIdRef.current !== token) return;
+        setConsistencyError(
+          err instanceof Error ? err.message : 'Could not open this video file.',
+        );
+      }
+    },
+    [athleteContext.dominantHand],
+  );
+
+  const handleAddConsistencySlotExistingVideo = useCallback(
+    (slotIndex: 0 | 1 | 2) => {
+      const baseVideo = practiceSlots[0]?.video ?? video;
+      if (!baseVideo) return;
+      setConsistencyError(null);
+      setPendingConsistencySlot({
+        slotIndex,
+        video: { ...baseVideo, displayLabel: `Serve ${slotIndex + 1}` },
+        trimWindow: { startSec: 0, endSec: baseVideo.durationSec },
+        context: {
+          dominantHand: athleteContext.dominantHand,
+          movement: 'tennis_serve',
+          recordingSpeed: athleteContext.recordingSpeed ?? 'normal',
+          blindValidationMode: false,
+        },
+        reusesExistingUrl: true,
+      });
+      setScreen('consistency_setup');
+    },
+    [practiceSlots, video, athleteContext.dominantHand, athleteContext.recordingSpeed],
+  );
+
+  const handleStartConsistencySlotAnalysis = useCallback(async () => {
+    if (!pendingConsistencySlot) return;
+    const { slotIndex, video: slotVideo, trimWindow: slotTrim, context } = pendingConsistencySlot;
+    const token = ++consistencyRunIdRef.current;
+    consistencyAbortRef.current?.abort();
+    const controller = new AbortController();
+    consistencyAbortRef.current = controller;
+
+    setIsAnalyzingConsistencySlot(true);
+    setConsistencyError(null);
+    setConsistencyProgress({
+      stage: 'loading_model',
+      fraction: 0.03,
+      currentFrame: 0,
+      totalFramesEstimate: 0,
+      message: `Reviewing serve ${slotIndex + 1} of 3...`,
+    });
+
+    try {
+      const slotAnalysis = await runServeAnalysisPipeline({
+        video: slotVideo,
+        trimWindow: slotTrim,
+        dominantHand: context.dominantHand,
+        recordingSpeed: context.recordingSpeed ?? 'normal',
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (!controller.signal.aborted && consistencyRunIdRef.current === token) {
+            setConsistencyProgress({
+              ...p,
+              message: `Reviewing serve ${slotIndex + 1} of 3 — ${p.message}`,
+            });
+          }
+        },
+      });
+
+      if (controller.signal.aborted || consistencyRunIdRef.current !== token) return;
+
+      const committedSlot: PracticeServeSlot = {
+        slotIndex,
+        label: `Serve ${slotIndex + 1}`,
+        video: { ...slotVideo, displayLabel: `Serve ${slotIndex + 1}` },
+        trimWindow: slotTrim,
+        dominantHand: context.dominantHand,
+        recordingSpeed: context.recordingSpeed ?? 'normal',
+        resultTag: practiceSlots[slotIndex]?.resultTag ?? null,
+        analysis: slotAnalysis,
+      };
+
+      setPracticeSlots((prev) => {
+        const next = [...prev] as [
+          PracticeServeSlot | null,
+          PracticeServeSlot | null,
+          PracticeServeSlot | null,
+        ];
+        next[slotIndex] = committedSlot;
+        return next;
+      });
+      if (slotIndex === 0) {
+        setVideo(committedSlot.video);
+        setTrimWindow(committedSlot.trimWindow);
+        setAnalysis(committedSlot.analysis);
+      }
+      setPendingConsistencySlot(null);
+      setConsistencyProgress(null);
+      setConsistencyError(null);
+      setScreen('consistency');
+    } catch (err) {
+      if (consistencyRunIdRef.current !== token) return;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setConsistencyError('Cancelled. Your completed serves were preserved.');
+      } else {
+        setConsistencyError(
+          err instanceof Error ? err.message : 'Could not analyze this serve.',
+        );
+      }
+    } finally {
+      if (consistencyRunIdRef.current === token) {
+        if (consistencyAbortRef.current === controller) {
+          consistencyAbortRef.current = null;
+        }
+        setIsAnalyzingConsistencySlot(false);
+      }
+    }
+  }, [pendingConsistencySlot, practiceSlots]);
+
+  const handleCancelConsistencySlotAnalysis = useCallback(() => {
+    consistencyRunIdRef.current += 1;
+    consistencyAbortRef.current?.abort();
+    consistencyAbortRef.current = null;
+    setIsAnalyzingConsistencySlot(false);
+    setConsistencyError('Cancelled. Your completed serves were preserved.');
+  }, []);
+
+  const handleCancelConsistencySlotSetup = useCallback(() => {
+    clearPendingConsistencySlot();
+    setScreen('consistency');
+  }, [clearPendingConsistencySlot]);
+
+  const handleInspectConsistencySlot = useCallback(
+    (slotIndex: 0 | 1 | 2) => {
+      if (!practiceSlots[slotIndex]) return;
+      setActiveReviewSlotIndex(slotIndex);
+      setScreen('review');
+    },
+    [practiceSlots],
+  );
+
+  const handleCompareConsistencySlots = useCallback(
+    (slotIndexA: 0 | 1 | 2, slotIndexB: 0 | 1 | 2) => {
+      const slotA = practiceSlots[slotIndexA];
+      const slotB = practiceSlots[slotIndexB];
+      if (!slotA || !slotB) return;
+      setComparisonSource({ video: slotA.video, analysis: slotA.analysis });
+      setComparisonTarget({ video: slotB.video, analysis: slotB.analysis });
+      setScreen('compare');
+    },
+    [practiceSlots],
   );
 
   const handleCancelComparison = useCallback(() => {
@@ -691,12 +1078,19 @@ export function App({
       if (screen === 'compare_setup' && nextScreen !== 'compare_setup') {
         clearPendingServeB();
       }
+      if (screen === 'consistency_setup' && nextScreen !== 'consistency_setup') {
+        clearPendingConsistencySlot();
+      }
 
       if (nextScreen === 'review' && !analysis) return;
+      if (nextScreen === 'consistency' && !practiceSlots.some(Boolean)) return;
       if (nextScreen === 'compare' && (!analysis || !video || !comparisonTarget)) return;
       if (nextScreen === 'setup' && !video) {
         setScreen('start');
         return;
+      }
+      if (nextScreen === 'review') {
+        setActiveReviewSlotIndex(null);
       }
       setScreen(nextScreen);
     },
@@ -704,14 +1098,30 @@ export function App({
       screen,
       analysis,
       video,
+      practiceSlots,
       comparisonTarget,
       isAnalyzing,
       isPreparingComparison,
       clearPendingServeB,
+      clearPendingConsistencySlot,
     ],
   );
 
-  const hasComparisonReady = Boolean(video && analysis && comparisonTarget);
+  const hasComparisonReady = Boolean(
+    (comparisonSource ?? (video && analysis ? { video, analysis } : null)) && comparisonTarget,
+  );
+  const hasConsistencySet = practiceSlots.some(Boolean);
+  const hasActiveSession = Boolean(video || analysis || hasConsistencySet || sessionDemoPreview);
+
+  const activeReviewSlot =
+    activeReviewSlotIndex !== null ? practiceSlots[activeReviewSlotIndex] : null;
+  const displayedReviewVideo = activeReviewSlot?.video ?? video;
+  const displayedReviewAnalysis = activeReviewSlot?.analysis ?? analysis;
+  const displayedReviewResultTag =
+    activeReviewSlot !== null ? activeReviewSlot.resultTag : primaryResultTag;
+
+  const compareLeftVideo = comparisonSource?.video ?? video;
+  const compareLeftAnalysis = comparisonSource?.analysis ?? analysis;
 
   return (
     <div className="app-shell">
@@ -719,8 +1129,11 @@ export function App({
         currentScreen={screen}
         hasVideo={Boolean(video)}
         hasAnalysis={Boolean(analysis)}
+        hasConsistency={hasConsistencySet}
         hasComparison={hasComparisonReady}
+        hasActiveSession={hasActiveSession}
         onNavigate={handleNavigate}
+        onClearSession={() => clearCurrentSession(false)}
       />
 
       {markServeMode ? (
@@ -803,15 +1216,48 @@ export function App({
         />
       )}
 
-      {screen === 'review' && video && analysis && (
+      {screen === 'consistency_setup' && pendingConsistencySlot && (
+        <SetupScreen
+          key={`slot-${pendingConsistencySlot.slotIndex}-${pendingConsistencySlot.video.objectUrl}`}
+          mode="consistency_slot"
+          slotLabel={`Serve ${pendingConsistencySlot.slotIndex + 1} of 3`}
+          video={pendingConsistencySlot.video}
+          trimWindow={pendingConsistencySlot.trimWindow}
+          athleteContext={pendingConsistencySlot.context}
+          isAnalyzing={isAnalyzingConsistencySlot}
+          progress={consistencyProgress}
+          analysisError={consistencyError}
+          onChangeTrim={(nextTrim) =>
+            setPendingConsistencySlot((prev) => (prev ? { ...prev, trimWindow: nextTrim } : prev))
+          }
+          onChangeContext={(nextCtx) =>
+            setPendingConsistencySlot((prev) => (prev ? { ...prev, context: nextCtx } : prev))
+          }
+          onStartAnalysis={handleStartConsistencySlotAnalysis}
+          onCancelAnalysis={handleCancelConsistencySlotAnalysis}
+          onRemoveVideo={handleCancelConsistencySlotSetup}
+        />
+      )}
+
+      {screen === 'review' && displayedReviewVideo && displayedReviewAnalysis && (
         <ReviewScreen
-          key={analysis.analysisId}
-          video={video}
-          analysis={analysis}
-          blindValidationInitial={Boolean(athleteContext.blindValidationMode)}
+          key={displayedReviewAnalysis.analysisId}
+          video={displayedReviewVideo}
+          analysis={displayedReviewAnalysis}
+          blindValidationInitial={
+            activeReviewSlotIndex === null && Boolean(athleteContext.blindValidationMode)
+          }
           verifiedReference={verifiedReference}
+          resultTag={displayedReviewResultTag}
+          onChangeResultTag={(tag) => {
+            const targetIdx = activeReviewSlotIndex ?? 0;
+            handleUpdateResultTag(targetIdx, tag);
+          }}
+          onOpenConsistency={handleOpenConsistency}
+          activeServeLabel={activeReviewSlot ? activeReviewSlot.label : undefined}
           onOverrideEvent={handleOverrideEvent}
           onSelectComparisonFile={(file) => {
+            setComparisonSource(null);
             void handleSelectComparisonFile(file, 'review');
           }}
           onCompareWithVerifiedReference={
@@ -834,10 +1280,26 @@ export function App({
         />
       )}
 
-      {screen === 'compare' && video && analysis && comparisonTarget && (
+      {screen === 'consistency' && (
+        <ConsistencyScreen
+          slots={practiceSlots}
+          canReuseServe1Video={Boolean(practiceSlots[0]?.video ?? video)}
+          onAddSlotFromFile={(slotIdx, file) => void handleAddConsistencySlotFile(slotIdx, file)}
+          onAddSlotFromExistingVideo={handleAddConsistencySlotExistingVideo}
+          onInspectSlot={handleInspectConsistencySlot}
+          onUpdateResultTag={handleUpdateResultTag}
+          onCompareSlots={handleCompareConsistencySlots}
+          onBackToReview={() => {
+            setActiveReviewSlotIndex(null);
+            setScreen('review');
+          }}
+        />
+      )}
+
+      {screen === 'compare' && compareLeftVideo && compareLeftAnalysis && comparisonTarget && (
         <CompareScreen
-          userVideo={video}
-          userAnalysis={analysis}
+          userVideo={compareLeftVideo}
+          userAnalysis={compareLeftAnalysis}
           referenceVideo={comparisonTarget.video}
           referenceAnalysis={comparisonTarget.analysis}
           onOverrideUserEvent={handleOverrideEvent}
@@ -846,8 +1308,8 @@ export function App({
           }}
           isPreparingComparison={isPreparingComparison}
           onAdjustTrim={() => setScreen('setup')}
-          onInspectSeparately={() => setScreen('review')}
-          onBackToReview={() => setScreen('review')}
+          onInspectSeparately={() => setScreen(comparisonSource ? 'consistency' : 'review')}
+          onBackToReview={() => setScreen(comparisonSource ? 'consistency' : 'review')}
         />
       )}
 
@@ -857,3 +1319,4 @@ export function App({
 }
 
 export default App;
+

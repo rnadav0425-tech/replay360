@@ -2,6 +2,21 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.10.0-m2.3] — Milestone: Dual-Delivery Zverev Demo Repair & “Check My Consistency” 3-Serve Workflow (Two Separate Commits — Pending Founder Approval)
+
+### Commit 1 (`9f1a16a`) — Demo Repair, Native Timeout, YouTube Retry Cleanup & Local MP4 Dev Marker
+- **Dual-Delivery Source Selection & Source-Bound Persistence (`src/analysis/viewingDemoConfig.ts`, `src/analysis/verifiedDemoSegment.json`):** Added approved external media URL config (`VITE_ZVEREV_NATIVE_VIDEO_URL`, `VITE_ZVEREV_NATIVE_POSTER_URL`, `VITE_ZVEREV_VERIFIED_SEGMENT_JSON`) with automatic failover (`resolveDemoSourceOrder`) and strict `validateVerifiedSegment` checks bound to `sourceKey` and media duration so stale or cross-source timestamps are never reused.
+- **Native Startup Timeout, Strict Mode & Error Classification (`src/components/WatchZverevScreen.tsx`):** Added explicit `initTimeoutMs` for native `<video>` metadata loading so unreachable URLs never spin forever, distinguished `NotAllowedError` (autoplay refusal) from `NotSupportedError` / decode / network failures, armed the non-advancing-clock watchdog on the first press of the embedded player’s own Play button, guarded callbacks with monotonic `attemptIdRef`, stopped audio cleanly on unmount, and stabilized `verifiedSegmentRef` against React Strict Mode double-mount.
+- **YouTube Script Retry Cleanup & Error 150 vs 153 (`src/video/youtubeIframeApi.ts`):** Tagged and removed ONLY failed Replay 360-owned `<script>` elements on failure (preserving working shared scripts), enforced `referrerPolicy = 'strict-origin-when-cross-origin'`, and separated error `150/101` from `153`.
+- **Upgraded Private Local-Only “Mark this serve” Tool (`src/components/MarkServeDevTool.tsx`, `package.json`):** Tightened `isLocalMarkServeAllowed()` strictly to loopback `localhost` + explicit `DEV` or `VITE_ENABLE_MARK_SERVE=true` (added `npm run preview:mark-serve`), and added full local authorized MP4 inline playback, `-1/+1 frame` stepping, temporary preview notice, `Use for this preview`, sanitized `Copy verified settings` (zero `blob:` or personal paths), and `Clear file`.
+
+### Commit 2 — “Check My Consistency” 3-Serve Workflow, Speed Guard, Result Tags & Polish
+- **3-Serve Practice Consistency Workflow (`src/analysis/consistencyAnalyzer.ts`, `src/components/ConsistencyScreen.tsx`, `src/App.tsx`):** Starts from Review (`Check my consistency`) with Serve 1 preloaded; lets athletes add Serve 2 & Serve 3 from separate videos or pick windows from Serve 1’s video, cancel mid-analysis without losing completed serves, view 3 clickable frame tiles + shared timeline + expandable median/range/resolution stats, handle cropped/missing serves honestly without counting missing data as `0 ms`, recompute immediately after manual edits, and compare any 2 serves side by side.
+- **Original Recording-Speed Guard & Optional Result Tags (`src/components/SetupScreen.tsx`, `src/components/ReviewScreen.tsx`, `src/coaching/evidenceInterpreter.ts`):** Added `Normal speed` / `Already slowed` / `Not sure` check (withholding real-world ms claims and normal-speed comparisons when non-normal), optional `In` / `Net` / `Long` / `Wide` / `Not sure` result tags with direct `In vs Long` compare shortcut without claiming causation, and coach-style `"What should I look at on my next serve?"` framing separating **Camera measured**, **You reported**, and **Optional practice experiment**.
+- **Homepage, Navigation & Narrow-Phone Polish (`src/components/StartScreen.tsx`, `src/components/TopNav.tsx`, `src/styles/theme.css`):** Crisp one-line homepage tagline, global `Clear session` action releasing all temporary blob URLs and timers, and verified `0px` horizontal overflow across `320px`, `375px`, `390px`, `430px`, and `1280px` (`95 / 95` tests passing, `0` lint warnings).
+
+---
+
 ## [0.9.0-m2.2] — Milestone: Playable & Replayable Zverev First-Serve Player (Official YouTube IFrame API + Private Mark-Serve Dev Tool — Pending Founder Confirmation)
 
 ### Added

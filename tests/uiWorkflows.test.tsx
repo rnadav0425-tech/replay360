@@ -631,11 +631,12 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     expect(screen.getByRole('button', { name: /Compare with another serve/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Zarina/i })).not.toBeInTheDocument();
 
-    // Coaching card shows measured observation first, optional experiment label, Show me, and NO unvalidated 0.08s target
+    // Coaching card shows coach-style question, camera measured layer, optional experiment, and consistency check
     const cardText = document.getElementById('coaching-guidance-card')!.textContent!;
-    expect(cardText).toMatch(/Measured observation/i);
-    expect(cardText).toMatch(/Suggested practice experiment \(not a diagnosed mistake\)/i);
-    expect(cardText).toMatch(/Compare with another serve/i);
+    expect(cardText).toMatch(/What should I look at on my next serve/i);
+    expect(cardText).toMatch(/Camera measured/i);
+    expect(cardText).toMatch(/Optional practice experiment \(not a diagnosed mistake\)/i);
+    expect(cardText).toMatch(/Check my consistency/i);
     expect(cardText).not.toMatch(/0\.08s/i);
     expect(cardText).not.toMatch(/380\s*ms/i);
 

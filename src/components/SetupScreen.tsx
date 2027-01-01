@@ -23,7 +23,9 @@ import type {
 } from '../types/analysis';
 
 interface SetupScreenProps {
-  mode?: 'primary' | 'serve_b';
+  mode?: 'primary' | 'serve_b' | 'consistency_slot';
+  /** Optional label for consistency mode (e.g. "Serve 2 of 3") */
+  slotLabel?: string;
   video: VideoMetadata;
   trimWindow: TrimWindow;
   athleteContext: AthleteContext;
@@ -43,6 +45,7 @@ const MIN_TRIM_GAP_SEC = 0.25;
 
 export function SetupScreen({
   mode = 'primary',
+  slotLabel,
   video,
   trimWindow,
   athleteContext,
@@ -56,6 +59,10 @@ export function SetupScreen({
   onRemoveVideo,
 }: SetupScreenProps) {
   const isServeB = mode === 'serve_b';
+  const isConsistencySlot = mode === 'consistency_slot';
+  const isSecondarySetup = isServeB || isConsistencySlot;
+  const activeSlotLabel = slotLabel ?? (isServeB ? 'Serve B' : 'Serve');
+  const currentRecordingSpeed = athleteContext.recordingSpeed ?? 'normal';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
 
@@ -214,22 +221,26 @@ export function SetupScreen({
         <section className="panel" aria-labelledby="setup-preview-heading">
           <div className="panel-header">
             <h1 id="setup-preview-heading" className="panel-title">
-              {isServeB ? 'Prepare Serve B for comparison' : 'Select one serve'}
+              {isConsistencySlot
+                ? `Prepare ${activeSlotLabel}`
+                : isServeB
+                  ? 'Prepare Serve B for comparison'
+                  : 'Select one serve'}
             </h1>
             <button
-              id={isServeB ? 'btn-cancel-serve-b-setup' : 'btn-remove-video'}
+              id={isSecondarySetup ? 'btn-cancel-serve-b-setup' : 'btn-remove-video'}
               type="button"
               className="btn btn-sm btn-ghost"
               disabled={isAnalyzing}
               onClick={onRemoveVideo}
               title={
-                isServeB
-                  ? 'Cancel Serve B setup without losing your first serve'
+                isSecondarySetup
+                  ? 'Cancel without losing your completed serves'
                   : 'Choose a different video'
               }
             >
-              {isServeB ? <XCircle size={14} /> : <Trash2 size={14} />}
-              <span>{isServeB ? 'Cancel' : 'Change video'}</span>
+              {isSecondarySetup ? <XCircle size={14} /> : <Trash2 size={14} />}
+              <span>{isSecondarySetup ? 'Cancel' : 'Change video'}</span>
             </button>
           </div>
 
@@ -425,7 +436,11 @@ export function SetupScreen({
         <aside className="panel" aria-labelledby="setup-params-heading">
           <div className="panel-header">
             <h2 id="setup-params-heading" className="panel-title">
-              {isServeB ? 'Serve B settings' : 'Ready to analyze'}
+              {isConsistencySlot
+                ? `${activeSlotLabel} settings`
+                : isServeB
+                  ? 'Serve B settings'
+                  : 'Ready to analyze'}
             </h2>
             <span className="badge mono">
               {video.width}×{video.height}
@@ -433,18 +448,23 @@ export function SetupScreen({
           </div>
 
           <div className="panel-body">
-            {isServeB && (
+            {isSecondarySetup && (
               <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                Trim Serve B and pick its racket hand independently—your first serve stays saved
-                even if you cancel.
+                {isConsistencySlot
+                  ? `Trim ${activeSlotLabel} and set its racket hand and recording speed—your completed serves stay saved even if you cancel.`
+                  : 'Trim Serve B and pick its racket hand independently—your first serve stays saved even if you cancel.'}
               </p>
             )}
 
             <div className="field-group">
               <span className="field-label">
-                {isServeB ? 'Serve B racket hand' : 'Racket hand'}
+                {isSecondarySetup ? `${activeSlotLabel} racket hand` : 'Racket hand'}
               </span>
-              <div className="segmented-control" role="radiogroup" aria-label={isServeB ? 'Serve B racket hand' : 'Racket hand'}>
+              <div
+                className="segmented-control"
+                role="radiogroup"
+                aria-label={isSecondarySetup ? `${activeSlotLabel} racket hand` : 'Racket hand'}
+              >
                 <button
                   id="btn-hand-right"
                   type="button"
@@ -475,7 +495,53 @@ export function SetupScreen({
               </div>
             </div>
 
-            {!isServeB && (
+            {/* Original recording speed check (separate from replay playback speed) */}
+            <div className="field-group">
+              <span className="field-label">Original recording speed</span>
+              <div
+                className="speed-scale-control"
+                role="radiogroup"
+                aria-label="Original recording speed"
+              >
+                {(
+                  [
+                    { id: 'normal', label: 'Normal speed' },
+                    { id: 'slow_motion', label: 'Already slowed' },
+                    { id: 'unknown', label: 'Not sure' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    id={`btn-recording-speed-${opt.id}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={currentRecordingSpeed === opt.id}
+                    className="speed-scale-btn"
+                    data-selected={currentRecordingSpeed === opt.id}
+                    disabled={isAnalyzing}
+                    onClick={() =>
+                      onChangeContext({
+                        ...athleteContext,
+                        recordingSpeed: opt.id,
+                      })
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {currentRecordingSpeed !== 'normal' && (
+                <p
+                  id="setup-speed-warning"
+                  style={{ margin: '4px 0 0', fontSize: 11.5, color: 'var(--status-warn)', lineHeight: 1.45 }}
+                >
+                  Visual replay will still work, but real-world millisecond timing will be withheld
+                  and excluded from normal-speed comparisons.
+                </p>
+              )}
+            </div>
+
+            {!isSecondarySetup && (
               <label className="blind-toggle-row" htmlFor="checkbox-blind-validation">
                 <input
                   id="checkbox-blind-validation"
@@ -510,7 +576,11 @@ export function SetupScreen({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                    {isServeB ? 'Analyzing Serve B on your device' : 'Analyzing on your device'}
+                    {isConsistencySlot
+                      ? `Reviewing ${activeSlotLabel.toLowerCase()} on your device`
+                      : isServeB
+                        ? 'Analyzing Serve B on your device'
+                        : 'Analyzing on your device'}
                   </span>
                   <span className="mono" style={{ fontSize: 12, color: 'var(--accent-lime)' }}>
                     {Math.round(progress.fraction * 100)}%
@@ -557,7 +627,13 @@ export function SetupScreen({
                 style={{ width: '100%', height: 46, fontSize: 14.5 }}
                 onClick={onStartAnalysis}
               >
-                <span>{isServeB ? 'Analyze Serve B & compare' : 'Analyze serve'}</span>
+                <span>
+                  {isConsistencySlot
+                    ? `Analyze ${activeSlotLabel}`
+                    : isServeB
+                      ? 'Analyze Serve B & compare'
+                      : 'Analyze serve'}
+                </span>
                 <ArrowRight size={16} />
               </button>
             )}

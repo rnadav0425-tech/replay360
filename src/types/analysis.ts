@@ -9,7 +9,13 @@ export type AppScreen =
   | 'compare_setup'
   | 'review'
   | 'compare'
+  | 'consistency'
+  | 'consistency_setup'
   | 'method';
+
+export type RecordingSpeedScale = 'normal' | 'slow_motion' | 'unknown';
+
+export type ServeResultTag = 'in' | 'net' | 'long' | 'wide' | 'not_sure';
 
 export type ComparisonSyncAnchor = 'toss_peak' | 'leg_extension';
 
@@ -37,7 +43,7 @@ export interface VideoMetadata {
   objectUrl: string;
   /** True only when loaded from a verified bundled reference clip (never a user upload) */
   isReferenceClip?: boolean;
-  /** Optional display label derived from the selected clip (e.g., player name or "Second serve") */
+  /** Optional display label derived from the selected clip (e.g., player name or "Serve B") */
   displayLabel?: string;
   /** Optional short subtitle derived from clip metadata (e.g., "First serve") */
   subtitle?: string;
@@ -53,8 +59,22 @@ export interface TrimWindow {
 export interface AthleteContext {
   dominantHand: DominantHand;
   movement: SupportedMovement;
+  /** Whether the source video is normal speed, already slowed down, or unknown */
+  recordingSpeed?: RecordingSpeedScale;
   /** Optional blind-validation mode: mark moments visually before revealing estimates */
   blindValidationMode?: boolean;
+}
+
+export interface PracticeServeSlot {
+  slotIndex: 0 | 1 | 2;
+  label: string;
+  video: VideoMetadata;
+  trimWindow: TrimWindow;
+  dominantHand: DominantHand;
+  recordingSpeed: RecordingSpeedScale;
+  /** Optional athlete-reported result (never inferred by pose tracking) */
+  resultTag: ServeResultTag | null;
+  analysis: ServeTimingAnalysis;
 }
 
 export interface PoseLandmark {
@@ -220,6 +240,8 @@ export interface ServeTimingAnalysis {
   status: 'complete' | 'partial' | 'insufficient_data';
   dominantHand: DominantHand;
   tossingSide: 'left' | 'right';
+  /** Original recording speed reported by the athlete (defaults to 'normal') */
+  recordingSpeed?: RecordingSpeedScale;
   legEvidenceSource: LegEvidenceSource;
   trimWindow: TrimWindow;
   delegateUsed: 'GPU' | 'CPU' | 'TEST';

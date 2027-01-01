@@ -125,6 +125,10 @@ export function WatchZverevScreen({
     () => validateVerifiedSegment(clip.verifiedSegment, expectedSourceKey, mediaDurationSec),
     [clip.verifiedSegment, expectedSourceKey, mediaDurationSec],
   );
+  const verifiedSegmentRef = useRef(verifiedSegment);
+  useEffect(() => {
+    verifiedSegmentRef.current = verifiedSegment;
+  }, [verifiedSegment]);
 
   const [playerState, setPlayerState] = useState<DemoPlayerState>(
     simulateUnavailable || queryUnavailable ? 'unavailable' : 'loading',
@@ -201,16 +205,17 @@ export function WatchZverevScreen({
 
   const stopBoundedPlaybackIfReached = useCallback(
     (timeSec: number): boolean => {
-      if (!verifiedSegment) return false;
+      const seg = verifiedSegmentRef.current;
+      if (!seg) return false;
       if (awaitingSeekResetRef.current) {
-        if (timeSec < verifiedSegment.endSec - 0.25) {
+        if (timeSec < seg.endSec - 0.25) {
           awaitingSeekResetRef.current = false;
         } else {
           // Ignore stale end-of-segment timestamp momentarily reported before seek/loadVideoById settles
           return false;
         }
       }
-      if (timeSec >= verifiedSegment.endSec - 0.05) {
+      if (timeSec >= seg.endSec - 0.05) {
         if (isNativeVideo) {
           const v = nativeVideoRef.current;
           if (v && !v.paused) {
@@ -228,13 +233,13 @@ export function WatchZverevScreen({
           window.clearTimeout(watchdogTimerRef.current);
           watchdogTimerRef.current = null;
         }
-        setCurrentTimeSec(verifiedSegment.endSec);
+        setCurrentTimeSec(seg.endSec);
         setPlayerState('ended');
         return true;
       }
       return false;
     },
-    [verifiedSegment, isNativeVideo],
+    [isNativeVideo],
   );
 
   const armPlaybackWatchdog = useCallback(
@@ -338,9 +343,10 @@ export function WatchZverevScreen({
       if (origin) {
         playerVars.origin = origin;
       }
-      if (verifiedSegment) {
-        playerVars.start = Math.floor(verifiedSegment.startSec);
-        playerVars.end = Math.ceil(verifiedSegment.endSec);
+      const initialSeg = verifiedSegmentRef.current;
+      if (initialSeg) {
+        playerVars.start = Math.floor(initialSeg.startSec);
+        playerVars.end = Math.ceil(initialSeg.endSec);
       }
 
       readyTimer = window.setTimeout(() => {
@@ -442,7 +448,8 @@ export function WatchZverevScreen({
                 setPlayerState('playing');
               }
             } else if (data === YT_PLAYER_STATE.PAUSED) {
-              if (verifiedSegment && t >= verifiedSegment.endSec - 0.08) {
+              const seg = verifiedSegmentRef.current;
+              if (seg && t >= seg.endSec - 0.08) {
                 setPlayerState('ended');
               } else if (!userRequestedPlaybackRef.current || playbackConfirmedRef.current) {
                 setPlayerState('paused');
@@ -523,7 +530,6 @@ export function WatchZverevScreen({
     simulateUnavailable,
     queryUnavailable,
     clip.youtubeVideoId,
-    verifiedSegment,
     playerFactory,
     initTimeoutMs,
     pollIntervalMs,
@@ -544,6 +550,16 @@ export function WatchZverevScreen({
 
     const el = nativeVideoRef.current;
     if (!el) return;
+
+    // Restore src cleanly if React Strict Mode double-mount cleared it during the first cleanup pass
+    if (clip.nativeVideoUrl && el.getAttribute('src') !== clip.nativeVideoUrl) {
+      el.setAttribute('src', clip.nativeVideoUrl);
+      try {
+        el.load();
+      } catch {
+        // Ignore load error in jsdom
+      }
+    }
 
     let metadataLoaded = false;
 
@@ -601,7 +617,8 @@ export function WatchZverevScreen({
 
     const onPause = () => {
       if (attemptIdRef.current !== myAttemptId) return;
-      if (verifiedSegment && el.currentTime >= verifiedSegment.endSec - 0.08) {
+      const seg = verifiedSegmentRef.current;
+      if (seg && el.currentTime >= seg.endSec - 0.08) {
         setPlayerState('ended');
       } else {
         setPlayerState('paused');
@@ -669,7 +686,6 @@ export function WatchZverevScreen({
     clip.verifiedSegment,
     clip.isTemporaryLocalPreview,
     expectedSourceKey,
-    verifiedSegment,
     initTimeoutMs,
     retryNonce,
     clearTimers,

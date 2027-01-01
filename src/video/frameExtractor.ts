@@ -24,6 +24,13 @@ export interface FrameExtractionOptions {
   signal?: AbortSignal;
   /** Called before switching to fallback extraction so pose tracker & observations reset cleanly */
   onReset?: () => void | Promise<void>;
+  /**
+   * Optional hook invoked only when fallback decoding fails or yields fewer unique frames than the
+   * first attempt. Must return `true` only if the caller actually restored the first attempt's
+   * exact tracking observations; otherwise the fallback attempt's counts/error are kept so frame
+   * counts and tracking data NEVER come from different attempts.
+   */
+  onRestorePreviousAttempt?: () => boolean | Promise<boolean>;
   onFrame: (payload: ExtractedFrameCallbackPayload) => void | Promise<void>;
 }
 
@@ -588,6 +595,77 @@ async function extractFramesViaSeekDedup(
   }
 }
 
+export interface FrameExtractionRunners {
+  supportsRVFC: boolean;
+  runRVFC: (options: FrameExtractionOptions) => Promise<FrameExtractionSummary>;
+  runSeekFallback: (options: FrameExtractionOptions) => Promise<FrameExtractionSummary>;
+}
+
+/**
+ * Orchestrates primary RVFC decoding with optional seek-dedup fallback while strictly guaranteeing
+ * that the returned FrameExtractionSummary ALWAYS matches the exact decoding attempt whose
+ * observations remain in the caller's tracking buffer.
+ *
+ * Never pairs Attempt 1's frame counts with Attempt 2's tracking data (or an emptied buffer).
+ */
+export async function orchestrateFrameExtraction(
+  options: FrameExtractionOptions,
+  runners: FrameExtractionRunners,
+): Promise<FrameExtractionSummary> {
+  if (!runners.supportsRVFC) {
+    return runners.runSeekFallback(options);
+  }
+
+  let rvfcSummary: FrameExtractionSummary;
+  try {
+    rvfcSummary = await runners.runRVFC(options);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    await options.onReset?.();
+    return runners.runSeekFallback(options);
+  }
+
+  if (rvfcSummary.uniqueDecodedFrameCount >= 4 && !rvfcSummary.decodingIncomplete) {
+    return rvfcSummary;
+  }
+
+  if (options.signal?.aborted) {
+    return rvfcSummary;
+  }
+
+  // Attempt 2: reset active buffer & tracker before retrying with seek-dedup fallback
+  await options.onReset?.();
+
+  try {
+    const seekSummary = await runners.runSeekFallback(options);
+    if (seekSummary.uniqueDecodedFrameCount > rvfcSummary.uniqueDecodedFrameCount) {
+      return seekSummary;
+    }
+
+    // Fallback produced fewer or equal frames: only return Attempt 1's summary if the caller
+    // atomically restored Attempt 1's tracking observations. Otherwise return Attempt 2's summary
+    // so counts and observations stay strictly paired.
+    const restored = Boolean(await options.onRestorePreviousAttempt?.());
+    return restored ? rvfcSummary : seekSummary;
+  } catch (fallbackErr) {
+    if (fallbackErr instanceof DOMException && fallbackErr.name === 'AbortError') {
+      throw fallbackErr;
+    }
+
+    // Fallback threw (0 usable frames decoded in Attempt 2). Only return Attempt 1's incomplete
+    // summary if Attempt 1 had frames AND the caller atomically restored Attempt 1's observations.
+    if (rvfcSummary.uniqueDecodedFrameCount > 0) {
+      const restored = Boolean(await options.onRestorePreviousAttempt?.());
+      if (restored) {
+        return rvfcSummary;
+      }
+    }
+    throw fallbackErr;
+  }
+}
+
 /**
  * Decodes genuine video frames across `[trimWindow.startSec, trimWindow.endSec]`.
  *
@@ -596,7 +674,8 @@ async function extractFramesViaSeekDedup(
  *    presentation timestamps (`metadata.mediaTime`) without oversampling duplicate seeks.
  * 2. If `requestVideoFrameCallback` is unsupported, fails, or yields incomplete coverage,
  *    call `onReset()` (to reset the pose tracker and observations cleanly) and fall back
- *    to pixel-deduplicated seeking (`approximate_seek`).
+ *    to pixel-deduplicated seeking (`approximate_seek`), ensuring frame counts and tracking
+ *    observations always come from the exact same attempt.
  */
 export async function extractVideoFrames(
   options: FrameExtractionOptions,
@@ -604,36 +683,11 @@ export async function extractVideoFrames(
   const probe = document.createElement('video') as VideoWithRVFC;
   const supportsRVFC = typeof probe.requestVideoFrameCallback === 'function';
 
-  if (supportsRVFC) {
-    try {
-      const rvfcSummary = await extractFramesViaRVFC(options);
-      if (rvfcSummary.uniqueDecodedFrameCount >= 4 && !rvfcSummary.decodingIncomplete) {
-        return rvfcSummary;
-      }
-      // If RVFC stalled or returned too few frames, reset cleanly and try seek-dedup fallback
-      if (!options.signal?.aborted) {
-        try {
-          await options.onReset?.();
-          const seekSummary = await extractFramesViaSeekDedup(options);
-          if (seekSummary.uniqueDecodedFrameCount > rvfcSummary.uniqueDecodedFrameCount) {
-            return seekSummary;
-          }
-        } catch {
-          // If seek fallback also fails (e.g., non-seekable single-keyframe MP4), return RVFC result marked incomplete
-          return rvfcSummary;
-        }
-      }
-      return rvfcSummary;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        throw err;
-      }
-      await options.onReset?.();
-      return extractFramesViaSeekDedup(options);
-    }
-  }
-
-  return extractFramesViaSeekDedup(options);
+  return orchestrateFrameExtraction(options, {
+    supportsRVFC,
+    runRVFC: extractFramesViaRVFC,
+    runSeekFallback: extractFramesViaSeekDedup,
+  });
 }
 
 /**

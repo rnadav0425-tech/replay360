@@ -8,6 +8,7 @@ import {
   Crosshair,
   Eye,
   Film,
+  Pause,
   Play,
   Repeat,
   RotateCcw,
@@ -17,12 +18,15 @@ import {
 } from 'lucide-react';
 import {
   buildMomentCards,
+  buildPlainEnglishSummary,
+  buildValidationReportMarkdown,
+  formatDiffMs,
   formatMomentTimestamp,
   hasAnyUserOverride,
   isNoPersonAnalysis,
 } from '../coaching/evidenceInterpreter';
 import { TelemetryPlot } from './TelemetryPlot';
-import { VideoStage } from './VideoStage';
+import { VideoStage, type VideoSeekRequest } from './VideoStage';
 import type {
   BlindValidationMarkers,
   ObservationFocus,
@@ -47,12 +51,6 @@ function provenanceBadgeClass(label: 'Estimated' | 'Manually marked' | "Couldn't
   return 'badge';
 }
 
-function formatDiffMs(humanSec: number | null, autoSec: number | null): string {
-  if (humanSec === null || autoSec === null) return '—';
-  const diff = Math.round((autoSec - humanSec) * 1000);
-  return `${diff >= 0 ? '+' : ''}${diff} ms`;
-}
-
 export function ReviewScreen({
   video,
   analysis,
@@ -66,6 +64,7 @@ export function ReviewScreen({
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [introReplayActive, setIntroReplayActive] = useState<boolean>(!blindValidationInitial);
 
   const [blind, setBlind] = useState<BlindValidationMarkers>({
     tossPeakSec: null,
@@ -84,81 +83,81 @@ export function ReviewScreen({
     showFullPoseDebug: false,
   });
 
-  const initialTime = blind.revealed
-    ? analysis.tossWristPeak.timestampSec ??
-      analysis.legExtensionOnset.timestampSec ??
-      analysis.trimWindow.startSec
-    : analysis.trimWindow.startSec;
+  // Always start at the beginning of the selected serve (never jump to an automatic marker upfront)
+  const [currentTimeSec, setCurrentTimeSec] = useState<number>(analysis.trimWindow.startSec);
+  const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(() =>
+    blindValidationInitial
+      ? {
+          mode: 'pause_on_frame',
+          timestampSec: analysis.trimWindow.startSec,
+          nonce: 1,
+        }
+      : {
+          mode: 'initial_play',
+          timestampSec: analysis.trimWindow.startSec,
+          nonce: 1,
+        },
+  );
 
-  const [currentTimeSec, setCurrentTimeSec] = useState<number>(initialTime);
-  const [seekRequest, setSeekRequest] = useState<{
-    timestampSec: number;
-    nonce: number;
-    pause?: boolean;
-    playLoopWindow?: boolean;
-  } | null>({
-    timestampSec: initialTime,
-    nonce: 1,
-    pause: true,
-  });
-
-  const requestSeek = useCallback((timestampSec: number, pause: boolean = true) => {
+  const requestPauseOnFrame = useCallback((timestampSec: number) => {
+    setIntroReplayActive(false);
     setSeekRequest((prev) => ({
+      mode: 'pause_on_frame',
       timestampSec,
-      pause,
-      playLoopWindow: false,
       nonce: (prev?.nonce ?? 0) + 1,
     }));
   }, []);
 
+  const requestMomentSlowReplay = useCallback(
+    (id: 'toss_peak' | 'leg_extension', targetTimestampSec: number) => {
+      setIntroReplayActive(false);
+      setFocus(id);
+      const winStart = Math.max(analysis.trimWindow.startSec, targetTimestampSec - 0.35);
+      const winEnd = Math.min(analysis.trimWindow.endSec, targetTimestampSec + 0.35);
+      setSeekRequest((prev) => ({
+        mode: 'moment_slow_replay',
+        timestampSec: targetTimestampSec,
+        windowStartSec: winStart,
+        windowEndSec: winEnd,
+        targetRate: 0.25,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    },
+    [analysis.trimWindow.startSec, analysis.trimWindow.endSec],
+  );
+
   const requestReplayBoth = useCallback(() => {
+    setIntroReplayActive(false);
     setFocus('timing');
     setSeekRequest((prev) => ({
+      mode: 'replay_both',
       timestampSec: analysis.trimWindow.startSec,
-      pause: false,
-      playLoopWindow: true,
+      targetRate: 0.25,
       nonce: (prev?.nonce ?? 0) + 1,
     }));
   }, [analysis.trimWindow.startSec]);
 
   const momentCards = useMemo(() => buildMomentCards(analysis), [analysis]);
+  const summaryCopy = useMemo(() => buildPlainEnglishSummary(analysis), [analysis]);
   const noPerson = useMemo(() => isNoPersonAnalysis(analysis), [analysis]);
   const anyOverride = useMemo(() => hasAnyUserOverride(analysis), [analysis]);
 
-  const handleShowMoment = (id: 'toss_peak' | 'leg_extension', targetTimestampSec: number | null) => {
+  const handlePauseMoment = (id: 'toss_peak' | 'leg_extension', targetTimestampSec: number | null) => {
     setFocus(id);
     if (targetTimestampSec !== null) {
-      requestSeek(targetTimestampSec, true);
+      requestPauseOnFrame(targetTimestampSec);
     }
-  };
-
-  const buildValidationReportMarkdown = () => {
-    const autoToss = analysis.autoTossWristPeak.timestampSec;
-    const autoLeg = analysis.autoLegExtensionOnset.timestampSec;
-    const humanDelta =
-      blind.tossPeakSec !== null && blind.legExtensionSec !== null
-        ? Math.round((blind.legExtensionSec - blind.tossPeakSec) * 1000)
-        : null;
-    const autoDelta = analysis.autoTiming.deltaMs;
-
-    return [
-      `### Local Serve Validation Entry (No Video Uploaded)`,
-      `- **Clip:** \`${video.fileName}\` (${video.width}×${video.height}, ${video.orientation}, trim ${analysis.trimWindow.startSec.toFixed(2)}s–${analysis.trimWindow.endSec.toFixed(2)}s)`,
-      `- **Racket hand:** ${analysis.dominantHand}`,
-      `- **Decoding:** ${analysis.cadence.extractionMethod} (${analysis.cadence.uniqueDecodedFrameCount} unique frames / ${analysis.cadence.requestedSampleCount} samples, ${analysis.cadence.timestampPrecision})`,
-      `- **Tossing hand highest:** Visual ${blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : '—'} | Auto ${autoToss !== null ? `${autoToss.toFixed(2)}s` : "couldn't verify"} | Diff: ${formatDiffMs(blind.tossPeakSec, autoToss)}`,
-      `- **Knees begin to straighten:** Visual ${blind.legExtensionSec !== null ? `${blind.legExtensionSec.toFixed(2)}s` : '—'} | Auto ${autoLeg !== null ? `${autoLeg.toFixed(2)}s` : "couldn't verify"} | Diff: ${formatDiffMs(blind.legExtensionSec, autoLeg)}`,
-      `- **Timing delta (leg − toss):** Visual ${humanDelta !== null ? `${humanDelta} ms` : '—'} | Auto ${autoDelta !== null ? `${autoDelta} ms` : '—'}`,
-      `- **Classification:** ${blind.classification}`,
-      blind.note.trim() ? `- **Note:** ${blind.note.trim()}` : null,
-    ]
-      .filter(Boolean)
-      .join('\n');
   };
 
   const handleCopyValidationReport = async () => {
     try {
-      await navigator.clipboard.writeText(buildValidationReportMarkdown());
+      const report = buildValidationReportMarkdown({
+        video,
+        analysis,
+        blind,
+        includeFileName: false,
+      });
+      await navigator.clipboard.writeText(report);
       setCopiedReport(true);
       window.setTimeout(() => setCopiedReport(false), 2000);
     } catch {
@@ -187,12 +186,17 @@ export function ReviewScreen({
         currentTimeSec={currentTimeSec}
         overlayVisibility={overlay}
         hideAutomaticMarkers={showBlindGate}
+        hideOverlayDuringIntro={introReplayActive}
         seekRequest={seekRequest}
         onTimeChange={setCurrentTimeSec}
-        onSelectFocus={setFocus}
+        onSelectFocus={(nextFocus) => {
+          setIntroReplayActive(false);
+          setFocus(nextFocus);
+        }}
         onToggleMasterOverlay={() =>
           setOverlay((prev) => ({ ...prev, masterVisible: !prev.masterVisible }))
         }
+        onIntroReplayFinished={() => setIntroReplayActive(false)}
       />
 
       <aside className="inspector-panel" aria-label="Serve review summary">
@@ -254,7 +258,10 @@ export function ReviewScreen({
                 className="btn btn-primary"
                 style={{ width: '100%' }}
                 disabled={blind.tossPeakSec === null && blind.legExtensionSec === null}
-                onClick={() => setBlind((b) => ({ ...b, revealed: true }))}
+                onClick={() => {
+                  setIntroReplayActive(false);
+                  setBlind((b) => ({ ...b, revealed: true }));
+                }}
               >
                 <Eye size={15} />
                 <span>Reveal estimate &amp; compare</span>
@@ -263,7 +270,10 @@ export function ReviewScreen({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={() => setBlind((b) => ({ ...b, revealed: true }))}
+                onClick={() => {
+                  setIntroReplayActive(false);
+                  setBlind((b) => ({ ...b, revealed: true }));
+                }}
               >
                 Skip blind test and show estimate
               </button>
@@ -319,7 +329,7 @@ export function ReviewScreen({
             </section>
           )}
 
-          {/* ==================== MAIN ATHLETE FINDING & MOMENT CARDS ==================== */}
+          {/* ==================== MAIN ATHLETE FINDING & CLICKABLE MOMENTS ==================== */}
           {!showBlindGate && !showCleanNoPersonState && (
             <>
               <section id="main-finding-card" className="finding-card">
@@ -332,54 +342,50 @@ export function ReviewScreen({
                   )}
                 </div>
 
-                {analysis.timing.available ? (
-                  <>
-                    <h1 className="finding-headline">{analysis.timing.headline}</h1>
-                    <p className="finding-sub">{analysis.timing.neutralExplanation}</p>
+                <h1 className="finding-headline">{summaryCopy.headline}</h1>
+                <p className="finding-sub">{summaryCopy.sentence}</p>
 
-                    {noPerson && anyOverride && (
-                      <div className="alert-box alert-box-warn" style={{ padding: '10px 12px' }}>
-                        <AlertCircle size={15} />
-                        <span>
-                          Automatic player detection did not find a player in this clip. This
-                          comparison comes strictly from your manual markers.
-                        </span>
-                      </div>
-                    )}
+                {noPerson && anyOverride && (
+                  <div className="alert-box alert-box-warn" style={{ padding: '10px 12px' }}>
+                    <AlertCircle size={15} />
+                    <span>
+                      Automatic player detection did not find a player in this clip. This comparison
+                      comes strictly from your manual markers.
+                    </span>
+                  </div>
+                )}
 
-                    <button
-                      id="btn-replay-both"
-                      type="button"
-                      className="btn btn-primary"
-                      style={{ width: '100%' }}
-                      onClick={requestReplayBoth}
-                    >
-                      <Repeat size={15} />
-                      <span>Replay both in slow motion</span>
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <h1 className="finding-headline">Only one moment could be verified</h1>
-                    <p className="finding-sub">
-                      Replay 360 shows only what it could clearly see below. Adjust the clip or mark
-                      the missing moment manually to compare timing.
-                    </p>
-                  </>
+                {analysis.timing.available && (
+                  <button
+                    id="btn-replay-both"
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%' }}
+                    onClick={requestReplayBoth}
+                  >
+                    <Repeat size={15} />
+                    <span>Replay both in slow motion</span>
+                  </button>
                 )}
               </section>
 
-              {/* Two clearly labeled athlete moment cards with real local thumbnails */}
+              {/* Two simple, clickable finding cards */}
               <div className="moment-cards-stack">
                 {momentCards.map((card) => {
                   const isToss = card.id === 'toss_peak';
+                  const canReplayMoment = card.detected && card.targetTimestampSec !== null;
                   return (
                     <article
                       key={card.id}
                       id={`moment-card-${card.id}`}
-                      className="moment-card"
+                      className={`moment-card ${canReplayMoment ? 'moment-card-clickable' : ''}`}
                       data-selected={focus === card.id}
                       data-accent={isToss ? 'lime' : 'cyan'}
+                      onClick={() => {
+                        if (canReplayMoment && card.targetTimestampSec !== null) {
+                          requestMomentSlowReplay(card.id, card.targetTimestampSec);
+                        }
+                      }}
                     >
                       <div className="moment-card-row">
                         {card.thumbnailDataUrl ? (
@@ -411,17 +417,35 @@ export function ReviewScreen({
 
                           <p className="moment-card-desc">{card.detailLine}</p>
 
-                          <div className="moment-card-actions">
-                            {card.detected && card.targetTimestampSec !== null ? (
-                              <button
-                                id={`btn-show-${card.id}`}
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() => handleShowMoment(card.id, card.targetTimestampSec)}
-                              >
-                                <Play size={12} />
-                                <span>Show me</span>
-                              </button>
+                          <div
+                            className="moment-card-actions"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {canReplayMoment && card.targetTimestampSec !== null ? (
+                              <>
+                                <button
+                                  id={`btn-replay-${card.id}`}
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() =>
+                                    requestMomentSlowReplay(card.id, card.targetTimestampSec!)
+                                  }
+                                >
+                                  <Play size={12} />
+                                  <span>Slow-mo replay</span>
+                                </button>
+                                <button
+                                  id={`btn-show-${card.id}`}
+                                  type="button"
+                                  className="btn btn-sm btn-ghost"
+                                  onClick={() =>
+                                    handlePauseMoment(card.id, card.targetTimestampSec)
+                                  }
+                                >
+                                  <Pause size={12} />
+                                  <span>Pause on frame</span>
+                                </button>
+                              </>
                             ) : card.canNarrowClip ? (
                               <button
                                 type="button"
@@ -448,94 +472,94 @@ export function ReviewScreen({
                   );
                 })}
               </div>
-
-              {/* Blind validation comparison summary (shown after revealing!) */}
-              {blindValidationInitial && blind.revealed && (
-                <section id="blind-comparison-card" className="collapsible-panel">
-                  <div className="panel-header" style={{ padding: '12px 14px' }}>
-                    <span className="panel-title" style={{ fontSize: 13.5 }}>
-                      Blind Validation Comparison
-                    </span>
-                    <button
-                      id="btn-copy-validation-report"
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={handleCopyValidationReport}
-                    >
-                      {copiedReport ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copiedReport ? 'Copied' : 'Copy report'}</span>
-                    </button>
-                  </div>
-                  <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <table className="validation-table mono">
-                      <thead>
-                        <tr>
-                          <th>Moment</th>
-                          <th>Your mark</th>
-                          <th>Auto est.</th>
-                          <th>Diff</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr>
-                          <td>Toss peak</td>
-                          <td>{blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : '—'}</td>
-                          <td>
-                            {analysis.autoTossWristPeak.timestampSec !== null
-                              ? `${analysis.autoTossWristPeak.timestampSec.toFixed(2)}s`
-                              : '—'}
-                          </td>
-                          <td>
-                            {formatDiffMs(blind.tossPeakSec, analysis.autoTossWristPeak.timestampSec)}
-                          </td>
-                        </tr>
-                        <tr>
-                          <td>Knees start</td>
-                          <td>
-                            {blind.legExtensionSec !== null
-                              ? `${blind.legExtensionSec.toFixed(2)}s`
-                              : '—'}
-                          </td>
-                          <td>
-                            {analysis.autoLegExtensionOnset.timestampSec !== null
-                              ? `${analysis.autoLegExtensionOnset.timestampSec.toFixed(2)}s`
-                              : '—'}
-                          </td>
-                          <td>
-                            {formatDiffMs(
-                              blind.legExtensionSec,
-                              analysis.autoLegExtensionOnset.timestampSec,
-                            )}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-
-                    <div className="field-group">
-                      <label htmlFor="select-validation-class" className="field-label" style={{ fontSize: 12 }}>
-                        How would you classify this clip?
-                      </label>
-                      <select
-                        id="select-validation-class"
-                        className="select-input"
-                        value={blind.classification}
-                        onChange={(e) =>
-                          setBlind((b) => ({
-                            ...b,
-                            classification: e.target.value as BlindValidationMarkers['classification'],
-                          }))
-                        }
-                      >
-                        <option value="unclassified">Select classification...</option>
-                        <option value="match">Matches my visual judgment</option>
-                        <option value="detector_error">Clear footage — detector error</option>
-                        <option value="ambiguous_footage">Ambiguous footage / occlusion</option>
-                      </select>
-                    </div>
-                  </div>
-                </section>
-              )}
             </>
+          )}
+
+          {/* ==================== BLIND VALIDATION COMPARISON (SHOWN EVEN ON NO-PLAYER REVEAL) ==================== */}
+          {blindValidationInitial && blind.revealed && (
+            <section id="blind-comparison-card" className="collapsible-panel">
+              <div className="panel-header" style={{ padding: '12px 14px' }}>
+                <span className="panel-title" style={{ fontSize: 13.5 }}>
+                  Blind Validation Comparison
+                </span>
+                <button
+                  id="btn-copy-validation-report"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleCopyValidationReport}
+                >
+                  {copiedReport ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{copiedReport ? 'Copied' : 'Copy report'}</span>
+                </button>
+              </div>
+              <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <table className="validation-table mono">
+                  <thead>
+                    <tr>
+                      <th>Moment</th>
+                      <th>Your mark</th>
+                      <th>Auto est.</th>
+                      <th>Diff</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Toss peak</td>
+                      <td>{blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : '—'}</td>
+                      <td>
+                        {analysis.autoTossWristPeak.timestampSec !== null
+                          ? `${analysis.autoTossWristPeak.timestampSec.toFixed(2)}s`
+                          : '—'}
+                      </td>
+                      <td>
+                        {formatDiffMs(blind.tossPeakSec, analysis.autoTossWristPeak.timestampSec)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>Knees start</td>
+                      <td>
+                        {blind.legExtensionSec !== null
+                          ? `${blind.legExtensionSec.toFixed(2)}s`
+                          : '—'}
+                      </td>
+                      <td>
+                        {analysis.autoLegExtensionOnset.timestampSec !== null
+                          ? `${analysis.autoLegExtensionOnset.timestampSec.toFixed(2)}s`
+                          : '—'}
+                      </td>
+                      <td>
+                        {formatDiffMs(
+                          blind.legExtensionSec,
+                          analysis.autoLegExtensionOnset.timestampSec,
+                        )}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div className="field-group">
+                  <label htmlFor="select-validation-class" className="field-label" style={{ fontSize: 12 }}>
+                    How would you classify this clip?
+                  </label>
+                  <select
+                    id="select-validation-class"
+                    className="select-input"
+                    value={blind.classification}
+                    onChange={(e) =>
+                      setBlind((b) => ({
+                        ...b,
+                        classification: e.target.value as BlindValidationMarkers['classification'],
+                      }))
+                    }
+                  >
+                    <option value="unclassified">Select classification...</option>
+                    <option value="match">Matches my visual judgment</option>
+                    <option value="detector_error">Clear footage — detector error</option>
+                    <option value="ambiguous_footage">Ambiguous footage / occlusion</option>
+                  </select>
+                </div>
+              </div>
+            </section>
           )}
 
           {/* ==================== OPTIONAL DRAWER: ADJUST MARKERS ==================== */}
@@ -738,7 +762,7 @@ export function ReviewScreen({
                     analysis={analysis}
                     metric="wrist"
                     currentTimeSec={currentTimeSec}
-                    onSeek={(t) => requestSeek(t, true)}
+                    onSeek={(t) => requestPauseOnFrame(t)}
                   />
 
                   <TelemetryPlot
@@ -754,7 +778,7 @@ export function ReviewScreen({
                     analysis={analysis}
                     metric="knee"
                     currentTimeSec={currentTimeSec}
-                    onSeek={(t) => requestSeek(t, true)}
+                    onSeek={(t) => requestPauseOnFrame(t)}
                   />
 
                   <div className="section-label">Sampling &amp; model info</div>
@@ -803,11 +827,11 @@ export function ReviewScreen({
                   </div>
 
                   {analysis.qualityIssues.length > 0 && (
-                    <>
-                      <div className="section-label">Notes on this clip</div>
+                    <div className="drawer-stack">
+                      <div className="section-label">Clip notes</div>
                       {analysis.qualityIssues.map((issue) => (
                         <div
-                          key={issue.code}
+                          key={`${issue.code}-${issue.title}`}
                           className={`alert-box ${
                             issue.severity === 'error'
                               ? 'alert-box-error'
@@ -815,40 +839,55 @@ export function ReviewScreen({
                                 ? 'alert-box-warn'
                                 : 'alert-box-info'
                           }`}
+                          style={{ padding: '10px 12px' }}
                         >
+                          <AlertCircle size={15} style={{ flexShrink: 0 }} />
                           <div>
                             <strong style={{ display: 'block', marginBottom: 2 }}>{issue.title}</strong>
                             <span>{issue.detail}</span>
                           </div>
                         </div>
                       ))}
-                    </>
+                    </div>
                   )}
 
-                  <ul className="limitation-list">
-                    {analysis.limitations.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
+                  <div className="drawer-stack">
+                    <div className="section-label">What this checks</div>
+                    <ul className="limitation-list">
+                      {analysis.limitations.map((lim) => (
+                        <li key={lim}>{lim}</li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               )}
             </section>
           )}
-
-          {/* Clean bottom clip actions */}
-          {!showCleanNoPersonState && (
-            <div style={{ display: 'flex', gap: 8, paddingTop: 4 }}>
-              <button type="button" className="btn btn-sm" style={{ flex: 1 }} onClick={onRetrim}>
-                <Scissors size={13} />
-                <span>Adjust clip</span>
-              </button>
-              <button type="button" className="btn btn-sm" style={{ flex: 1 }} onClick={onNewVideo}>
-                <Film size={13} />
-                <span>New serve</span>
-              </button>
-            </div>
-          )}
         </div>
+
+        {/* Sticky bottom utility actions */}
+        {!showCleanNoPersonState && (
+          <div className="review-footer-actions">
+            <button
+              id="btn-review-adjust-clip"
+              type="button"
+              className="btn btn-sm"
+              onClick={onRetrim}
+            >
+              <Scissors size={13} />
+              <span>Adjust clip</span>
+            </button>
+            <button
+              id="btn-review-new-video"
+              type="button"
+              className="btn btn-sm"
+              onClick={onNewVideo}
+            >
+              <Film size={13} />
+              <span>New video</span>
+            </button>
+          </div>
+        )}
       </aside>
     </div>
   );

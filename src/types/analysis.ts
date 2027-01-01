@@ -26,6 +26,8 @@ export interface VideoMetadata {
   aspectRatio: number;
   orientation: 'portrait' | 'landscape' | 'square';
   objectUrl: string;
+  /** True only for the cleared sample clip bundled in public/samples/ */
+  isBundledSample?: boolean;
 }
 
 export interface TrimWindow {

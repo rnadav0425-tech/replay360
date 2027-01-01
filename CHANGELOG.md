@@ -2,6 +2,23 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.3.0-m1.6] — Milestone 1.6: "Show Me a Real Serve" (Pending Founder Approval)
+
+### Added
+- **"Try a real serve" with Playable Preview (`src/components/StartScreen.tsx`, `src/App.tsx`, `public/samples/`):** Kept **Choose video** primary and **Record** secondary, and added a clearly visible **Try a real serve** CTA beside a playable `<video>` preview of a cleared consenting-adult side-view serve (`public/samples/sample-serve-side-view.mp4`, CC BY-SA 3.0 `Dardo 86 7` via Wikimedia Commons, documented in `public/samples/ATTRIBUTION.md`). Clicking **Try a real serve** runs the clip through the exact same on-device `loadLocalVideoMetadata` + MediaPipe `runServeAnalysisPipeline` path (zero hardcoded timestamps).
+- **Video-First Review Playback & Clickable Findings (`src/components/VideoStage.tsx`, `src/components/ReviewScreen.tsx`, `src/coaching/evidenceInterpreter.ts`):** Starts with one uninterrupted normal-speed (`1x`) replay with a prominent **Play serve** button if browser autoplay is blocked; tapping **Tossing hand at its highest** or **Knees begin to straighten** replays the surrounding movement (`±0.35s`) in slow motion (`0.25x`) with a toggleable body-part highlight and **Pause on frame** control; partial/unclear results explain plainly which moment was verified and why the other wasn't without inventing a timing difference.
+- **Initial Real-Serve & Multi-FPS Browser Evidence:** Tested 2 clear real serves (`+0 ms` / `-40 ms` vs. blind visual marks), 2 difficult real clips (net-obscured legs revealing an honest MediaPipe visibility false-confidence limitation; cropped legs producing a clean honest partial result), plus 30 fps (`29/30`), VFR (`21/21`), and 60 fps (`24/48`, documenting current RVFC frame skipping). Added continuous cleared journey recording (`docs/recordings/m16-real-serve-journey.mp4`).
+- **7 New Regression & Workflow Tests (`48 / 48` passing):** Covered blind no-player Reveal, blind keyboard lockout, filename-redacted copied reports, atomic decoding retry isolation, StartScreen sample CTA, autoplay-blocked Play overlay, and slow-motion finding replay.
+
+### Fixed
+- **Blind No-Player Reveal (`src/components/ReviewScreen.tsx`):** Rendered `#blind-comparison-card` and **Copy report** even when automatic analysis finds no player.
+- **Blind Keyboard Lockout (`src/components/VideoStage.tsx`):** Disabled `L` and `H` shortcuts and pinned `loopBounds` to `analysis.trimWindow` while blind mode is locked so keyboard shortcuts cannot reveal automatic timing before marking.
+- **Filename Redaction (`src/coaching/evidenceInterpreter.ts`):** Omitted original video filenames from copied validation reports by default (`Local serve clip` / `Cleared sample clip`).
+- **Atomic Retry Attempt Isolation (`src/video/frameExtractor.ts`, `src/analysis/pipeline.ts`):** Added `orchestrateFrameExtraction` and `onRestorePreviousAttempt` snapshotting so a failed or lower-count seek retry can never pair Attempt 1 frame counts with Attempt 2 tracking data.
+- **Sidebar Scroll Containment (`src/styles/theme.css`):** Added `.inspector-scroll > * { flex-shrink: 0; }` and a dedicated `.review-footer-actions` container so lower drawers remain clickable on shorter desktop screens.
+
+---
+
 ## [0.2.0-m1.5] — Milestone 1.5: Reliability, Timestamp Integrity & Athlete UX (Pending Founder Approval)
 
 ### Fixed (Independent Review Regressions & Timestamp Bug)

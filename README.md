@@ -6,13 +6,14 @@ Replay 360 runs pose tracking directly inside your browser using self-hosted Med
 
 ---
 
-## Current Milestone: Milestone 1.5 — Reliability, Timestamp Integrity & Athlete UX
+## Current Milestone: Milestone 1.6 — "Show Me a Real Serve"
 
 - **What it measures:** The observed order between two tennis serve moments:
   1. **Tossing hand at its highest** — highest visible position of the player’s tossing wrist (not ball release, ball apex, or racket contact).
   2. **Knees begin to straighten** — sustained knee opening tracked independently on each leg so switching which leg is visible can never invent movement.
-- **Athlete-First Experience:** Clean `"Review your serve"` start screen with collapsible `"How to film"` illustration, unified draggable trim timeline, real locally extracted moment thumbnails, `"Replay both in slow motion"`, collapsible `"Adjust markers"` and `"Details & graphs"` drawers, and clean no-person recovery actions.
-- **Built-In Blind Validation Mode:** Mark both moments visually before revealing Replay 360’s estimates, then inspect signed millisecond differences and copy a local Markdown validation entry (zero video uploads).
+- **Try a Real Serve (Cleared Sample):** Includes a playable preview and **Try a real serve** button backed by a cleared side-view serve (`public/samples/sample-serve-side-view.mp4`, CC BY-SA 3.0 — see [`public/samples/ATTRIBUTION.md`](./public/samples/ATTRIBUTION.md)) that runs through the exact same on-device MediaPipe pipeline as user-selected videos.
+- **Video-First Review Experience:** Starts with an uninterrupted normal-speed (`1x`) replay (with a **Play serve** fallback if autoplay is blocked), followed by two clickable findings (**Tossing hand at its highest** and **Knees begin to straighten**) that replay the surrounding movement in slow motion (`0.25x`) with toggleable body highlights and **Pause on frame**.
+- **Built-In Blind Validation Mode:** Mark both moments visually before revealing Replay 360’s estimates, inspect signed millisecond differences, and copy a filename-redacted text report (zero video uploads).
 - **Zero Third-Party Runtime Calls:** Self-hosted `@fontsource` Latin `.woff2` fonts, self-hosted MediaPipe WASM runtime, and SHA-256 verified pinned `pose_landmarker_full.task` (v1, Float16).
 
 ---
@@ -39,7 +40,7 @@ npm run build && npm run preview
 
 ### Testing, Linting & Export
 ```bash
-npm run test:run         # Run all 41 Vitest unit, regression, and UI workflow tests
+npm run test:run         # Run all 48 Vitest unit, regression, and UI workflow tests
 npm run lint             # Run oxlint across src/, tests/, scripts/
 npm run build            # Verify assets (prebuild), TypeScript check, and Vite production bundle
 npm run export:sanitized # Build an archive from an explicit allowlist of source & doc paths

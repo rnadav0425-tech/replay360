@@ -25,8 +25,18 @@ import type {
   ObservationFocus,
   OverlayVisibility,
   ServeTimingAnalysis,
+  TrimWindow,
   VideoMetadata,
 } from '../types/analysis';
+
+export interface VideoSeekRequest {
+  mode: 'initial_play' | 'moment_slow_replay' | 'pause_on_frame' | 'replay_both';
+  timestampSec: number;
+  nonce: number;
+  windowStartSec?: number;
+  windowEndSec?: number;
+  targetRate?: number;
+}
 
 interface VideoStageProps {
   video: VideoMetadata;
@@ -35,15 +45,12 @@ interface VideoStageProps {
   currentTimeSec: number;
   overlayVisibility: OverlayVisibility;
   hideAutomaticMarkers?: boolean;
-  seekRequest: {
-    timestampSec: number;
-    nonce: number;
-    pause?: boolean;
-    playLoopWindow?: boolean;
-  } | null;
+  hideOverlayDuringIntro?: boolean;
+  seekRequest: VideoSeekRequest | null;
   onTimeChange: (timestampSec: number) => void;
   onSelectFocus: (focus: ObservationFocus) => void;
   onToggleMasterOverlay: () => void;
+  onIntroReplayFinished?: () => void;
 }
 
 const SPEED_OPTIONS = [0.1, 0.25, 0.5, 1] as const;
@@ -55,10 +62,12 @@ export function VideoStage({
   currentTimeSec,
   overlayVisibility,
   hideAutomaticMarkers = false,
+  hideOverlayDuringIntro = false,
   seekRequest,
   onTimeChange,
   onSelectFocus,
   onToggleMasterOverlay,
+  onIntroReplayFinished,
 }: VideoStageProps) {
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -67,16 +76,21 @@ export function VideoStage({
   const timelineRef = useRef<HTMLDivElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState<number>(0.25);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [loopEvents, setLoopEvents] = useState<boolean>(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const panStartRef = useRef<{ x: number; y: number; origX: number; origY: number } | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
 
-  // Compute loop window spanning both detected moments with generous lead-in/out (~0.35s)
-  const loopBounds = useMemo(() => {
+  // Compute loop window spanning both detected moments with generous lead-in/out (~0.35s).
+  // CRITICAL BLIND-MODE GUARD: Never read automatic event timestamps while `hideAutomaticMarkers` is true.
+  const loopBounds = useMemo<TrimWindow>(() => {
+    if (hideAutomaticMarkers) {
+      return analysis.trimWindow;
+    }
     const tToss = analysis.tossWristPeak.timestampSec;
     const tLeg = analysis.legExtensionOnset.timestampSec;
     if (tToss !== null && tLeg !== null) {
@@ -88,19 +102,32 @@ export function VideoStage({
     }
     return analysis.trimWindow;
   }, [
+    hideAutomaticMarkers,
     analysis.tossWristPeak.timestampSec,
     analysis.legExtensionOnset.timestampSec,
     analysis.trimWindow,
   ]);
 
-  const loopBoundsRef = useRef(loopBounds);
-  const loopEventsRef = useRef(loopEvents);
-  const trimWindowRef = useRef(analysis.trimWindow);
+  const loopBoundsRef = useRef<TrimWindow>(loopBounds);
+  const loopEventsRef = useRef<boolean>(false);
+  const trimWindowRef = useRef<TrimWindow>(analysis.trimWindow);
+  const activeWindowRef = useRef<TrimWindow | null>(null);
+  const hideAutoRef = useRef<boolean>(hideAutomaticMarkers);
+  const introActiveRef = useRef<boolean>(false);
+  const onIntroFinishedRef = useRef(onIntroReplayFinished);
+
   useEffect(() => {
     loopBoundsRef.current = loopBounds;
-    loopEventsRef.current = loopEvents;
     trimWindowRef.current = analysis.trimWindow;
-  }, [loopBounds, loopEvents, analysis.trimWindow]);
+    hideAutoRef.current = hideAutomaticMarkers;
+    onIntroFinishedRef.current = onIntroReplayFinished;
+    if (hideAutomaticMarkers) {
+      loopEventsRef.current = false;
+      activeWindowRef.current = null;
+    } else {
+      loopEventsRef.current = loopEvents;
+    }
+  }, [loopBounds, loopEvents, analysis.trimWindow, hideAutomaticMarkers, onIntroReplayFinished]);
 
   const currentFrameIdx = useMemo(
     () => findNearestFrameIndex(analysis.frames, currentTimeSec),
@@ -127,7 +154,8 @@ export function VideoStage({
     const canvas = canvasRef.current;
     if (!canvas || viewportSize.width === 0 || viewportSize.height === 0) return;
 
-    const effectiveVisibility: OverlayVisibility = hideAutomaticMarkers
+    const suppressOverlay = hideAutomaticMarkers || hideOverlayDuringIntro;
+    const effectiveVisibility: OverlayVisibility = suppressOverlay
       ? { ...overlayVisibility, masterVisible: false }
       : overlayVisibility;
 
@@ -151,43 +179,108 @@ export function VideoStage({
     focus,
     overlayVisibility,
     hideAutomaticMarkers,
+    hideOverlayDuringIntro,
   ]);
 
   // Apply playback rate live
   useEffect(() => {
     const el = videoRef.current;
-    if (el) {
+    if (el && Math.abs(el.playbackRate - playbackRate) > 0.001) {
       el.playbackRate = playbackRate;
     }
   }, [playbackRate]);
 
-  // Handle imperative seek or "Replay both" slow-mo loop requests cleanly
+  // Handle imperative playback & seek requests (initial 1x replay, moment slow-mo, pause-on-frame, replay-both)
   useEffect(() => {
     if (!seekRequest) return;
     const el = videoRef.current;
     if (!el) return;
 
-    if (seekRequest.playLoopWindow) {
-      loopEventsRef.current = true;
-      el.playbackRate = 0.25;
-      const start = loopBoundsRef.current.startSec;
-      el.currentTime = start;
-      onTimeChange(start);
-      void el.play().catch(() => {
-        // Autoplay restriction fallback if triggered without user gesture
-      });
+    const safeStart = Math.max(0, Math.min(video.durationSec, seekRequest.timestampSec));
+
+    if (seekRequest.mode === 'initial_play') {
+      introActiveRef.current = true;
+      loopEventsRef.current = false;
+      activeWindowRef.current = trimWindowRef.current;
+      el.playbackRate = 1;
+      el.currentTime = trimWindowRef.current.startSec;
+      onTimeChange(trimWindowRef.current.startSec);
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        void p
+          .then(() => {
+            setAutoplayBlocked(false);
+          })
+          .catch(() => {
+            setAutoplayBlocked(true);
+          });
+      }
       return;
     }
 
-    const clamped = Math.max(0, Math.min(video.durationSec, seekRequest.timestampSec));
-    if (seekRequest.pause && !el.paused) {
+    if (seekRequest.mode === 'replay_both' && !hideAutoRef.current) {
+      introActiveRef.current = false;
+      loopEventsRef.current = true;
+      activeWindowRef.current = null;
+      const rate = seekRequest.targetRate ?? 0.25;
+      el.playbackRate = rate;
+      const start = loopBoundsRef.current.startSec;
+      el.currentTime = start;
+      onTimeChange(start);
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        void p
+          .then(() => {
+            setAutoplayBlocked(false);
+          })
+          .catch(() => {
+            setAutoplayBlocked(true);
+          });
+      }
+      return;
+    }
+
+    if (seekRequest.mode === 'moment_slow_replay' && !hideAutoRef.current) {
+      introActiveRef.current = false;
+      loopEventsRef.current = false;
+      const winStart = Math.max(
+        trimWindowRef.current.startSec,
+        seekRequest.windowStartSec ?? Math.max(0, safeStart - 0.35),
+      );
+      const winEnd = Math.min(
+        trimWindowRef.current.endSec,
+        seekRequest.windowEndSec ?? Math.min(video.durationSec, safeStart + 0.35),
+      );
+      activeWindowRef.current =
+        winEnd - winStart >= 0.2 ? { startSec: winStart, endSec: winEnd } : trimWindowRef.current;
+
+      el.playbackRate = seekRequest.targetRate ?? 0.25;
+      el.currentTime = activeWindowRef.current.startSec;
+      onTimeChange(activeWindowRef.current.startSec);
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        void p
+          .then(() => {
+            setAutoplayBlocked(false);
+          })
+          .catch(() => {
+            setAutoplayBlocked(true);
+          });
+      }
+      return;
+    }
+
+    // Default: `pause_on_frame` (seek precisely and pause)
+    introActiveRef.current = false;
+    activeWindowRef.current = null;
+    if (!el.paused) {
       el.pause();
     }
-    el.currentTime = clamped;
-    onTimeChange(clamped);
+    el.currentTime = safeStart;
+    onTimeChange(safeStart);
   }, [seekRequest, video.durationSec, onTimeChange]);
 
-  // Smooth rAF playhead sync that cleanly honors loop toggling EVEN WHILE ALREADY PLAYING
+  // Smooth rAF playhead sync honoring intro pass, surrounding moment window, and live loop toggling
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
@@ -195,12 +288,20 @@ export function VideoStage({
     let rafId = 0;
     const tick = () => {
       if (!el.paused) {
-        const bounds = loopEventsRef.current ? loopBoundsRef.current : trimWindowRef.current;
+        const useLoop = !hideAutoRef.current && loopEventsRef.current;
+        const bounds = useLoop
+          ? loopBoundsRef.current
+          : activeWindowRef.current ?? trimWindowRef.current;
+
         if (el.currentTime >= bounds.endSec - 0.01) {
-          if (loopEventsRef.current) {
+          if (useLoop) {
             el.currentTime = bounds.startSec;
           } else {
             el.pause();
+            if (introActiveRef.current) {
+              introActiveRef.current = false;
+              onIntroFinishedRef.current?.();
+            }
             return;
           }
         }
@@ -211,6 +312,7 @@ export function VideoStage({
 
     const onPlay = () => {
       setIsPlaying(true);
+      setAutoplayBlocked(false);
       rafId = window.requestAnimationFrame(tick);
     };
     const onPause = () => {
@@ -218,18 +320,33 @@ export function VideoStage({
       window.cancelAnimationFrame(rafId);
       onTimeChange(el.currentTime);
     };
+    const onEnded = () => {
+      setIsPlaying(false);
+      window.cancelAnimationFrame(rafId);
+      if (introActiveRef.current) {
+        introActiveRef.current = false;
+        onIntroFinishedRef.current?.();
+      }
+    };
     const onSeeked = () => {
       onTimeChange(el.currentTime);
+    };
+    const onRateChange = () => {
+      setPlaybackRate(el.playbackRate);
     };
 
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
+    el.addEventListener('ended', onEnded);
     el.addEventListener('seeked', onSeeked);
+    el.addEventListener('ratechange', onRateChange);
     return () => {
       window.cancelAnimationFrame(rafId);
       el.removeEventListener('play', onPlay);
       el.removeEventListener('pause', onPause);
+      el.removeEventListener('ended', onEnded);
       el.removeEventListener('seeked', onSeeked);
+      el.removeEventListener('ratechange', onRateChange);
     };
   }, [onTimeChange]);
 
@@ -237,6 +354,11 @@ export function VideoStage({
     (t: number, pauseFirst: boolean = false) => {
       const el = videoRef.current;
       const clamped = Math.max(0, Math.min(video.durationSec, t));
+      activeWindowRef.current = null;
+      if (introActiveRef.current) {
+        introActiveRef.current = false;
+        onIntroFinishedRef.current?.();
+      }
       if (el) {
         if (pauseFirst && !el.paused) {
           el.pause();
@@ -252,16 +374,30 @@ export function VideoStage({
     const el = videoRef.current;
     if (!el) return;
     if (el.paused) {
-      const bounds = loopEventsRef.current ? loopBoundsRef.current : trimWindowRef.current;
+      const useLoop = !hideAutoRef.current && loopEventsRef.current;
+      const bounds = useLoop
+        ? loopBoundsRef.current
+        : activeWindowRef.current ?? trimWindowRef.current;
       if (el.currentTime < bounds.startSec || el.currentTime >= bounds.endSec - 0.03) {
         el.currentTime = bounds.startSec;
       }
       el.playbackRate = playbackRate;
-      void el.play().catch(() => {
-        // Ignore browser play rejection
-      });
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        void p
+          .then(() => {
+            setAutoplayBlocked(false);
+          })
+          .catch(() => {
+            setAutoplayBlocked(true);
+          });
+      }
     } else {
       el.pause();
+      if (introActiveRef.current) {
+        introActiveRef.current = false;
+        onIntroFinishedRef.current?.();
+      }
     }
   }, [playbackRate]);
 
@@ -278,10 +414,21 @@ export function VideoStage({
   const replayFromStart = useCallback(() => {
     const el = videoRef.current;
     if (!el) return;
-    const bounds = loopEventsRef.current ? loopBoundsRef.current : trimWindowRef.current;
+    const useLoop = !hideAutoRef.current && loopEventsRef.current;
+    const bounds = useLoop ? loopBoundsRef.current : trimWindowRef.current;
+    activeWindowRef.current = bounds;
     el.currentTime = bounds.startSec;
     el.playbackRate = playbackRate;
-    void el.play().catch(() => {});
+    const p = el.play();
+    if (p && typeof p.catch === 'function') {
+      void p
+        .then(() => {
+          setAutoplayBlocked(false);
+        })
+        .catch(() => {
+          setAutoplayBlocked(true);
+        });
+    }
   }, [playbackRate]);
 
   const toggleFullscreen = useCallback(() => {
@@ -294,17 +441,21 @@ export function VideoStage({
     }
   }, []);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts — strictly block shortcuts that could reveal automatic timing or overlays during blind lock
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
         return;
       }
 
+      const key = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
         togglePlay();
@@ -314,13 +465,15 @@ export function VideoStage({
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         stepAnalyzedSample(1);
-      } else if (e.key.toLowerCase() === 'h') {
+      } else if (key === 'h') {
+        if (hideAutomaticMarkers) return;
         onToggleMasterOverlay();
-      } else if (e.key.toLowerCase() === 'l') {
+      } else if (key === 'l') {
+        if (hideAutomaticMarkers) return;
         setLoopEvents((prev) => !prev);
-      } else if (e.key.toLowerCase() === 'r') {
+      } else if (key === 'r') {
         replayFromStart();
-      } else if (e.key.toLowerCase() === 'f') {
+      } else if (key === 'f') {
         toggleFullscreen();
       } else if (e.key === '1') {
         setPlaybackRate(0.1);
@@ -335,7 +488,14 @@ export function VideoStage({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [togglePlay, stepAnalyzedSample, onToggleMasterOverlay, replayFromStart, toggleFullscreen]);
+  }, [
+    hideAutomaticMarkers,
+    togglePlay,
+    stepAnalyzedSample,
+    onToggleMasterOverlay,
+    replayFromStart,
+    toggleFullscreen,
+  ]);
 
   // Timeline pointer scrubbing
   const scrubFromClientX = (clientX: number) => {
@@ -368,7 +528,11 @@ export function VideoStage({
   };
 
   const handleStagePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (zoom <= 1) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (zoom <= 1) {
+      togglePlay();
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsPanning(true);
     panStartRef.current = { x: e.clientX, y: e.clientY, origX: pan.x, origY: pan.y };
@@ -441,6 +605,22 @@ export function VideoStage({
           <canvas ref={canvasRef} id="review-overlay-canvas" className="stage-canvas" />
         </div>
 
+        {/* Prominent Play button overlay whenever browser autoplay is blocked */}
+        {autoplayBlocked && !isPlaying && (
+          <button
+            id="btn-autoplay-play-overlay"
+            type="button"
+            className="stage-autoplay-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePlay();
+            }}
+          >
+            <Play size={22} />
+            <span>Play serve</span>
+          </button>
+        )}
+
         {/* Clean minimal timestamp HUD (distinguishes analyzed samples from source frames) */}
         <div className="stage-hud-readout" aria-live="off">
           <span>
@@ -451,9 +631,11 @@ export function VideoStage({
           <span style={{ color: 'var(--text-secondary)' }}>
             Sample {currentFrameIdx !== null ? currentFrameIdx + 1 : 0}/{analysis.frames.length}
           </span>
+          <span style={{ color: 'var(--text-muted)' }}>·</span>
+          <span style={{ color: 'var(--accent-lime)' }}>{playbackRate}x</span>
         </div>
 
-        {/* Clean right corner controls: Hide markings + Zoom + Fullscreen */}
+        {/* Clean right corner controls: Hide highlight + Zoom + Fullscreen */}
         <div className="stage-zoom-controls">
           {!hideAutomaticMarkers && (
             <button
@@ -462,10 +644,10 @@ export function VideoStage({
               className="btn btn-sm btn-ghost"
               style={{ height: 28, padding: '0 8px', fontSize: 11.5 }}
               onClick={onToggleMasterOverlay}
-              title="Show or hide diagram markings (H)"
+              title="Show or hide body highlight (H)"
             >
               {overlayVisibility.masterVisible ? <Eye size={13} /> : <EyeOff size={13} />}
-              <span>{overlayVisibility.masterVisible ? 'Hide' : 'Show'}</span>
+              <span>{overlayVisibility.masterVisible ? 'Hide highlight' : 'Show highlight'}</span>
             </button>
           )}
           <button
@@ -662,7 +844,7 @@ export function VideoStage({
                   data-active={playbackRate === spd}
                   onClick={() => setPlaybackRate(spd)}
                 >
-                  {spd}x
+                  {spd === 1 ? '1x' : `${spd}x`}
                 </button>
               ))}
             </div>

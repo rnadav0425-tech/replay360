@@ -48,6 +48,7 @@ export async function runServeAnalysisPipeline(
 
   let poseEngine: PoseEngineInstance = await createPoseEngine(poseConfig);
   const observations: RawPoseObservation[] = [];
+  let savedPreviousAttempt: RawPoseObservation[] | null = null;
 
   try {
     const extractionSummary = await extractVideoFrames({
@@ -55,10 +56,23 @@ export async function runServeAnalysisPipeline(
       trimWindow,
       signal,
       onReset: async () => {
+        // Snapshot the first attempt before clearing so a failed or weaker fallback can restore
+        // the exact matching observations atomically (or stay strictly paired with Attempt 2).
+        if (observations.length > 0 && savedPreviousAttempt === null) {
+          savedPreviousAttempt = observations.slice();
+        }
         // Reset BOTH collected observations AND the MediaPipe VIDEO temporal tracker
         observations.length = 0;
         poseEngine.close();
         poseEngine = await createPoseEngine({ ...poseConfig, forceFreshInstance: true });
+      },
+      onRestorePreviousAttempt: () => {
+        if (!savedPreviousAttempt || savedPreviousAttempt.length === 0) {
+          return false;
+        }
+        observations.splice(0, observations.length, ...savedPreviousAttempt);
+        savedPreviousAttempt = null;
+        return true;
       },
       onFrame: ({ canvas, actualTimestampSec, sampleIndex, estimatedTotalSamples }) => {
         const landmarks = poseEngine.detectFrame(canvas, actualTimestampSec * 1000);

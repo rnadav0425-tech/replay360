@@ -4,7 +4,7 @@ import { applyUserEventOverride } from './analysis/serveTimingDetector';
 import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
 import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
-import { StartScreen } from './components/StartScreen';
+import { SAMPLE_SERVE_URL, StartScreen } from './components/StartScreen';
 import { TopNav } from './components/TopNav';
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
 import { captureLocalFrameThumbnail } from './video/frameExtractor';
@@ -13,6 +13,7 @@ import type {
   AnalysisProgress,
   AppScreen,
   AthleteContext,
+  DominantHand,
   ServeTimingAnalysis,
   TrimWindow,
   VideoMetadata,
@@ -33,6 +34,7 @@ export function App() {
   const [analysis, setAnalysis] = useState<ServeTimingAnalysis | null>(null);
 
   const [isLoadingVideo, setIsLoadingVideo] = useState(false);
+  const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -66,9 +68,68 @@ export function App() {
     setProgress(null);
     setAnalysisError(null);
     setUploadError(null);
+    setIsLoadingSample(false);
     setStartGuideOpen(openGuide);
     setScreen('start');
   }, []);
+
+  const executeAnalysis = useCallback(
+    async (targetVideo: VideoMetadata, targetTrim: TrimWindow, dominantHand: DominantHand) => {
+      const runId = ++activeRunIdRef.current;
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setIsAnalyzing(true);
+      setAnalysisError(null);
+      setAnalysis(null);
+      setProgress({
+        stage: 'loading_model',
+        fraction: 0.03,
+        currentFrame: 0,
+        totalFramesEstimate: 0,
+        message: 'Loading pose model on your device...',
+      });
+
+      try {
+        const result = await runServeAnalysisPipeline({
+          video: targetVideo,
+          trimWindow: targetTrim,
+          dominantHand,
+          signal: controller.signal,
+          onProgress: (p) => {
+            if (activeRunIdRef.current === runId) {
+              setProgress(p);
+            }
+          },
+        });
+
+        if (!controller.signal.aborted && activeRunIdRef.current === runId) {
+          setAnalysis(result);
+          setScreen('review');
+        }
+      } catch (err) {
+        if (activeRunIdRef.current !== runId) return;
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setAnalysisError('Analysis cancelled. Adjust your clip or tap Analyze serve to run again.');
+        } else {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unexpected error while analyzing video frames locally.';
+          setAnalysisError(msg);
+        }
+      } finally {
+        if (activeRunIdRef.current === runId) {
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+          }
+          setIsAnalyzing(false);
+        }
+      }
+    },
+    [],
+  );
 
   const handleSelectFile = useCallback(async (file: File) => {
     const loadToken = ++activeRunIdRef.current;
@@ -97,7 +158,6 @@ export function App() {
         startSec: 0,
         endSec: metadata.durationSec,
       });
-      // Reset per-clip options cleanly while preserving dominant hand convenience? Reset fully for strict isolation!
       setAthleteContext((prev) => ({
         ...DEFAULT_CONTEXT,
         dominantHand: prev.dominantHand,
@@ -118,6 +178,74 @@ export function App() {
     }
   }, []);
 
+  /**
+   * Loads the cleared sample serve clip as a real File and sends it through the exact same
+   * on-device metadata loader + MediaPipe pose analysis pipeline as a user-selected video.
+   */
+  const handleTrySampleServe = useCallback(async () => {
+    const loadToken = ++activeRunIdRef.current;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsAnalyzing(false);
+    setProgress(null);
+    setAnalysisError(null);
+    setAnalysis(null);
+    setUploadError(null);
+    setStartGuideOpen(false);
+    setIsLoadingSample(true);
+
+    try {
+      const response = await fetch(SAMPLE_SERVE_URL);
+      if (!response.ok) {
+        throw new Error(`Could not load the sample serve clip (HTTP ${response.status}).`);
+      }
+      const blob = await response.blob();
+      const sampleFile = new File([blob], 'sample-serve-side-view.mp4', {
+        type: blob.type || 'video/mp4',
+      });
+
+      const baseMeta = await loadLocalVideoMetadata(sampleFile);
+      if (activeRunIdRef.current !== loadToken) {
+        releaseVideoObjectUrl(baseMeta.objectUrl);
+        return;
+      }
+
+      const metadata: VideoMetadata = {
+        ...baseMeta,
+        isBundledSample: true,
+      };
+      const nextTrim: TrimWindow = {
+        startSec: 0,
+        endSec: metadata.durationSec,
+      };
+
+      releaseVideoObjectUrl(currentObjectUrlRef.current);
+      currentObjectUrlRef.current = metadata.objectUrl;
+
+      setVideo(metadata);
+      setTrimWindow(nextTrim);
+      setAthleteContext({
+        dominantHand: 'right',
+        movement: 'tennis_serve',
+        blindValidationMode: false,
+      });
+      setIsLoadingSample(false);
+      setScreen('setup');
+
+      // Run the exact same on-device MediaPipe pipeline immediately
+      await executeAnalysis(metadata, nextTrim, 'right');
+    } catch (err) {
+      if (activeRunIdRef.current !== loadToken) return;
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not load the sample serve clip. You can still choose your own video above.';
+      setUploadError(msg);
+      setIsLoadingSample(false);
+      setScreen('start');
+    }
+  }, [executeAnalysis]);
+
   // Changing trim window or dominant hand after a review invalidates stale results immediately
   const handleChangeTrim = useCallback((next: TrimWindow) => {
     setTrimWindow(next);
@@ -133,60 +261,8 @@ export function App() {
 
   const handleStartAnalysis = useCallback(async () => {
     if (!video) return;
-
-    const runId = ++activeRunIdRef.current;
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    setIsAnalyzing(true);
-    setAnalysisError(null);
-    setAnalysis(null);
-    setProgress({
-      stage: 'loading_model',
-      fraction: 0.03,
-      currentFrame: 0,
-      totalFramesEstimate: 0,
-      message: 'Loading pose model on your device...',
-    });
-
-    try {
-      const result = await runServeAnalysisPipeline({
-        video,
-        trimWindow,
-        dominantHand: athleteContext.dominantHand,
-        signal: controller.signal,
-        onProgress: (p) => {
-          if (activeRunIdRef.current === runId) {
-            setProgress(p);
-          }
-        },
-      });
-
-      if (!controller.signal.aborted && activeRunIdRef.current === runId) {
-        setAnalysis(result);
-        setScreen('review');
-      }
-    } catch (err) {
-      if (activeRunIdRef.current !== runId) return;
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setAnalysisError('Analysis cancelled. Adjust your clip or tap Analyze serve to run again.');
-      } else {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Unexpected error while analyzing video frames locally.';
-        setAnalysisError(msg);
-      }
-    } finally {
-      if (activeRunIdRef.current === runId) {
-        if (abortControllerRef.current === controller) {
-          abortControllerRef.current = null;
-        }
-        setIsAnalyzing(false);
-      }
-    }
-  }, [video, trimWindow, athleteContext.dominantHand]);
+    await executeAnalysis(video, trimWindow, athleteContext.dominantHand);
+  }, [video, trimWindow, athleteContext.dominantHand, executeAnalysis]);
 
   const handleCancelAnalysis = useCallback(() => {
     activeRunIdRef.current += 1;
@@ -198,13 +274,11 @@ export function App() {
 
   const handleOverrideEvent = useCallback(
     async (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => {
-      // Apply timestamp change immediately for snappy UX
       setAnalysis((prev) => {
         if (!prev) return prev;
         return applyUserEventOverride(prev, target, timestampSec);
       });
 
-      // Capture fresh local thumbnail for the manually marked frame
       if (timestampSec !== null && video) {
         const currentUrl = video.objectUrl;
         const thumb = await captureLocalFrameThumbnail(currentUrl, timestampSec);
@@ -224,7 +298,6 @@ export function App() {
 
   const handleNavigate = useCallback(
     (nextScreen: AppScreen) => {
-      // Switching away while analyzing cancels the in-flight run cleanly so no stale result pops up later
       if (isAnalyzing && nextScreen !== 'setup') {
         activeRunIdRef.current += 1;
         abortControllerRef.current?.abort();
@@ -255,9 +328,11 @@ export function App() {
         <StartScreen
           key={startGuideOpen ? 'start-guide-open' : 'start-default'}
           isLoadingVideo={isLoadingVideo}
+          isLoadingSample={isLoadingSample}
           errorMessage={uploadError}
           defaultGuideOpen={startGuideOpen}
           onSelectFile={handleSelectFile}
+          onTrySampleServe={handleTrySampleServe}
           onDismissError={() => setUploadError(null)}
         />
       )}

@@ -1,4 +1,10 @@
-import type { DetectedEvent, ServeTimingAnalysis, TimestampPrecision } from '../types/analysis';
+import type {
+  BlindValidationMarkers,
+  DetectedEvent,
+  ServeTimingAnalysis,
+  TimestampPrecision,
+  VideoMetadata,
+} from '../types/analysis';
 
 export interface MomentCardViewModel {
   id: 'toss_peak' | 'leg_extension';
@@ -10,6 +16,11 @@ export interface MomentCardViewModel {
   thumbnailDataUrl: string | null;
   targetTimestampSec: number | null;
   canNarrowClip: boolean;
+}
+
+export interface PlainEnglishSummary {
+  headline: string;
+  sentence: string;
 }
 
 export function formatMomentTimestamp(
@@ -26,6 +37,66 @@ export function getProvenanceLabel(
 ): 'Estimated' | 'Manually marked' | "Couldn't verify" {
   if (!event.detected) return "Couldn't verify";
   return event.origin === 'user_adjusted' ? 'Manually marked' : 'Estimated';
+}
+
+function normalizeReasonFragment(reason: string | undefined, fallback: string): string {
+  const raw = (reason ?? fallback).trim().replace(/\.+$/, '');
+  if (!raw) return fallback;
+  return raw.charAt(0).toLowerCase() + raw.slice(1);
+}
+
+/**
+ * Builds one plain-English headline + sentence describing strictly what was observed in this clip.
+ * Never invents a timing difference or coaching prescription when either moment is unclear.
+ */
+export function buildPlainEnglishSummary(analysis: ServeTimingAnalysis): PlainEnglishSummary {
+  if (analysis.timing.available) {
+    return {
+      headline: analysis.timing.headline,
+      sentence: analysis.timing.neutralExplanation,
+    };
+  }
+
+  const toss = analysis.tossWristPeak;
+  const leg = analysis.legExtensionOnset;
+  const precision = analysis.cadence.timestampPrecision;
+
+  if (toss.detected && toss.timestampSec !== null && !leg.detected) {
+    const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+    const reason = normalizeReasonFragment(
+      leg.reasonIfUnavailable,
+      'the lower body was not clear enough to track knee opening',
+    );
+    return {
+      headline: 'Tossing hand found — knees couldn’t be verified',
+      sentence: `In this clip, your tossing hand peaked around ${tossTime}, but knee straightening couldn’t be verified because ${reason}. No timing difference was estimated.`,
+    };
+  }
+
+  if (!toss.detected && leg.detected && leg.timestampSec !== null) {
+    const legTime = formatMomentTimestamp(leg.timestampSec, precision);
+    const reason = normalizeReasonFragment(
+      toss.reasonIfUnavailable,
+      'the tossing wrist was not clearly visible through a full rise and peak',
+    );
+    return {
+      headline: 'Knees found — tossing hand couldn’t be verified',
+      sentence: `In this clip, your knees began to straighten around ${legTime}, but the tossing-hand peak couldn’t be verified because ${reason}. No timing difference was estimated.`,
+    };
+  }
+
+  const tossReason = normalizeReasonFragment(
+    toss.reasonIfUnavailable,
+    'the tossing wrist peak was unclear',
+  );
+  const legReason = normalizeReasonFragment(
+    leg.reasonIfUnavailable,
+    'knee straightening was unclear',
+  );
+  return {
+    headline: 'Neither moment could be verified cleanly',
+    sentence: `Replay 360 couldn’t verify either event in this clip (${tossReason}; ${legReason}), so no timing difference was estimated.`,
+  };
 }
 
 export function buildMomentCards(analysis: ServeTimingAnalysis): MomentCardViewModel[] {
@@ -71,6 +142,60 @@ export function buildMomentCards(analysis: ServeTimingAnalysis): MomentCardViewM
   };
 
   return [tossCard, legCard];
+}
+
+export function formatDiffMs(humanSec: number | null, autoSec: number | null): string {
+  if (humanSec === null || autoSec === null) return '—';
+  const diff = Math.round((autoSec - humanSec) * 1000);
+  return `${diff >= 0 ? '+' : ''}${diff} ms`;
+}
+
+export interface ValidationReportParams {
+  video: VideoMetadata;
+  analysis: ServeTimingAnalysis;
+  blind: BlindValidationMarkers;
+  /** Defaults to false so personal/identifying filenames are never copied into reports. */
+  includeFileName?: boolean;
+}
+
+/**
+ * Generates a text-only Markdown validation report for local testing.
+ * Omits original filenames by default to protect athlete privacy.
+ */
+export function buildValidationReportMarkdown({
+  video,
+  analysis,
+  blind,
+  includeFileName = false,
+}: ValidationReportParams): string {
+  const autoToss = analysis.autoTossWristPeak.timestampSec;
+  const autoLeg = analysis.autoLegExtensionOnset.timestampSec;
+  const humanDelta =
+    blind.tossPeakSec !== null && blind.legExtensionSec !== null
+      ? Math.round((blind.legExtensionSec - blind.tossPeakSec) * 1000)
+      : null;
+  const autoDelta = analysis.autoTiming.deltaMs;
+
+  const clipLabel = includeFileName
+    ? `\`${video.fileName}\``
+    : video.isBundledSample
+      ? 'Cleared sample clip'
+      : 'Local serve clip';
+
+  return [
+    `### Local Serve Validation Entry (No Video Uploaded)`,
+    `- **Clip:** ${clipLabel} (${video.width}×${video.height}, ${video.orientation}, trim ${analysis.trimWindow.startSec.toFixed(2)}s–${analysis.trimWindow.endSec.toFixed(2)}s)`,
+    `- **Racket hand:** ${analysis.dominantHand}`,
+    `- **Auto status:** ${analysis.status}`,
+    `- **Decoding:** ${analysis.cadence.extractionMethod} (${analysis.cadence.uniqueDecodedFrameCount} unique frames / ${analysis.cadence.requestedSampleCount} samples, ${analysis.cadence.timestampPrecision})`,
+    `- **Tossing hand highest:** Visual ${blind.tossPeakSec !== null ? `${blind.tossPeakSec.toFixed(2)}s` : '—'} | Auto ${autoToss !== null ? `${autoToss.toFixed(2)}s` : "couldn't verify"} | Diff: ${formatDiffMs(blind.tossPeakSec, autoToss)}`,
+    `- **Knees begin to straighten:** Visual ${blind.legExtensionSec !== null ? `${blind.legExtensionSec.toFixed(2)}s` : '—'} | Auto ${autoLeg !== null ? `${autoLeg.toFixed(2)}s` : "couldn't verify"} | Diff: ${formatDiffMs(blind.legExtensionSec, autoLeg)}`,
+    `- **Timing delta (leg − toss):** Visual ${humanDelta !== null ? `${humanDelta} ms` : '—'} | Auto ${autoDelta !== null ? `${autoDelta} ms` : '—'}`,
+    `- **Classification:** ${blind.classification}`,
+    blind.note.trim() ? `- **Note:** ${blind.note.trim()}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function isNoPersonAnalysis(analysis: ServeTimingAnalysis): boolean {

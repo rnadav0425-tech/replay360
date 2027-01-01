@@ -978,6 +978,24 @@ button:disabled {
   border: 1px solid var(--border-default);
 }
 
+@media (max-width: 520px) {
+  .stage-hud-readout {
+    top: auto;
+    bottom: 8px;
+    left: 8px;
+    padding: 3px 7px;
+    font-size: 10.5px;
+    gap: 5px;
+  }
+
+  .stage-zoom-controls {
+    top: 8px;
+    right: 8px;
+    gap: 3px;
+    padding: 3px 4px;
+  }
+}
+
 /* ==================== TIMELINE & TRANSPORT ==================== */
 
 .transport-deck {

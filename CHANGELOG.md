@@ -2,6 +2,18 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.13.0-m2.6] — Milestone: Free Live HTTPS Preview, Strict Lesson Validation, Athlete-First Homepage, Evidence Strip & Code Splitting
+
+### Added & Fixed
+- **Live Temporary HTTPS Preview & Subdirectory Asset Loading (`vite.config.ts`, `index.html`, `src/pose/poseEngine.ts`, `scripts/deploy-gh-pages-preview.mjs`, `tests/poseEngine.test.ts`):** Published sanitized `dist/` preview (`gh-pages` orphan branch, zero repo root / fixtures / dev tool / unapproved media) at `https://rnadav0425-tech.github.io/replay360/`, fixed subdirectory `BASE_URL` resolution for MediaPipe model (`8.35 MB`) and WASM (`3.88 MB`) payloads, and added regression tests rejecting HTML 404 fallbacks.
+- **Strict Guided-Lesson Validation, Quiz & Production Authoring Export (`src/analysis/viewingDemoConfig.ts`, `src/components/WatchZverevScreen.tsx`, `src/components/MarkServeDevTool.tsx`, `tests/watchZverevPlayer.test.tsx`):** Reproduced and fixed all 4 invalid-lesson validator bypasses (`second_serve`, non-canonical `forehand`/`backhand` prompts, missing `deliveryId`/`firstServeEvidence`, and mismatched `lessonId`/`assetId`), refused silent fallback into unverified multi-stroke video on error, added `"Which happens first in this serve?"` interactive learning quiz with interval replay, and upgraded `MarkServeDevTool` to emit full `segmentsBySource` entries without blob/path leaks.
+- **Athlete-First Homepage & Interactive Illustration (`src/components/StartScreen.tsx`, `src/components/TopNav.tsx`):** Refocused homepage on `"See your serve, frame by frame."`, hid redundant `New Serve` nav button on blank home, replaced large disabled Zverev card with a compact interactive `How the review works` SVG (`Illustration · Not a video analysis`) plus a quiet Zverev status note.
+- **Default Recording-Speed Safeguard (`src/analysis/recordingSpeedPolicy.ts`, `src/analysis/pipeline.ts`, `src/components/SetupScreen.tsx`, `src/App.tsx`):** Defaulted new uploads and missing/undefined `recordingSpeed` to `'unknown'` (`Not sure`) so real-world millisecond claims are withheld unless the athlete confirms `Normal speed`, while keeping visual-first findings and slow-motion replay fully usable.
+- **Evidence-First Personal Review, Local Recap & Mobile Consistency Polish (`src/coaching/evidenceInterpreter.ts`, `src/components/ReviewScreen.tsx`, `src/components/ConsistencyScreen.tsx`, `src/styles/theme.css`):** Added two-moment evidence strip under `<VideoStage>`, separated `What the camera saw` / `What you marked` / `What to try`, promoted `Check two more serves`, added optional client-only `Save practice recap` PNG preview/export, fixed `ConsistencyScreen` usable badge count and mobile `Serve 1/2/3` slot selector, and fixed narrow-phone (`<= 520px`) video HUD readout overlap.
+- **Bundle Code Splitting (`src/pose/poseModelMeta.ts`, `src/analysis/pipeline.ts`, `src/App.tsx`):** Dynamically imported `poseEngine` (`169.88 kB`) and lazy-loaded secondary screens, dropping initial homepage JS from `687.34 kB` (`200.95 kB` gz) to `430.20 kB` (`127.72 kB` gz) with zero chunk-size warnings (`112 / 112` tests passing, `0` lint warnings).
+
+---
+
 ## [0.12.0-m2.5] — Milestone: Guided Zverev Lesson Architecture, Cross-Source Timestamp Isolation & Athlete Handoff (Zverev Demo Explicitly Blocked Pending Authorized Footage)
 
 ### Added & Fixed

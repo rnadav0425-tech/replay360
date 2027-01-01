@@ -36,6 +36,9 @@ import type {
   TrimWindow,
 } from '../types/analysis';
 
+/** Bump whenever detector logic or thresholds change to auto-invalidate pre-analyzed demo data. */
+export const DETECTOR_VERSION = 'serve-timing-v1.9.0';
+
 export interface RawPoseObservation {
   timestampSec: number;
   landmarks: PoseLandmark[];

@@ -26,6 +26,7 @@ private-footage/
 !docs/recordings/m17-pro-serve-journey.mp4
 !docs/recordings/m18-compare-desktop.mp4
 !docs/recordings/m18-compare-mobile.mp4
+!docs/recordings/m19-homepage-to-slowmo-compare.mp4
 
 # Environment & secrets — NEVER commit keys, tokens, or credentials
 .env

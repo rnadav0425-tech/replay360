@@ -160,7 +160,7 @@ export function buildMomentCards(
 
   const tossCard: MomentCardViewModel = {
     id: 'toss_peak',
-    title: 'Tossing hand at its highest',
+    title: 'Highest point of the tossing hand',
     detected: toss.detected,
     timestampText: formatMomentTimestamp(toss.timestampSec, precision),
     provenanceLabel: getProvenanceLabel(toss),

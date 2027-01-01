@@ -2,14 +2,15 @@
 
 All media bundled in `public/samples/` is explicitly licensed for public redistribution and attribution. Personal athlete videos are never committed to this repository.
 
-## 1. Featured Demo: `pro-serve-zarina-diyas-wimbledon.mp4`
+## 1. Temporary Professional Reference: `pro-serve-zarina-diyas-wimbledon.mp4`
 
+- **Status:** Temporary professional reference while a verified, openly licensed, normal-speed full-body first-serve clip of Alexander Zverev is unavailable in public Creative Commons repositories (0 video files found across all 13 yearly Zverev categories on Wikimedia Commons and open repositories; commercial/broadcast clips excluded).
 - **Player identity:** **Zarina Diyas** — former WTA World No. 31, 2017 Japan Women's Open WTA singles champion, and two-time Wimbledon fourth-round player.
 - **Source file:** [File:Zarina Diyas.webm](https://commons.wikimedia.org/wiki/File:Zarina_Diyas.webm) on Wikimedia Commons (filmed July 4, 2017, Court 4, The Championships, Wimbledon).
 - **Author / Uploader:** `John Lees Edmondson` (`User:John Lees Edmondson`, `source={{own}}` — original court-level spectator footage, not broadcast television).
 - **License:** [Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/).
 - **Modifications made:** Trimmed a single uninterrupted 2.54-second side-view serve (`6.60s–9.14s`, 61 frames @ 23.976 fps, 640×360), stripped audio, and re-encoded to H.264/MP4 (`yuv420p`, `-movflags +faststart`) for universal browser playback.
-- **ShareAlike notice:** This trimmed derivative (`pro-serve-zarina-diyas-wimbledon.mp4`) is redistributed under the same **CC BY-SA 4.0** license. Replay 360's software source code remains a separate work.
+- **ShareAlike notice:** This trimmed derivative (`pro-serve-zarina-diyas-wimbledon.mp4`) is redistributed under the same **CC BY-SA 4.0** license. Replay 360's software source code and `precomputed-demo.json` detector output remain separate works.
 - **No endorsement:** Included strictly as an open-licensed real tennis serve example. Zarina Diyas and the All England Lawn Tennis Club (Wimbledon) are not affiliated with and do not endorse Replay 360.
 
 ## 2. Repeatability Regression Clip: `sample-serve-side-view.mp4`

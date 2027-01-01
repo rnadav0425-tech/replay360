@@ -2,6 +2,23 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.6.0-m1.9] — Milestone 1.9: One-Click Comparison Demo & Pre-Analyzed Example (Pending Founder Approval)
+
+### Added
+- **One-Click Home Experience (`src/components/StartScreen.tsx`, `src/styles/theme.css`):** Replaced separate preview/analysis controls with one obvious **Try a comparison** button alongside **Analyze my serve** (plus `Record on this device` and collapsible `How to film`), paired with a playable side-by-side preview of both **Sample player** and temporary pro reference **Zarina Diyas**.
+- **Pre-Analyzed Demo With Automatic Hash Invalidation (`src/analysis/precomputedDemo.ts`, `public/samples/precomputed-demo.json`, `src/App.tsx`):** Precomputed genuine Chrome MediaPipe outputs for the bundled demo pair (`63/63` and `61/61` frames) so clicking **Try a comparison** starts playback in ~`188 ms`, clearly labeled **`Pre-analyzed example`** with **`Run analysis again`**. Validates SHA-256 hashes of both video files, `POSE_MODEL_SHA256`, `DETECTOR_VERSION` (`serve-timing-v1.9.0`), and `settingsFingerprint` at runtime, automatically invalidating on any change and strictly preventing athlete uploads from ever reusing demo results.
+- **Enhanced Comparison Controls (`src/components/CompareScreen.tsx`):** Plays both serves continuously at normal speed (`1x`) first, highlights one prominent **`Show me the difference`** button (`0.25x` slow-motion replay), adds one-tap pause-on-event chips with single-body-part highlights, adds **`What to look for`** guidance plus a practical 3-serve repeatability check, and hides technical frame/timing details behind a collapsed drawer until requested.
+- **7 New Unit & UI Tests (`70 / 70` passing) + 8 Real-Chrome Production Browser Tests:** Added `tests/precomputedDemo.test.ts` (3 tests), expanded `tests/comparisonSync.test.ts` (6 tests) and `tests/uiWorkflows.test.tsx` (16 tests), and captured an uninterrupted homepage-to-slowmo comparison recording (`docs/recordings/m19-homepage-to-slowmo-compare.mp4`).
+
+### Fixed
+- **Trimmed-Out Moment Guard (`src/analysis/comparisonSync.ts`, `src/components/CompareScreen.tsx`):** Explicitly checks whether every detected moment falls inside the shared trim overlap (`excludedMoments`); when a clip's trim cuts off an event, hides **`Show me the difference`**, names the missing moment, and offers **`Adjust trim`** and **`Inspect clips separately`** instead of promising a replay that cannot show the evidence.
+- **Wrist-vs-Ball Clarity & Honest Sample Labeling:** Standardized copy on **`Highest point of the tossing hand`** (replacing `"Toss peak"`) and labeled demo serves **`Sample player`** and **`Zarina Diyas · Temporary reference · Wimbledon 2017`** (never calling the sample `"Your serve"`).
+
+### Documented (Alexander Zverev Footage Audit)
+- Audited Wikimedia Commons (0 videos across all 13 yearly Zverev categories and full-text video search) and open-license repositories; documented exactly what is missing to replace temporary reference Zarina Diyas with a verified, openly licensed normal-speed Alexander Zverev first-serve clip in `REVIEW.md` and `public/samples/ATTRIBUTION.md`.
+
+---
+
 ## [0.5.0-m1.8] — Milestone 1.8: Synchronized Serve Comparison With Zarina Diyas (Pending Founder Approval)
 
 ### Added

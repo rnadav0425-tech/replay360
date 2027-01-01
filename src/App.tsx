@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { runServeAnalysisPipeline } from './analysis/pipeline';
-import { applyUserEventOverride } from './analysis/serveTimingDetector';
+import {
+  buildDemoSettingsFingerprint,
+  computeBufferSha256Hex,
+  loadValidatedPrecomputedDemo,
+  PRECOMPUTED_DEMO_SCHEMA_VERSION,
+  PRO_REFERENCE_CLIP_URL,
+  SAMPLE_PLAYER_CLIP_URL,
+  type PrecomputedDemoBundle,
+} from './analysis/precomputedDemo';
+import { applyUserEventOverride, DETECTOR_VERSION } from './analysis/serveTimingDetector';
 import { CompareScreen } from './components/CompareScreen';
 import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
 import { ReviewScreen } from './components/ReviewScreen';
@@ -12,6 +21,7 @@ import {
   StartScreen,
 } from './components/StartScreen';
 import { TopNav } from './components/TopNav';
+import { POSE_MODEL_SHA256 } from './pose/poseEngine';
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
 import { captureLocalFrameThumbnail } from './video/frameExtractor';
 import { loadLocalVideoMetadata } from './video/videoLoader';
@@ -31,6 +41,13 @@ const DEFAULT_CONTEXT: AthleteContext = {
   blindValidationMode: false,
 };
 
+interface ReferenceComparisonState {
+  video: VideoMetadata;
+  analysis: ServeTimingAnalysis;
+  /** Strictly separates pre-analyzed demo data from live on-device analyses so demo results are never reused for athlete uploads. */
+  source: 'precomputed_demo' | 'live_on_device';
+}
+
 export function App() {
   const [screen, setScreen] = useState<AppScreen>('start');
   const [startGuideOpen, setStartGuideOpen] = useState(false);
@@ -40,18 +57,19 @@ export function App() {
   const [analysis, setAnalysis] = useState<ServeTimingAnalysis | null>(null);
 
   const [isLoadingVideo, setIsLoadingVideo] = useState(false);
-  const [isLoadingSample, setIsLoadingSample] = useState(false);
+  const [isLoadingComparisonDemo, setIsLoadingComparisonDemo] = useState(false);
+  const [demoLoadingText, setDemoLoadingText] = useState<string | null>(null);
+  const [isDemoComparison, setIsDemoComparison] = useState(false);
+  const [isPrecomputedDemo, setIsPrecomputedDemo] = useState(false);
+  const [isRerunningDemo, setIsRerunningDemo] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
-  // On-device analyzed reference serve (Zarina Diyas) cached in memory for the current tab session
-  const [referenceComparison, setReferenceComparison] = useState<{
-    video: VideoMetadata;
-    analysis: ServeTimingAnalysis;
-  } | null>(null);
+  const [referenceComparison, setReferenceComparison] =
+    useState<ReferenceComparisonState | null>(null);
   const [isPreparingComparison, setIsPreparingComparison] = useState(false);
   const [comparisonProgressText, setComparisonProgressText] = useState<string | null>(null);
   const [comparisonError, setComparisonError] = useState<string | null>(null);
@@ -93,10 +111,14 @@ export function App() {
     setProgress(null);
     setAnalysisError(null);
     setUploadError(null);
+    setIsDemoComparison(false);
+    setIsPrecomputedDemo(false);
+    setIsLoadingComparisonDemo(false);
+    setDemoLoadingText(null);
+    setIsRerunningDemo(false);
     setIsPreparingComparison(false);
     setComparisonProgressText(null);
     setComparisonError(null);
-    setIsLoadingSample(false);
     setStartGuideOpen(openGuide);
     setScreen('start');
   }, []);
@@ -111,6 +133,8 @@ export function App() {
       setIsAnalyzing(true);
       setAnalysisError(null);
       setAnalysis(null);
+      setIsDemoComparison(false);
+      setIsPrecomputedDemo(false);
       setProgress({
         stage: 'loading_model',
         fraction: 0.03,
@@ -163,11 +187,15 @@ export function App() {
     const loadToken = ++activeRunIdRef.current;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
     setIsAnalyzing(false);
     setProgress(null);
     setAnalysisError(null);
     setAnalysis(null);
     setUploadError(null);
+    setIsDemoComparison(false);
+    setIsPrecomputedDemo(false);
     setStartGuideOpen(false);
     setIsLoadingVideo(true);
 
@@ -207,74 +235,227 @@ export function App() {
   }, []);
 
   /**
-   * Loads the cleared sample serve clip as a real File and sends it through the exact same
-   * on-device metadata loader + MediaPipe pose analysis pipeline as a user-selected video.
+   * One-click "Try a comparison" demo pairing the cleared side-view practice clip ("Sample player")
+   * with the temporary professional reference clip ("Zarina Diyas").
+   * Uses validated precomputed-demo.json ONLY for the demo (auto-invalidating on any video, model,
+   * detector, or settings mismatch), and supports live re-analysis via "Run analysis again".
    */
-  const handleTrySampleServe = useCallback(async () => {
+  const handleTryComparisonDemo = useCallback(async (forceLiveReanalysis: boolean = false) => {
     const loadToken = ++activeRunIdRef.current;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    compareAbortRef.current?.abort();
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
+
     setIsAnalyzing(false);
     setProgress(null);
     setAnalysisError(null);
-    setAnalysis(null);
     setUploadError(null);
     setStartGuideOpen(false);
-    setIsLoadingSample(true);
+    if (forceLiveReanalysis) {
+      setIsRerunningDemo(true);
+    } else {
+      setIsLoadingComparisonDemo(true);
+    }
+    setDemoLoadingText('Loading demo serves...');
 
     try {
-      const response = await fetch(SAMPLE_SERVE_URL);
-      if (!response.ok) {
-        throw new Error(`Could not load the sample serve clip (HTTP ${response.status}).`);
+      const [sampleResp, proResp] = await Promise.all([
+        fetch(SAMPLE_PLAYER_CLIP_URL, { signal: controller.signal }),
+        fetch(PRO_REFERENCE_CLIP_URL, { signal: controller.signal }),
+      ]);
+      if (!sampleResp.ok) {
+        throw new Error(`Could not load sample clip (HTTP ${sampleResp.status}).`);
       }
-      const blob = await response.blob();
-      const sampleFile = new File([blob], 'pro-serve-zarina-diyas-wimbledon.mp4', {
-        type: blob.type || 'video/mp4',
+      if (!proResp.ok) {
+        throw new Error(`Could not load reference clip (HTTP ${proResp.status}).`);
+      }
+
+      const [sampleBytes, proBytes] = await Promise.all([
+        sampleResp.arrayBuffer(),
+        proResp.arrayBuffer(),
+      ]);
+
+      const sampleFile = new File([sampleBytes], 'sample-serve-side-view.mp4', {
+        type: 'video/mp4',
+      });
+      const proFile = new File([proBytes], 'pro-serve-zarina-diyas-wimbledon.mp4', {
+        type: 'video/mp4',
       });
 
-      const baseMeta = await loadLocalVideoMetadata(sampleFile);
-      if (activeRunIdRef.current !== loadToken) {
-        releaseVideoObjectUrl(baseMeta.objectUrl);
+      const [baseSampleMeta, baseProMeta] = await Promise.all([
+        loadLocalVideoMetadata(sampleFile),
+        loadLocalVideoMetadata(proFile),
+      ]);
+
+      if (controller.signal.aborted || activeRunIdRef.current !== loadToken) {
+        releaseVideoObjectUrl(baseSampleMeta.objectUrl);
+        releaseVideoObjectUrl(baseProMeta.objectUrl);
         return;
       }
 
-      const metadata: VideoMetadata = {
-        ...baseMeta,
+      const sampleMeta: VideoMetadata = {
+        ...baseSampleMeta,
+        isBundledSample: true,
+        samplePlayerName: 'Sample player',
+      };
+      const proMeta: VideoMetadata = {
+        ...baseProMeta,
         isBundledSample: true,
         samplePlayerName: FEATURED_PLAYER_NAME,
         sampleAttribution: SAMPLE_SERVE_ATTRIBUTION,
       };
-      const nextTrim: TrimWindow = {
-        startSec: 0,
-        endSec: metadata.durationSec,
-      };
+      const sampleTrim: TrimWindow = { startSec: 0, endSec: sampleMeta.durationSec };
+      const proTrim: TrimWindow = { startSec: 0, endSec: proMeta.durationSec };
+
+      let sampleAnalysisResult: ServeTimingAnalysis | null = null;
+      let proAnalysisResult: ServeTimingAnalysis | null = null;
+      let usedPrecomputed = false;
+
+      if (!forceLiveReanalysis) {
+        const validated = await loadValidatedPrecomputedDemo({
+          sampleBytes,
+          proBytes,
+          sampleTrim,
+          sampleHand: 'right',
+          proTrim,
+          proHand: 'right',
+          signal: controller.signal,
+        });
+        if (validated) {
+          sampleAnalysisResult = validated.sampleAnalysis;
+          proAnalysisResult = validated.proAnalysis;
+          usedPrecomputed = true;
+        }
+      }
+
+      if (!sampleAnalysisResult || !proAnalysisResult) {
+        setDemoLoadingText('Analyzing Sample player on your device...');
+        sampleAnalysisResult = await runServeAnalysisPipeline({
+          video: sampleMeta,
+          trimWindow: sampleTrim,
+          dominantHand: 'right',
+          signal: controller.signal,
+          onProgress: (p) => {
+            if (!controller.signal.aborted && activeRunIdRef.current === loadToken) {
+              setDemoLoadingText(
+                p.currentFrame > 0
+                  ? `Analyzing Sample player (${p.currentFrame} frames)...`
+                  : 'Analyzing Sample player...',
+              );
+            }
+          },
+        });
+
+        if (controller.signal.aborted || activeRunIdRef.current !== loadToken) {
+          releaseVideoObjectUrl(sampleMeta.objectUrl);
+          releaseVideoObjectUrl(proMeta.objectUrl);
+          return;
+        }
+
+        setDemoLoadingText(`Analyzing ${FEATURED_PLAYER_NAME} on your device...`);
+        proAnalysisResult = await runServeAnalysisPipeline({
+          video: proMeta,
+          trimWindow: proTrim,
+          dominantHand: 'right',
+          signal: controller.signal,
+          onProgress: (p) => {
+            if (!controller.signal.aborted && activeRunIdRef.current === loadToken) {
+              setDemoLoadingText(
+                p.currentFrame > 0
+                  ? `Analyzing ${FEATURED_PLAYER_NAME} (${p.currentFrame} frames)...`
+                  : `Analyzing ${FEATURED_PLAYER_NAME}...`,
+              );
+            }
+          },
+        });
+
+        // Optional build-time capture hook used only when explicitly requested via ?captureDemoBundle=1
+        if (
+          typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).get('captureDemoBundle') === '1'
+        ) {
+          const [sampleVideoSha256, proVideoSha256] = await Promise.all([
+            computeBufferSha256Hex(sampleBytes),
+            computeBufferSha256Hex(proBytes),
+          ]);
+          const stripThumbnails = (a: ServeTimingAnalysis): ServeTimingAnalysis => ({
+            ...a,
+            tossWristPeak: { ...a.tossWristPeak, thumbnailDataUrl: null },
+            legExtensionOnset: { ...a.legExtensionOnset, thumbnailDataUrl: null },
+            autoTossWristPeak: { ...a.autoTossWristPeak, thumbnailDataUrl: null },
+            autoLegExtensionOnset: { ...a.autoLegExtensionOnset, thumbnailDataUrl: null },
+          });
+          const captured: PrecomputedDemoBundle = {
+            schemaVersion: PRECOMPUTED_DEMO_SCHEMA_VERSION,
+            generatedAtIso: new Date().toISOString(),
+            detectorVersion: DETECTOR_VERSION,
+            modelSha256: POSE_MODEL_SHA256,
+            sampleVideoSha256,
+            proVideoSha256,
+            settingsFingerprint: buildDemoSettingsFingerprint({
+              sampleTrim,
+              sampleHand: 'right',
+              proTrim,
+              proHand: 'right',
+            }),
+            sampleAnalysis: stripThumbnails(sampleAnalysisResult),
+            proAnalysis: stripThumbnails(proAnalysisResult),
+          };
+          (window as unknown as { __r360CapturedDemoBundle?: PrecomputedDemoBundle }).__r360CapturedDemoBundle =
+            captured;
+        }
+      }
+
+      if (controller.signal.aborted || activeRunIdRef.current !== loadToken) {
+        releaseVideoObjectUrl(sampleMeta.objectUrl);
+        releaseVideoObjectUrl(proMeta.objectUrl);
+        return;
+      }
 
       releaseVideoObjectUrl(currentObjectUrlRef.current);
-      currentObjectUrlRef.current = metadata.objectUrl;
+      currentObjectUrlRef.current = sampleMeta.objectUrl;
+      releaseVideoObjectUrl(refObjectUrlRef.current);
+      refObjectUrlRef.current = proMeta.objectUrl;
 
-      setVideo(metadata);
-      setTrimWindow(nextTrim);
+      setVideo(sampleMeta);
+      setTrimWindow(sampleTrim);
       setAthleteContext({
         dominantHand: 'right',
         movement: 'tennis_serve',
         blindValidationMode: false,
       });
-      setIsLoadingSample(false);
-      setScreen('setup');
-
-      // Run the exact same on-device MediaPipe pipeline immediately
-      await executeAnalysis(metadata, nextTrim, 'right');
+      setAnalysis(sampleAnalysisResult);
+      setReferenceComparison({
+        video: proMeta,
+        analysis: proAnalysisResult,
+        source: usedPrecomputed ? 'precomputed_demo' : 'live_on_device',
+      });
+      setIsDemoComparison(true);
+      setIsPrecomputedDemo(usedPrecomputed);
+      setScreen('compare');
     } catch (err) {
-      if (activeRunIdRef.current !== loadToken) return;
+      if (controller.signal.aborted || activeRunIdRef.current !== loadToken) return;
       const msg =
         err instanceof Error
           ? err.message
-          : 'Could not load the sample serve clip. You can still choose your own video above.';
+          : 'Could not open the comparison example. You can still analyze your own serve.';
       setUploadError(msg);
-      setIsLoadingSample(false);
-      setScreen('start');
+      if (!forceLiveReanalysis) {
+        setScreen('start');
+      }
+    } finally {
+      if (compareAbortRef.current === controller) {
+        compareAbortRef.current = null;
+      }
+      if (activeRunIdRef.current === loadToken) {
+        setIsLoadingComparisonDemo(false);
+        setIsRerunningDemo(false);
+        setDemoLoadingText(null);
+      }
     }
-  }, [executeAnalysis]);
+  }, []);
 
   // Changing trim window or dominant hand after a review invalidates stale results immediately
   const handleChangeTrim = useCallback((next: TrimWindow) => {
@@ -333,12 +514,18 @@ export function App() {
     setComparisonProgressText(null);
   }, []);
 
+  /**
+   * Opens synchronized comparison for an athlete's OWN uploaded serve.
+   * NEVER reuses precomputed demo results—always requires a live on-device analysis of the
+   * reference clip in this session.
+   */
   const handleCompareWithPro = useCallback(async () => {
     if (!video || !analysis || video.isBundledSample) return;
 
-    // If Zarina Diyas was already analyzed on-device in this tab session, jump straight to Compare
-    if (referenceComparison) {
+    if (referenceComparison && referenceComparison.source === 'live_on_device') {
       setComparisonError(null);
+      setIsDemoComparison(false);
+      setIsPrecomputedDemo(false);
       setScreen('compare');
       return;
     }
@@ -399,7 +586,13 @@ export function App() {
 
       releaseVideoObjectUrl(refObjectUrlRef.current);
       refObjectUrlRef.current = refMeta.objectUrl;
-      setReferenceComparison({ video: refMeta, analysis: refResult });
+      setReferenceComparison({
+        video: refMeta,
+        analysis: refResult,
+        source: 'live_on_device',
+      });
+      setIsDemoComparison(false);
+      setIsPrecomputedDemo(false);
       setScreen('compare');
     } catch (err) {
       if (controller.signal.aborted || activeRunIdRef.current !== sessionRunId) return;
@@ -445,9 +638,7 @@ export function App() {
     [analysis, video, referenceComparison, isAnalyzing, isPreparingComparison],
   );
 
-  const hasComparisonReady = Boolean(
-    video && !video.isBundledSample && analysis && referenceComparison,
-  );
+  const hasComparisonReady = Boolean(video && analysis && referenceComparison);
 
   return (
     <div className="app-shell">
@@ -463,11 +654,14 @@ export function App() {
         <StartScreen
           key={startGuideOpen ? 'start-guide-open' : 'start-default'}
           isLoadingVideo={isLoadingVideo}
-          isLoadingSample={isLoadingSample}
+          isLoadingComparison={isLoadingComparisonDemo}
+          comparisonLoadingText={demoLoadingText}
           errorMessage={uploadError}
           defaultGuideOpen={startGuideOpen}
           onSelectFile={handleSelectFile}
-          onTrySampleServe={handleTrySampleServe}
+          onTryComparisonDemo={() => {
+            void handleTryComparisonDemo(false);
+          }}
           onDismissError={() => setUploadError(null)}
         />
       )}
@@ -520,8 +714,22 @@ export function App() {
           referenceVideo={referenceComparison.video}
           referenceAnalysis={referenceComparison.analysis}
           referencePlayerName={FEATURED_PLAYER_NAME}
+          isDemoComparison={isDemoComparison}
+          isPrecomputedDemo={isDemoComparison && isPrecomputedDemo}
+          isRerunningDemo={isRerunningDemo}
+          rerunDemoProgressText={demoLoadingText}
+          onRerunDemoLive={
+            isDemoComparison
+              ? () => {
+                  void handleTryComparisonDemo(true);
+                }
+              : undefined
+          }
           onOverrideUserEvent={handleOverrideEvent}
-          onBackToReview={() => setScreen('review')}
+          onAdjustTrim={isDemoComparison ? undefined : () => setScreen('setup')}
+          onInspectSeparately={() => setScreen('review')}
+          onBackToReview={() => setScreen(isDemoComparison ? 'start' : 'review')}
+          onAnalyzeOwnServe={() => clearCurrentSession(false)}
         />
       )}
 

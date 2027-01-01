@@ -4,6 +4,12 @@ import type {
   ServeTimingAnalysis,
 } from '../types/analysis';
 
+export interface ExcludedComparisonMoment {
+  player: 'subject' | 'reference';
+  moment: 'toss_peak' | 'leg_extension';
+  timestampSec: number;
+}
+
 export interface ComparisonSyncPlan {
   anchor: ComparisonSyncAnchor;
   canSync: boolean;
@@ -20,27 +26,44 @@ export interface ComparisonSyncPlan {
   /** Position of each player's non-anchor event relative to r = 0, when detected */
   userSecondaryRelSec: number | null;
   refSecondaryRelSec: number | null;
-  /** Focused slow-motion replay window around both serves' toss->knee sequence */
+  /** Any detected moment that falls outside [sharedMinRelSec, sharedMaxRelSec] due to clip trims */
+  excludedMoments: ExcludedComparisonMoment[];
+  /** True only when sync works AND every detected toss/knee moment appears inside the shared window */
+  evidenceCompleteInSharedWindow: boolean;
+  /** Focused quarter-speed replay window around both serves' tossing-hand -> knee sequence */
   evidenceWindowRel: { startRelSec: number; endRelSec: number } | null;
-  /** Whether the user's anchor or secondary moment came from a manual user correction */
+  /** Whether the subject's anchor or secondary moment came from a manual user correction */
   userAnchorIsManual: boolean;
   userSecondaryIsManual: boolean;
 }
 
 export interface ComparisonInsight {
-  status: 'measurable_difference' | 'too_close_to_tell' | 'missing_user_event' | 'missing_ref_event';
+  status:
+    | 'measurable_difference'
+    | 'too_close_to_tell'
+    | 'trimmed_out_of_shared_window'
+    | 'missing_user_event'
+    | 'missing_ref_event';
   sentence: string;
+  whatToLookFor: string;
   clickable: boolean;
   evidenceWindowRel: { startRelSec: number; endRelSec: number } | null;
+  excludedMoments: ExcludedComparisonMoment[];
   nextStep: string;
   neutralReminder: string;
-  /** Signed difference in ms: userDeltaMs - refDeltaMs (negative = user knees open sooner after toss) */
+  /** Signed difference in ms: userDeltaMs - refDeltaMs (negative = subject knees open sooner) */
   diffMs: number | null;
   userDeltaMs: number | null;
   refDeltaMs: number | null;
   distinguishableThresholdMs: number;
   usesUserCorrection: boolean;
   missingUserMoments: Array<'toss_peak' | 'leg_extension'>;
+}
+
+export interface ComparisonInsightOptions {
+  referenceName?: string;
+  /** True ONLY when pairing the bundled Sample player clip with the pro reference clip. */
+  isDemoComparison?: boolean;
 }
 
 function getEventForAnchor(
@@ -62,10 +85,16 @@ function formatPossessive(name: string): string {
   return name.endsWith('s') ? `${name}’` : `${name}’s`;
 }
 
+function describeMomentLabel(moment: 'toss_peak' | 'leg_extension'): string {
+  return moment === 'toss_peak'
+    ? 'highest point of the tossing hand'
+    : 'knees beginning to straighten';
+}
+
 /**
- * Computes a pure time-shift synchronization plan between an athlete's serve and a reference serve.
- * Preserves each player's real rhythm (1:1 time mapping, zero time-stretching) and restricts
- * playback strictly to the time window shared by both trimmed clips.
+ * Computes a pure time-shift synchronization plan between a subject serve and a reference serve.
+ * Preserves each player's real rhythm (1:1 time mapping, zero time-stretching), restricts
+ * playback strictly to the shared trim overlap, and flags any moment cut outside that overlap.
  */
 export function computeComparisonSyncPlan(
   userAnalysis: ServeTimingAnalysis,
@@ -98,6 +127,8 @@ export function computeComparisonSyncPlan(
       sharedDurationSec: 0,
       userSecondaryRelSec: null,
       refSecondaryRelSec: null,
+      excludedMoments: [],
+      evidenceCompleteInSharedWindow: false,
       evidenceWindowRel: null,
       userAnchorIsManual: userAnchorEvent.origin === 'user_adjusted',
       userSecondaryIsManual: userSecondaryEvent.origin === 'user_adjusted',
@@ -112,6 +143,7 @@ export function computeComparisonSyncPlan(
   const sharedMinRelSec = Math.max(userRelStart, refRelStart);
   const sharedMaxRelSec = Math.min(userRelEnd, refRelEnd);
   const sharedDurationSec = Math.max(0, sharedMaxRelSec - sharedMinRelSec);
+  const canSync = sharedDurationSec > 0.05;
 
   const userSecondaryRelSec =
     userSecondaryEvent.detected && userSecondaryEvent.timestampSec !== null
@@ -122,13 +154,49 @@ export function computeComparisonSyncPlan(
       ? refSecondaryEvent.timestampSec - refAnchorSec
       : null;
 
+  // Verify whether EVERY detected event actually falls inside the shared playback window
+  const TOL = 0.015;
+  const excludedMoments: ExcludedComparisonMoment[] = [];
+  const isInsideShared = (rel: number) =>
+    canSync && rel >= sharedMinRelSec - TOL && rel <= sharedMaxRelSec + TOL;
+
+  if (!isInsideShared(0)) {
+    if (userRelStart > TOL || userRelEnd < -TOL) {
+      excludedMoments.push({ player: 'subject', moment: anchor, timestampSec: userAnchorSec });
+    }
+    if (refRelStart > TOL || refRelEnd < -TOL) {
+      excludedMoments.push({ player: 'reference', moment: anchor, timestampSec: refAnchorSec });
+    }
+  }
+  if (userSecondaryRelSec !== null && userSecondaryEvent.timestampSec !== null) {
+    if (!isInsideShared(userSecondaryRelSec)) {
+      excludedMoments.push({
+        player: 'subject',
+        moment: secondaryKey,
+        timestampSec: userSecondaryEvent.timestampSec,
+      });
+    }
+  }
+  if (refSecondaryRelSec !== null && refSecondaryEvent.timestampSec !== null) {
+    if (!isInsideShared(refSecondaryRelSec)) {
+      excludedMoments.push({
+        player: 'reference',
+        moment: secondaryKey,
+        timestampSec: refSecondaryEvent.timestampSec,
+      });
+    }
+  }
+
+  const evidenceCompleteInSharedWindow =
+    canSync &&
+    excludedMoments.length === 0 &&
+    userSecondaryRelSec !== null &&
+    refSecondaryRelSec !== null;
+
   let evidenceWindowRel: { startRelSec: number; endRelSec: number } | null = null;
-  if (sharedDurationSec > 0.05) {
-    const relevantPoints = [0];
-    if (userSecondaryRelSec !== null) relevantPoints.push(userSecondaryRelSec);
-    if (refSecondaryRelSec !== null) relevantPoints.push(refSecondaryRelSec);
-    const earliest = Math.min(...relevantPoints);
-    const latest = Math.max(...relevantPoints);
+  if (evidenceCompleteInSharedWindow && userSecondaryRelSec !== null && refSecondaryRelSec !== null) {
+    const earliest = Math.min(0, userSecondaryRelSec, refSecondaryRelSec);
+    const latest = Math.max(0, userSecondaryRelSec, refSecondaryRelSec);
     const startRelSec = clamp(earliest - 0.18, sharedMinRelSec, sharedMaxRelSec);
     const endRelSec = clamp(latest + 0.24, startRelSec, sharedMaxRelSec);
     if (endRelSec - startRelSec >= 0.05) {
@@ -140,7 +208,7 @@ export function computeComparisonSyncPlan(
 
   return {
     anchor,
-    canSync: sharedDurationSec > 0.05,
+    canSync,
     missingUserAnchor: false,
     missingRefAnchor: false,
     userAnchorSec,
@@ -151,6 +219,8 @@ export function computeComparisonSyncPlan(
     sharedDurationSec,
     userSecondaryRelSec,
     refSecondaryRelSec,
+    excludedMoments,
+    evidenceCompleteInSharedWindow,
     evidenceWindowRel,
     userAnchorIsManual: userAnchorEvent.origin === 'user_adjusted',
     userSecondaryIsManual: userSecondaryEvent.origin === 'user_adjusted',
@@ -201,19 +271,30 @@ export function computeComparisonResolutionThresholdMs(
 }
 
 /**
- * Produces one plain-English measurable difference sentence + one grounded next step
- * strictly supported by the actual timestamps in both clips. Never invents a comparison
- * when either event is missing, never calls a difference from one pro a mistake, and
- * never generates a technique score.
+ * Produces one plain-English observation, a visual "What to look for" cue, and one practical
+ * 3-serve repeatability check strictly grounded in the measured timing from both clips.
+ * Never promises a replay if a trim excludes an event, never invents a comparison when a moment
+ * is missing, never calls a sample "Your serve", and never frames a difference from one pro as a fault.
  */
 export function buildComparisonInsight(
   userAnalysis: ServeTimingAnalysis,
   referenceAnalysis: ServeTimingAnalysis,
   syncPlan: ComparisonSyncPlan,
-  referenceName: string = 'Zarina Diyas',
+  referenceNameOrOptions: string | ComparisonInsightOptions = 'Zarina Diyas',
 ): ComparisonInsight {
+  const opts: ComparisonInsightOptions =
+    typeof referenceNameOrOptions === 'string'
+      ? { referenceName: referenceNameOrOptions, isDemoComparison: false }
+      : referenceNameOrOptions;
+  const referenceName = opts.referenceName ?? 'Zarina Diyas';
+  const isDemo = Boolean(opts.isDemoComparison);
+
+  const subjectPossessive = isDemo ? 'Sample player’s' : 'your';
+  const subjectPossessiveCap = isDemo ? 'Sample player’s' : 'Your';
+  const refPossessive = formatPossessive(referenceName);
+
   const neutralReminder =
-    'A difference from one tour player on one serve is not a mistake—every server has their own rhythm.';
+    'A difference from one tour player on one serve is not a technique fault or an ideal timing target—every server has their own rhythm.';
   const distinguishableThresholdMs = computeComparisonResolutionThresholdMs(
     userAnalysis,
     referenceAnalysis,
@@ -237,17 +318,20 @@ export function buildComparisonInsight(
   if (missingUserMoments.length > 0) {
     const missingText =
       missingUserMoments.length === 2
-        ? 'neither your tossing-hand peak nor your knee straightening could be verified automatically'
+        ? `neither the highest point of ${subjectPossessive} tossing hand nor knee straightening could be verified automatically`
         : missingUserMoments[0] === 'toss_peak'
-          ? 'your tossing-hand peak couldn’t be verified automatically'
-          : 'your knee straightening couldn’t be verified automatically';
+          ? `the highest point of ${subjectPossessive} tossing hand couldn’t be verified automatically`
+          : `${subjectPossessive} knees beginning to straighten couldn’t be verified automatically`;
     return {
       status: 'missing_user_event',
-      sentence: `No timing difference was calculated because ${missingText}. Mark the moment manually on your video to compare.`,
+      sentence: `No timing difference was calculated because ${missingText}. Mark the moment manually to compare.`,
+      whatToLookFor:
+        'Scrub the clip frame by frame to find the exact frame where the missing movement happens, then mark it manually.',
       clickable: false,
       evidenceWindowRel: null,
+      excludedMoments: [],
       nextStep:
-        'Use “Mark manually” on your video to set the missing moment yourself, or film from a clear side view showing your full body from shoes to tossing hand.',
+        'Use the manual marker below to set the missing moment yourself, or record three serves from a clear side view showing shoes to tossing hand.',
       neutralReminder,
       diffMs: null,
       userDeltaMs: null,
@@ -274,10 +358,12 @@ export function buildComparisonInsight(
   ) {
     return {
       status: 'missing_ref_event',
-      sentence: `Timing comparison is unavailable because a reference moment couldn’t be verified in ${formatPossessive(referenceName)} clip.`,
+      sentence: `Timing comparison is unavailable because a reference moment couldn’t be verified in ${refPossessive} clip.`,
+      whatToLookFor: 'Inspect each clip individually to review the visible moments.',
       clickable: false,
       evidenceWindowRel: null,
-      nextStep: 'Return to your single-serve review to inspect your own serve directly.',
+      excludedMoments: [],
+      nextStep: 'Inspect the clips separately or upload another serve to compare.',
       neutralReminder,
       diffMs: null,
       userDeltaMs: Math.round(
@@ -301,17 +387,52 @@ export function buildComparisonInsight(
       1000,
   );
   const diffMs = userDeltaMs - refDeltaMs;
+
+  // Guard: If either clip's trim cuts a detected moment out of the shared overlap window,
+  // explain WHICH moment is missing and refuse to promise a replay that cannot show the evidence.
+  if (!syncPlan.evidenceCompleteInSharedWindow && syncPlan.excludedMoments.length > 0) {
+    const excludedList = syncPlan.excludedMoments
+      .map((m) => {
+        const who = m.player === 'subject' ? subjectPossessive : refPossessive;
+        return `${who} ${describeMomentLabel(m.moment)} (${m.timestampSec.toFixed(2)}s)`;
+      })
+      .join(' and ');
+
+    return {
+      status: 'trimmed_out_of_shared_window',
+      sentence: `The shared playback window cuts off ${excludedList}, so a synced replay can’t show both moments together.`,
+      whatToLookFor:
+        'Widen the trim around the serve so both clips include footage before the tossing hand peaks and after the knees straighten, or inspect the clips separately.',
+      clickable: false,
+      evidenceWindowRel: null,
+      excludedMoments: syncPlan.excludedMoments,
+      nextStep: isDemo
+        ? 'Switch sync points or inspect each serve separately to view the cut-off moment.'
+        : 'Widen your clip trim by ~0.5 seconds on both sides, or inspect your serve separately.',
+      neutralReminder,
+      diffMs,
+      userDeltaMs,
+      refDeltaMs,
+      distinguishableThresholdMs,
+      usesUserCorrection,
+      missingUserMoments: [],
+    };
+  }
+
   const manualTag = usesUserCorrection ? ' (using your manual marker)' : '';
 
   if (Math.abs(diffMs) <= distinguishableThresholdMs) {
     return {
       status: 'too_close_to_tell',
-      sentence: `The timing between your tossing hand and knee straightening is too close to distinguish from ${formatPossessive(referenceName)} serve at these frame rates${manualTag}.`,
-      clickable: syncPlan.canSync && syncPlan.evidenceWindowRel !== null,
+      sentence: `The timing between the highest point of the tossing hand and knee straightening is too close to distinguish from ${refPossessive} serve at these frame rates${manualTag}.`,
+      whatToLookFor:
+        'Watch both players’ tossing wrists reach their highest point together, then see how closely their knees begin straightening.',
+      clickable: syncPlan.evidenceCompleteInSharedWindow && syncPlan.evidenceWindowRel !== null,
       evidenceWindowRel: syncPlan.evidenceWindowRel,
-      nextStep: usesUserCorrection
-        ? 'Record three more serves from a clear side view at 60 fps to check whether this rhythm repeats automatically.'
-        : 'Record three more serves from this same angle (60 fps if available) and check whether the same timing repeats.',
+      excludedMoments: [],
+      nextStep: isDemo
+        ? 'Upload three of your own serves from a steady side view (60 fps if available) to see how consistent your own timing is.'
+        : 'Record three more serves from this same side angle (60 fps if available) and check whether the same timing repeats.',
       neutralReminder,
       diffMs,
       userDeltaMs,
@@ -326,23 +447,32 @@ export function buildComparisonInsight(
   let sentence: string;
   if (userDeltaMs >= 0 && refDeltaMs >= 0) {
     const direction = diffMs < 0 ? 'sooner' : 'later';
-    sentence = `After your tossing hand reached its highest point, your knees started straightening about ${absSecText} seconds ${direction} than in this example${manualTag}.`;
+    sentence = `After ${subjectPossessive} tossing hand reached its highest point, ${subjectPossessive} knees started straightening about ${absSecText} seconds ${direction} than in ${refPossessive} serve${manualTag}.`;
   } else if (userDeltaMs < 0 && refDeltaMs >= 0) {
-    sentence = `Your knees started straightening before your tossing hand peaked—about ${absSecText} seconds earlier relative to the toss than in this example${manualTag}.`;
+    sentence = `${subjectPossessiveCap} knees started straightening before the highest point of the tossing hand—about ${absSecText} seconds earlier relative to the toss than in ${refPossessive} serve${manualTag}.`;
   } else {
     const direction = diffMs < 0 ? 'sooner' : 'later';
-    sentence = `Relative to the tossing-hand peak, your knees started straightening about ${absSecText} seconds ${direction} than in this example${manualTag}.`;
+    sentence = `Relative to the highest point of the tossing hand, ${subjectPossessive} knees started straightening about ${absSecText} seconds ${direction} than in ${refPossessive} serve${manualTag}.`;
   }
 
-  const nextStep = usesUserCorrection
-    ? 'This comparison uses your manual marker—record three more serves from this same side angle and check whether the same timing repeats.'
-    : 'Record three more serves from this same angle and check whether the same timing repeats.';
+  const whatToLookFor =
+    diffMs < 0
+      ? `Watch both tossing wrists peak together at 0.00s, then look at ${subjectPossessive} knees—they begin opening while ${referenceName} is still loading in her knee bend.`
+      : `Watch both tossing wrists peak together at 0.00s, then look at ${refPossessive} knees—they begin opening while ${subjectPossessive} legs are still bent.`;
+
+  const nextStep = isDemo
+    ? 'Ready to check your own serve? Film three consecutive serves from a clear side view and check whether the same timing repeats across all three.'
+    : usesUserCorrection
+      ? 'This comparison uses your manual marker—record three more serves from this same side angle with your full body clear to check whether the same timing repeats.'
+      : 'Record three more serves from this same side angle and check whether the same timing between your highest tossing hand and knee straightening repeats across all three.';
 
   return {
     status: 'measurable_difference',
     sentence,
-    clickable: syncPlan.canSync && syncPlan.evidenceWindowRel !== null,
+    whatToLookFor,
+    clickable: syncPlan.evidenceCompleteInSharedWindow && syncPlan.evidenceWindowRel !== null,
     evidenceWindowRel: syncPlan.evidenceWindowRel,
+    excludedMoments: [],
     nextStep,
     neutralReminder,
     diffMs,

@@ -126,29 +126,28 @@ function makeFullServeAnalysis(): ServeTimingAnalysis {
 }
 
 describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
-  it('StartScreen keeps Choose video primary, Record secondary, and exposes Watch Zarina Diyas serve beside playable preview', () => {
-    const onTrySampleServe = vi.fn();
+  it('StartScreen exposes one obvious Try a comparison action alongside Analyze my serve and dual playable preview', () => {
+    const onTryComparisonDemo = vi.fn();
     render(
       <StartScreen
         isLoadingVideo={false}
         errorMessage={null}
         onSelectFile={vi.fn()}
-        onTrySampleServe={onTrySampleServe}
+        onTryComparisonDemo={onTryComparisonDemo}
         onDismissError={vi.fn()}
       />,
     );
 
-    expect(screen.getByRole('button', { name: /Choose video/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Record/i })).toBeInTheDocument();
-    const watchProBtn = screen.getByRole('button', { name: /Watch Zarina Diyas serve/i });
-    expect(watchProBtn).toBeInTheDocument();
-    expect(document.getElementById('sample-serve-preview-video')).toBeInTheDocument();
-    // Should not show internal technical detector jargon on the featured demo card
-    expect(screen.queryByText(/no hardcoded timestamps/i)).not.toBeInTheDocument();
+    const tryComparisonButtons = screen.getAllByRole('button', { name: /Try a comparison/i });
+    expect(tryComparisonButtons).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Analyze my serve/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Record on this device/i })).toBeInTheDocument();
+    expect(document.getElementById('start-preview-sample-video')).toBeInTheDocument();
+    expect(document.getElementById('start-preview-pro-video')).toBeInTheDocument();
     expect(screen.getByText(/not an endorsement/i)).toBeInTheDocument();
 
-    fireEvent.click(watchProBtn);
-    expect(onTrySampleServe).toHaveBeenCalledTimes(1);
+    fireEvent.click(tryComparisonButtons[0]);
+    expect(onTryComparisonDemo).toHaveBeenCalledTimes(1);
   });
 
   it('ReviewScreen explains a featured pro serve neutrally without claiming one pro timing is ideal for everyone', () => {
@@ -516,15 +515,13 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     pauseSpy.mockRestore();
   });
 
-  it('CompareScreen renders Your serve and Zarina Diyas with shared playback controls, sync modes, clickable insight, and grounded next step', () => {
+  it('CompareScreen starts at 1x normal speed, uses Highest point of the tossing hand, and Show me the difference replays at 0.25x', () => {
     const userServe = makeFullServeAnalysis(); // ~0.34s leg after toss
-    // Build a slower-rhythm reference serve (~0.62s leg after toss) so there is a clear measurable difference
     const refServe = applyUserEventOverride(
       applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
       'leg_extension',
       1.52,
     );
-    // Keep reference events as auto for this test
     refServe.tossWristPeak.origin = 'auto';
     refServe.legExtensionOnset.origin = 'auto';
 
@@ -548,36 +545,135 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
       />,
     );
 
-    expect(screen.getByText('Your serve')).toBeInTheDocument();
-    expect(screen.getByText('Zarina Diyas')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Sync at tossing hand/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Sync at knees/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^1x$/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^0\.5x$/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^0\.25x$/i })).toBeInTheDocument();
-
-    // Clickable measurable difference sentence + grounded next step (not calling difference a mistake)
-    const insightBtn = document.getElementById('btn-compare-insight')!;
-    expect(insightBtn).toBeInTheDocument();
-    expect(insightBtn.textContent).toMatch(/sooner than in this example/i);
-    expect(screen.getByText(/Record three more serves/i)).toBeInTheDocument();
-    expect(screen.getByText(/not a mistake/i)).toBeInTheDocument();
-
-    // Clicking the difference sentence sets both videos to 0.25x slow motion
-    fireEvent.click(insightBtn);
     const uVideo = document.getElementById('compare-video-user') as HTMLVideoElement;
     const rVideo = document.getElementById('compare-video-ref') as HTMLVideoElement;
-    expect(uVideo.playbackRate).toBe(0.25);
-    expect(rVideo.playbackRate).toBe(0.25);
-
-    // Switching speed updates both videos identically (never stretching one video relative to the other)
-    fireEvent.click(screen.getByRole('button', { name: /^1x$/i }));
+    // Starts at 1x normal speed first
     expect(uVideo.playbackRate).toBe(1);
     expect(rVideo.playbackRate).toBe(1);
 
-    // Switching to Sync at knees updates active anchor
-    fireEvent.click(screen.getByRole('button', { name: /Sync at knees/i }));
-    expect(screen.getByRole('button', { name: /Sync at knees/i })).toHaveAttribute('data-active', 'true');
+    expect(screen.getByText('Your serve')).toBeInTheDocument();
+    expect(screen.getByText('Zarina Diyas')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Highest point of the tossing hand/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Knees begin to straighten/i })).toBeInTheDocument();
+
+    // One prominent "Show me the difference" button + What to look for + practical 3-serve check
+    const showDiffBtn = screen.getByRole('button', { name: /Show me the difference/i });
+    expect(showDiffBtn).toBeInTheDocument();
+    expect(screen.getByText(/What to look for:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Record three more serves/i)).toBeInTheDocument();
+    expect(screen.getByText(/not a technique fault/i)).toBeInTheDocument();
+
+    // Clicking "Show me the difference" replays at quarter speed (0.25x)
+    fireEvent.click(showDiffBtn);
+    expect(uVideo.playbackRate).toBe(0.25);
+    expect(rVideo.playbackRate).toBe(0.25);
+
+    // Switching speed updates both videos identically
+    fireEvent.click(screen.getByRole('button', { name: /^0\.5x$/i }));
+    expect(uVideo.playbackRate).toBe(0.5);
+    expect(rVideo.playbackRate).toBe(0.5);
+
+    // Switching to Knees begin to straighten updates active anchor
+    const kneesSyncBtn = screen.getByRole('button', { name: /Knees begin to straighten/i });
+    fireEvent.click(kneesSyncBtn);
+    expect(kneesSyncBtn).toHaveAttribute('data-active', 'true');
+
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
+  });
+
+  it('CompareScreen labels demo mode as Sample player + Pre-analyzed example with Run analysis again and never calls it Your serve', () => {
+    const sampleServe = makeFullServeAnalysis();
+    const refServe = applyUserEventOverride(
+      applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
+      'leg_extension',
+      1.52,
+    );
+    refServe.tossWristPeak.origin = 'auto';
+    refServe.legExtensionOnset.origin = 'auto';
+
+    const onRerunLive = vi.fn();
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    render(
+      <CompareScreen
+        userVideo={{ ...mockVideo, isBundledSample: true, samplePlayerName: 'Sample player' }}
+        userAnalysis={sampleServe}
+        referenceVideo={{
+          ...mockVideo,
+          objectUrl: 'blob:http://localhost/ref-video',
+          isBundledSample: true,
+          samplePlayerName: 'Zarina Diyas',
+        }}
+        referenceAnalysis={refServe}
+        referencePlayerName="Zarina Diyas"
+        isDemoComparison={true}
+        isPrecomputedDemo={true}
+        onRerunDemoLive={onRerunLive}
+        onOverrideUserEvent={vi.fn()}
+        onBackToReview={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Sample player')).toBeInTheDocument();
+    expect(screen.queryByText('Your serve')).not.toBeInTheDocument();
+    expect(screen.getByText(/Pre-analyzed example/i)).toBeInTheDocument();
+
+    const rerunBtn = screen.getByRole('button', { name: /Run analysis again/i });
+    fireEvent.click(rerunBtn);
+    expect(onRerunLive).toHaveBeenCalledTimes(1);
+
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
+  });
+
+  it('CompareScreen explains excluded trimmed moments and offers Adjust trim + Inspect clips separately instead of promising a broken replay', () => {
+    const tightUser = makeFullServeAnalysis();
+    // Clip trim ends right at 1.25s (~0.25s after toss), cutting off Zarina's 1.52s (+0.62s) knee moment!
+    tightUser.trimWindow = { startSec: 0.2, endSec: 1.38 };
+    const refServe = applyUserEventOverride(
+      applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
+      'leg_extension',
+      1.52,
+    );
+    refServe.tossWristPeak.origin = 'auto';
+    refServe.legExtensionOnset.origin = 'auto';
+
+    const onAdjustTrim = vi.fn();
+    const onInspectSeparately = vi.fn();
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    render(
+      <CompareScreen
+        userVideo={mockVideo}
+        userAnalysis={tightUser}
+        referenceVideo={{
+          ...mockVideo,
+          objectUrl: 'blob:http://localhost/ref-video',
+          isBundledSample: true,
+          samplePlayerName: 'Zarina Diyas',
+        }}
+        referenceAnalysis={refServe}
+        referencePlayerName="Zarina Diyas"
+        onOverrideUserEvent={vi.fn()}
+        onAdjustTrim={onAdjustTrim}
+        onInspectSeparately={onInspectSeparately}
+        onBackToReview={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /Show me the difference/i })).not.toBeInTheDocument();
+    expect(document.getElementById('compare-trimmed-out-card')).toBeInTheDocument();
+    expect(screen.getByText(/cuts off Zarina Diyas’ knees beginning to straighten/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Adjust trim/i }));
+    expect(onAdjustTrim).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /Inspect clips separately/i }));
+    expect(onInspectSeparately).toHaveBeenCalledTimes(1);
 
     playSpy.mockRestore();
     pauseSpy.mockRestore();
@@ -607,14 +703,12 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
       />,
     );
 
-    expect(document.getElementById('btn-compare-insight')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show me the difference/i })).not.toBeInTheDocument();
     expect(
-      screen.getByText(/No timing difference was calculated because your knee straightening/i),
+      screen.getByText(/No timing difference was calculated because your knees beginning to straighten/i),
     ).toBeInTheDocument();
-    // Sync at knees is disabled until user marks knees manually
-    expect(screen.getByRole('button', { name: /Sync at knees/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Knees begin to straighten/i })).toBeDisabled();
 
-    // Manual marking controls are immediately accessible
     const markKneesBtn = document.getElementById('btn-compare-mark-knees')!;
     expect(markKneesBtn).toBeInTheDocument();
     fireEvent.click(markKneesBtn);

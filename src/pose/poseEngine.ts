@@ -2,6 +2,9 @@ import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import type { PoseLandmark } from '../types/analysis';
 
 export const POSE_MODEL_NAME = 'MediaPipe Pose Landmarker (Full, Float16)';
+/** Pinned SHA-256 matching scripts/sync-assets.mjs — auto-invalidates pre-analyzed demo if model changes. */
+export const POSE_MODEL_SHA256 =
+  '4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad';
 export const DEFAULT_WASM_BASE_PATH = '/wasm';
 export const DEFAULT_MODEL_ASSET_PATH = '/models/pose_landmarker_full.task';
 

@@ -193,10 +193,10 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
     expect(updatedInsight.status).toBe('measurable_difference');
     expect(updatedInsight.usesUserCorrection).toBe(true);
     expect(updatedInsight.clickable).toBe(true);
-    expect(updatedInsight.sentence).toMatch(/sooner than in this example/i);
+    expect(updatedInsight.sentence).toMatch(/sooner than in Zarina Diyas’ serve/i);
     expect(updatedInsight.sentence).toMatch(/using your manual marker/i);
     expect(updatedInsight.nextStep).toMatch(/record three more serves/i);
-    expect(updatedInsight.neutralReminder).toMatch(/not a mistake/i);
+    expect(updatedInsight.neutralReminder).toMatch(/not a technique fault/i);
   });
 
   it('accounts for different frame rates (60 fps vs 24 fps, and low fps) when deciding if a difference is distinguishable', () => {
@@ -233,8 +233,69 @@ describe('comparisonSync — pure time-shift synchronization and honest differen
     const clearInsight = buildComparisonInsight(fasterUser60fps, ref24fps, clearPlan);
     expect(clearInsight.status).toBe('measurable_difference');
     expect(clearInsight.diffMs!).toBeLessThan(-150);
-    expect(clearInsight.sentence).toMatch(/sooner than in this example/i);
+    expect(clearInsight.sentence).toMatch(/sooner than in Zarina Diyas’ serve/i);
     expect(clearInsight.clickable).toBe(true);
     expect(clearInsight.evidenceWindowRel).not.toBeNull();
+  });
+
+  it('flags excluded moments when either clip trim cuts an event outside the shared replay window instead of promising a broken replay', () => {
+    // User clip ends only 0.40s after tossing hand peak, while Zarina's knees straighten ~0.55s after her tossing hand peak
+    const shortEndUser = makeSyntheticServe({
+      durationSec: 1.92,
+      fps: 25,
+      tossPeakSec: 1.52,
+      kneeTroughSec: 1.78,
+      trimStartSec: 0.0,
+      trimEndSec: 1.92, // only +0.40s after user's 1.52s toss peak
+    });
+    // Ensure user's knee extension is detected inside its own clip
+    const userWithKnees = applyUserEventOverride(shortEndUser, 'leg_extension', 1.84);
+    const ref = makeSyntheticServe({
+      durationSec: 2.54,
+      fps: 24,
+      tossPeakSec: 0.92,
+      kneeTroughSec: 1.42, // ref knees open around ~1.47s (+0.55s after toss -> OUTSIDE user's +0.40s shared window!)
+    });
+
+    const plan = computeComparisonSyncPlan(userWithKnees, ref, 'toss_peak');
+    expect(plan.canSync).toBe(true);
+    expect(plan.evidenceCompleteInSharedWindow).toBe(false);
+    expect(plan.excludedMoments.length).toBeGreaterThan(0);
+    expect(plan.excludedMoments[0].player).toBe('reference');
+    expect(plan.excludedMoments[0].moment).toBe('leg_extension');
+
+    const insight = buildComparisonInsight(userWithKnees, ref, plan, {
+      referenceName: 'Zarina Diyas',
+      isDemoComparison: false,
+    });
+    expect(insight.status).toBe('trimmed_out_of_shared_window');
+    expect(insight.clickable).toBe(false);
+    expect(insight.evidenceWindowRel).toBeNull();
+    expect(insight.sentence).toMatch(/cuts off Zarina Diyas’ knees beginning to straighten/i);
+  });
+
+  it('uses "Sample player" phrasing in demo mode and never calls the sample "Your serve"', () => {
+    const sample = makeSyntheticServe({
+      durationSec: 2.52,
+      fps: 25,
+      tossPeakSec: 1.52,
+      kneeTroughSec: 1.8,
+    });
+    const ref = makeSyntheticServe({
+      durationSec: 2.54,
+      fps: 24,
+      tossPeakSec: 0.92,
+      kneeTroughSec: 1.42,
+    });
+
+    const plan = computeComparisonSyncPlan(sample, ref, 'toss_peak');
+    const demoInsight = buildComparisonInsight(sample, ref, plan, {
+      referenceName: 'Zarina Diyas',
+      isDemoComparison: true,
+    });
+    expect(demoInsight.status).toBe('measurable_difference');
+    expect(demoInsight.sentence).toMatch(/Sample player’s/i);
+    expect(demoInsight.sentence).not.toMatch(/\byour knees\b/i);
+    expect(demoInsight.whatToLookFor).toMatch(/tossing wrists/i);
   });
 });

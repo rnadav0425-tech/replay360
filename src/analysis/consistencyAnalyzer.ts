@@ -2,13 +2,26 @@ import type {
   PracticeServeSlot,
   RecordingSpeedScale,
   ServeResultTag,
+  TrimWindow,
 } from '../types/analysis';
+import {
+  formatRecordingSpeedLabel as formatSpeedLabelShared,
+  getRecordingSpeed,
+  isRealTimeTimingAllowed,
+} from './recordingSpeedPolicy';
+import { getEffectiveSourceFingerprint } from '../video/videoLoader';
+
+export type MovementOrderClassification =
+  | 'knees_after_toss'
+  | 'knees_before_toss'
+  | 'order_unclear';
 
 export interface UsableServeInterval {
   slotIndex: 0 | 1 | 2;
   label: string;
   deltaMs: number;
   localResolutionMs: number;
+  orderClass: MovementOrderClassification;
   isManual: boolean;
   tossRelativeSec: number;
   legRelativeSec: number;
@@ -18,11 +31,17 @@ export interface UsableServeInterval {
 export interface ExcludedServeNote {
   slotIndex: 0 | 1 | 2;
   label: string;
-  reasonKind: 'non_normal_speed' | 'missing_moments';
+  reasonKind:
+    | 'non_normal_speed'
+    | 'missing_moments'
+    | 'duplicate_serve'
+    | 'possible_duplicate';
   recordingSpeed: RecordingSpeedScale;
   explanation: string;
   missingToss: boolean;
   missingLeg: boolean;
+  duplicateOfSlotIndex?: 0 | 1 | 2;
+  duplicateOfLabel?: string;
 }
 
 export interface ConsistencyReport {
@@ -33,10 +52,15 @@ export interface ConsistencyReport {
   medianMs: number | null;
   minMs: number | null;
   maxMs: number | null;
+  /** Spread across >= 2 independent usable serves; ALWAYS null when fewer than 2 serves are usable */
   rangeMs: number | null;
   combinedResolutionMs: number | null;
   /** True when the range across usable serves exceeds the combined frame-sampling resolution */
   distinguishableSpread: boolean;
+  /** True only when at least one serve clearly had knees after toss AND another clearly had knees before toss */
+  orderSwitched: boolean;
+  /** Number of usable serves whose gap falls within its own frame-sampling resolution */
+  unclearOrderCount: number;
   hasAnyManualCorrection: boolean;
   summaryHeadline: string;
   summarySentence: string;
@@ -67,14 +91,7 @@ export function formatServeResultTag(tag: ServeResultTag | null): string {
 }
 
 export function formatRecordingSpeedLabel(speed: RecordingSpeedScale): string {
-  switch (speed) {
-    case 'normal':
-      return 'Normal speed';
-    case 'slow_motion':
-      return 'Already slowed down';
-    case 'unknown':
-      return 'Speed unknown';
-  }
+  return formatSpeedLabelShared(speed);
 }
 
 function computeMedian(values: number[]): number {
@@ -84,20 +101,183 @@ function computeMedian(values: number[]): number {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function describeIntervalSec(ms: number): string {
+function describeIntervalSec(ms: number, resolutionMs = 40): string {
+  if (Math.abs(ms) <= resolutionMs) return 'nearly together (within frame resolution)';
   const abs = (Math.abs(ms) / 1000).toFixed(2);
-  if (Math.abs(ms) < 25) return 'nearly together';
   return ms > 0
     ? `knees ${abs}s after tossing hand`
     : `knees ${abs}s before tossing hand`;
 }
 
 /**
+ * Classifies a single serve's movement order strictly relative to its OWN local frame-sampling
+ * resolution (never a hardcoded 25 ms threshold that mislabels an unresolved 10 ms gap at 40 ms
+ * frame spacing as a confirmed order).
+ */
+export function classifyMovementOrder(
+  deltaMs: number,
+  localResolutionMs: number,
+): MovementOrderClassification {
+  const floor = Math.max(localResolutionMs, 20);
+  if (deltaMs > floor) return 'knees_after_toss';
+  if (deltaMs < -floor) return 'knees_before_toss';
+  return 'order_unclear';
+}
+
+export type DuplicateCheckResult =
+  | { kind: 'distinct' }
+  | { kind: 'duplicate'; reason: string }
+  | { kind: 'possible_duplicate'; reason: string };
+
+/**
+ * Compares two practice slots to prevent the same serve delivery from being counted twice
+ * (e.g., identical file/trim, same file selected through a new objectUrl, or slightly shifted
+ * trim around the same delivery).
+ * - Never flags two different recordings as duplicates just because their measured deltas match
+ *   or because they share a filename.
+ * - Allows a small overlap of empty lead-in or follow-through when two actual deliveries in a
+ *   longer practice recording have clearly separated event timestamps.
+ */
+export function compareSlotsForDuplicateDelivery(
+  earlier: PracticeServeSlot,
+  candidate: PracticeServeSlot,
+): DuplicateCheckResult {
+  const fpA = getEffectiveSourceFingerprint(earlier.video);
+  const fpB = getEffectiveSourceFingerprint(candidate.video);
+  if (fpA !== fpB) {
+    return { kind: 'distinct' };
+  }
+
+  const startDiff = Math.abs(earlier.trimWindow.startSec - candidate.trimWindow.startSec);
+  const endDiff = Math.abs(earlier.trimWindow.endSec - candidate.trimWindow.endSec);
+
+  const tossA = earlier.analysis.tossWristPeak.detected
+    ? earlier.analysis.tossWristPeak.timestampSec
+    : null;
+  const tossB = candidate.analysis.tossWristPeak.detected
+    ? candidate.analysis.tossWristPeak.timestampSec
+    : null;
+  const legA = earlier.analysis.legExtensionOnset.detected
+    ? earlier.analysis.legExtensionOnset.timestampSec
+    : null;
+  const legB = candidate.analysis.legExtensionOnset.detected
+    ? candidate.analysis.legExtensionOnset.timestampSec
+    : null;
+
+  const tossDiff = tossA !== null && tossB !== null ? Math.abs(tossA - tossB) : null;
+  const legDiff = legA !== null && legB !== null ? Math.abs(legA - legB) : null;
+
+  // 1. Exact or near-identical trim on the exact same source recording
+  if (startDiff <= 0.15 && endDiff <= 0.15) {
+    return {
+      kind: 'duplicate',
+      reason: `${candidate.label} uses the same clip and trim window as ${earlier.label}. Choose a different serve or trim a different portion of the recording.`,
+    };
+  }
+
+  // 2. Source-relative event timestamps point to the exact same delivery (even under a shifted trim)
+  const SAME_EVENT_TOL_SEC = 0.35;
+  if (tossDiff !== null && legDiff !== null) {
+    if (tossDiff <= SAME_EVENT_TOL_SEC && legDiff <= SAME_EVENT_TOL_SEC) {
+      return {
+        kind: 'duplicate',
+        reason: `${candidate.label} captures the same serve delivery as ${earlier.label} (both moments match within ${Math.max(tossDiff, legDiff).toFixed(2)}s in the same video). Select a different serve instead.`,
+      };
+    }
+    // Both events exist and are clearly separated in the recording -> genuinely distinct serves
+    // even if empty lead-in / follow-through trims overlap slightly!
+    if (tossDiff >= 0.6 && legDiff >= 0.6) {
+      return { kind: 'distinct' };
+    }
+  } else if (
+    (tossDiff !== null && tossDiff <= 0.25) ||
+    (legDiff !== null && legDiff <= 0.25)
+  ) {
+    return {
+      kind: 'duplicate',
+      reason: `${candidate.label} appears to repeat the same serve motion as ${earlier.label} in this recording. Preview both clips or select an unused section.`,
+    };
+  }
+
+  // 3. Check trim-window overlap fraction when we couldn't clearly separate both events
+  const overlapStart = Math.max(earlier.trimWindow.startSec, candidate.trimWindow.startSec);
+  const overlapEnd = Math.min(earlier.trimWindow.endSec, candidate.trimWindow.endSec);
+  const overlapSec = Math.max(0, overlapEnd - overlapStart);
+  const durA = Math.max(0.05, earlier.trimWindow.endSec - earlier.trimWindow.startSec);
+  const durB = Math.max(0.05, candidate.trimWindow.endSec - candidate.trimWindow.startSec);
+  const overlapRatio = overlapSec / Math.min(durA, durB);
+
+  if (overlapRatio >= 0.55) {
+    return {
+      kind: 'possible_duplicate',
+      reason: `${candidate.label} overlaps heavily with ${earlier.label} in the same recording and Replay 360 couldn’t confirm they are two separate serves. Preview both or re-trim to a different serve.`,
+    };
+  }
+
+  return { kind: 'distinct' };
+}
+
+/**
+ * Suggests the largest unused contiguous window in a shared practice recording so
+ * adding Serve 2 or Serve 3 from Serve 1's video never defaults to the exact same serve.
+ */
+export function suggestUnusedTrimWindow(
+  durationSec: number,
+  usedWindows: TrimWindow[],
+): TrimWindow {
+  if (usedWindows.length === 0 || durationSec <= 0.5) {
+    return { startSec: 0, endSec: durationSec };
+  }
+  const sorted = [...usedWindows]
+    .map((w) => ({
+      startSec: Math.max(0, Math.min(durationSec, w.startSec)),
+      endSec: Math.max(0, Math.min(durationSec, w.endSec)),
+    }))
+    .sort((a, b) => a.startSec - b.startSec);
+
+  const merged: TrimWindow[] = [];
+  for (const w of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && w.startSec <= last.endSec + 0.05) {
+      last.endSec = Math.max(last.endSec, w.endSec);
+    } else {
+      merged.push({ ...w });
+    }
+  }
+
+  const gaps: TrimWindow[] = [];
+  let cursor = 0;
+  for (const w of merged) {
+    if (w.startSec - cursor >= 0.5) {
+      gaps.push({ startSec: cursor, endSec: w.startSec });
+    }
+    cursor = Math.max(cursor, w.endSec);
+  }
+  if (durationSec - cursor >= 0.5) {
+    gaps.push({ startSec: cursor, endSec: durationSec });
+  }
+
+  if (gaps.length === 0) {
+    // Recording has no clean 0.5s unused gap — default to the second half so user sees it needs trimming
+    const mid = Number((durationSec * 0.5).toFixed(2));
+    return { startSec: mid, endSec: Number(durationSec.toFixed(2)) };
+  }
+
+  gaps.sort((a, b) => b.endSec - b.startSec - (a.endSec - a.startSec));
+  const best = gaps[0];
+  return {
+    startSec: Number(best.startSec.toFixed(2)),
+    endSec: Number(best.endSec.toFixed(2)),
+  };
+}
+
+/**
  * Computes a truthful, resolution-aware consistency report across up to 3 practice serves.
- * - Never counts missing moments or non-normal-speed clips as 0 ms.
- * - Excludes slow-motion / unknown-speed recordings from real-world millisecond comparisons.
- * - Distinguishes differences within frame-sampling resolution instead of ranking noise.
- * - Preserves manual correction provenance and never claims causation from result tags.
+ * - Detects and rejects duplicate deliveries (even across different objectUrls or shifted trims).
+ * - Excludes slow-motion / unknown-speed recordings via the shared recordingSpeedPolicy.
+ * - Separates "Did the time gap vary?" from "Did the movement order switch?" using each serve's
+ *   actual local sampling resolution (never a hardcoded 25 ms cutoff).
+ * - Never presents a 0.00s range or calls a player consistent when only 1 distinct serve is usable.
  */
 export function analyzeConsistencySet(
   slots: Array<PracticeServeSlot | null>,
@@ -105,10 +285,41 @@ export function analyzeConsistencySet(
   const filled = slots.filter((s): s is PracticeServeSlot => s !== null);
   const usableIntervals: UsableServeInterval[] = [];
   const excludedServes: ExcludedServeNote[] = [];
+  const acceptedSlots: PracticeServeSlot[] = [];
 
   for (const slot of filled) {
-    const speed = slot.recordingSpeed ?? slot.analysis.recordingSpeed ?? 'normal';
-    if (speed !== 'normal') {
+    const speed = getRecordingSpeed(slot.recordingSpeed ?? slot.analysis.recordingSpeed);
+
+    // 1. Check for duplicate / overlapping delivery against already-accepted slots first
+    let duplicateMatch: { earlier: PracticeServeSlot; check: DuplicateCheckResult } | null = null;
+    for (const prev of acceptedSlots) {
+      const check = compareSlotsForDuplicateDelivery(prev, slot);
+      if (check.kind !== 'distinct') {
+        duplicateMatch = { earlier: prev, check };
+        break;
+      }
+    }
+
+    if (duplicateMatch && duplicateMatch.check.kind !== 'distinct') {
+      excludedServes.push({
+        slotIndex: slot.slotIndex,
+        label: slot.label,
+        reasonKind:
+          duplicateMatch.check.kind === 'duplicate' ? 'duplicate_serve' : 'possible_duplicate',
+        recordingSpeed: speed,
+        explanation: duplicateMatch.check.reason,
+        missingToss: false,
+        missingLeg: false,
+        duplicateOfSlotIndex: duplicateMatch.earlier.slotIndex,
+        duplicateOfLabel: duplicateMatch.earlier.label,
+      });
+      continue;
+    }
+
+    acceptedSlots.push(slot);
+
+    // 2. Enforce shared real-time speed rule
+    if (!isRealTimeTimingAllowed(speed)) {
       excludedServes.push({
         slotIndex: slot.slotIndex,
         label: slot.label,
@@ -124,6 +335,7 @@ export function analyzeConsistencySet(
       continue;
     }
 
+    // 3. Check verified timing moments
     const timing = slot.analysis.timing;
     const toss = slot.analysis.tossWristPeak;
     const leg = slot.analysis.legExtensionOnset;
@@ -142,6 +354,7 @@ export function analyzeConsistencySet(
         label: slot.label,
         deltaMs: timing.deltaMs,
         localResolutionMs: localRes,
+        orderClass: classifyMovementOrder(timing.deltaMs, localRes),
         isManual:
           timing.provenance === 'manually_marked' || timing.provenance === 'mixed',
         tossRelativeSec: Math.max(0, toss.timestampSec - slot.trimWindow.startSec),
@@ -174,13 +387,13 @@ export function analyzeConsistencySet(
     }
   }
 
-  // Optional direct compare suggestion when athlete tagged one serve "In" and another as a miss
+  // Optional direct compare suggestion when athlete tagged one distinct serve "In" and another as a miss
   let resultComparisonSuggestion: ConsistencyReport['resultComparisonSuggestion'] = null;
-  const inServe = filled.find((s) => s.resultTag === 'in');
-  const missServe = filled.find(
+  const inServe = acceptedSlots.find((s) => s.resultTag === 'in');
+  const missServe = acceptedSlots.find(
     (s) => s.resultTag === 'long' || s.resultTag === 'net' || s.resultTag === 'wide',
   );
-  if (inServe && missServe) {
+  if (inServe && missServe && inServe.slotIndex !== missServe.slotIndex) {
     resultComparisonSuggestion = {
       slotIndexA: inServe.slotIndex,
       slotIndexB: missServe.slotIndex,
@@ -189,8 +402,11 @@ export function analyzeConsistencySet(
   }
 
   const caveatLine =
-    'These three serves describe this practice set—not a permanent habit or a technique grade.';
+    'These serves describe this practice set—not a permanent habit or a technique grade.';
   const hasAnyManualCorrection = usableIntervals.some((u) => u.isManual);
+  const duplicateNotes = excludedServes.filter(
+    (e) => e.reasonKind === 'duplicate_serve' || e.reasonKind === 'possible_duplicate',
+  );
 
   if (usableIntervals.length === 0) {
     return {
@@ -204,6 +420,8 @@ export function analyzeConsistencySet(
       rangeMs: null,
       combinedResolutionMs: null,
       distinguishableSpread: false,
+      orderSwitched: false,
+      unclearOrderCount: 0,
       hasAnyManualCorrection: false,
       summaryHeadline:
         filled.length === 0
@@ -220,6 +438,17 @@ export function analyzeConsistencySet(
 
   if (usableIntervals.length === 1) {
     const only = usableIntervals[0];
+    const headline =
+      duplicateNotes.length > 0
+        ? 'Only one distinct serve was found — duplicates were excluded'
+        : filled.length < 3
+          ? 'Add two more serves to check whether this timing repeats'
+          : 'Only one serve had a usable normal-speed timing measurement';
+    const sentence =
+      duplicateNotes.length > 0
+        ? `${only.label} showed ${describeIntervalSec(only.deltaMs, only.localResolutionMs)}, but ${duplicateNotes.length === 1 ? 'another slot repeated' : 'the other slots repeated'} the same serve. Replace duplicates with different serves to measure consistency.`
+        : `${only.label} showed ${describeIntervalSec(only.deltaMs, only.localResolutionMs)}. Add or replace the remaining serves to check consistency across distinct attempts.`;
+
     return {
       totalFilledCount: filled.length,
       usableIntervals,
@@ -228,15 +457,14 @@ export function analyzeConsistencySet(
       medianMs: only.deltaMs,
       minMs: only.deltaMs,
       maxMs: only.deltaMs,
-      rangeMs: 0,
+      rangeMs: null, // NEVER display 0.00s range for a single valid serve!
       combinedResolutionMs: only.localResolutionMs,
       distinguishableSpread: false,
+      orderSwitched: false,
+      unclearOrderCount: only.orderClass === 'order_unclear' ? 1 : 0,
       hasAnyManualCorrection,
-      summaryHeadline:
-        filled.length < 3
-          ? 'Add two more serves to check whether this timing repeats'
-          : 'Only one serve had a usable normal-speed timing measurement',
-      summarySentence: `${only.label} showed ${describeIntervalSec(only.deltaMs)}. Add or replace the remaining serves to check consistency across three attempts.`,
+      summaryHeadline: headline,
+      summarySentence: sentence,
       caveatLine,
       resultComparisonSuggestion,
     };
@@ -253,26 +481,50 @@ export function analyzeConsistencySet(
   const distinguishableSpread = rangeMs > combinedResolutionMs;
   const hasAllThreeUsable = usableIntervals.length === 3;
 
-  const sameOrder =
-    usableIntervals.every((u) => u.deltaMs > 25) ||
-    usableIntervals.every((u) => u.deltaMs < -25);
+  const hasClearAfter = usableIntervals.some((u) => u.orderClass === 'knees_after_toss');
+  const hasClearBefore = usableIntervals.some((u) => u.orderClass === 'knees_before_toss');
+  const unclearOrderCount = usableIntervals.filter((u) => u.orderClass === 'order_unclear').length;
+  const orderSwitched = hasClearAfter && hasClearBefore;
 
-  const countLabel = hasAllThreeUsable ? 'all three serves' : `${usableIntervals.length} usable serves`;
+  const countLabel = hasAllThreeUsable
+    ? 'all three serves'
+    : `${usableIntervals.length} distinct serves`;
   const rangeSec = (rangeMs / 1000).toFixed(2);
-  const medianDesc = describeIntervalSec(medianMs);
+  const medianDesc = describeIntervalSec(medianMs, combinedResolutionMs);
+
+  const taggedDistinctResults = new Set(
+    usableIntervals
+      .map((u) => u.resultTag)
+      .filter((t): t is ServeResultTag => t !== null && t !== 'not_sure'),
+  );
+  const hasDifferingResults = taggedDistinctResults.size >= 2;
 
   let summaryHeadline: string;
   let summarySentence: string;
 
   if (!distinguishableSpread) {
-    summaryHeadline = `Timing stayed within frame resolution across ${countLabel}`;
-    summarySentence = `Across ${countLabel}, the measured difference (${rangeSec}s spread) is too small to distinguish at this frame rate (~${combinedResolutionMs} ms resolution), centered near ${medianDesc}.`;
-  } else if (sameOrder) {
-    summaryHeadline = `Same movement order across ${countLabel}, with a ${rangeSec}s spread`;
-    summarySentence = `Your movement order repeated across ${countLabel} (median: ${medianDesc}), with a ${rangeSec}s range from shortest to longest gap. Tap any two serves below to inspect them side by side.`;
+    if (hasDifferingResults) {
+      summaryHeadline = 'The timing we measured was similar even though you marked different results.';
+      summarySentence = `We can’t separate these timings at this frame rate (~${combinedResolutionMs} ms resolution; ${rangeSec}s spread across ${countLabel}, centered near ${medianDesc}). Look at toss placement, balance, or contact in slow motion rather than assuming timing caused the difference.`;
+    } else {
+      summaryHeadline = `Timing stayed within frame resolution across ${countLabel}`;
+      summarySentence = `We can’t separate these timings at this frame rate (~${combinedResolutionMs} ms resolution; ${rangeSec}s spread across ${countLabel}, centered near ${medianDesc}).`;
+    }
+  } else if (orderSwitched) {
+    summaryHeadline = `Movement order switched across ${countLabel} (${rangeSec}s spread)`;
+    summarySentence = `In at least one serve your knees straightened clearly after the tossing-hand peak, while in another they started clearly before it (range: ${rangeSec}s, median: ${medianDesc}). Tap any two serves to compare them in slow motion.`;
+  } else if (unclearOrderCount > 0) {
+    summaryHeadline =
+      unclearOrderCount === 1
+        ? 'We can see a difference in the gap, but the order is unclear in one serve.'
+        : `We can see a difference in the gap, but the order is unclear in ${unclearOrderCount} serves.`;
+    summarySentence = `Across ${countLabel}, the gap varied by ${rangeSec}s (median: ${medianDesc}), but ${unclearOrderCount === 1 ? 'one serve' : `${unclearOrderCount} serves`} had moments too close to separate at this frame rate—so Replay 360 does not claim the order switched.`;
   } else {
-    summaryHeadline = `Movement order varied across ${countLabel} (${rangeSec}s spread)`;
-    summarySentence = `The order between your tossing-hand peak and knee straightening shifted across ${countLabel} (range: ${rangeSec}s, median: ${medianDesc}). Tap any two serves to see the shift in slow motion.`;
+    summaryHeadline =
+      usableIntervals.length === 2
+        ? `Two serves were clear enough to compare (${rangeSec}s spread)`
+        : `Same movement order across ${countLabel}, with a ${rangeSec}s spread`;
+    summarySentence = `Your movement order repeated across ${countLabel} (median: ${medianDesc}), with a ${rangeSec}s range from shortest to longest gap. Tap any two serves below to inspect them side by side.`;
   }
 
   if (!hasAllThreeUsable && excludedServes.length > 0) {
@@ -290,6 +542,8 @@ export function analyzeConsistencySet(
     rangeMs,
     combinedResolutionMs,
     distinguishableSpread,
+    orderSwitched,
+    unclearOrderCount,
     hasAnyManualCorrection,
     summaryHeadline,
     summarySentence,

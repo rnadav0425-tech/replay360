@@ -157,12 +157,78 @@ export async function loadLocalVideoMetadata(file: File): Promise<VideoMetadata>
       video.src = objectUrl;
     });
 
+    const sourceFingerprint = await computeVideoSourceFingerprint(
+      file,
+      metadata.durationSec,
+      metadata.width,
+      metadata.height,
+    );
+
     return {
       ...metadata,
       objectUrl,
+      sourceFingerprint,
     };
   } catch (err) {
     releaseVideoObjectUrl(objectUrl);
     throw err;
   }
 }
+
+/**
+ * Fast, deterministic, browser-local content fingerprint combining file byte length,
+ * duration, pixel dimensions, and sampled byte slices (head, middle, tail).
+ * Never uses the filename or objectUrl, so selecting the same video file twice—even
+ * if renamed or loaded into a new blob URL—produces the exact same session identity.
+ */
+export async function computeVideoSourceFingerprint(
+  file: Blob,
+  durationSec: number,
+  width: number,
+  height: number,
+): Promise<string> {
+  const CHUNK_BYTES = 4096;
+  const size = file.size;
+  let hash = 0x811c9dc5; // FNV-1a 32-bit offset basis
+
+  const mixBytes = (bytes: Uint8Array) => {
+    for (let i = 0; i < bytes.length; i++) {
+      hash ^= bytes[i];
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+  };
+
+  try {
+    if (typeof file.slice === 'function' && size > 0) {
+      const slices: Blob[] = [file.slice(0, Math.min(CHUNK_BYTES, size))];
+      if (size > CHUNK_BYTES * 2) {
+        const midStart = Math.floor(size / 2 - CHUNK_BYTES / 2);
+        slices.push(file.slice(midStart, midStart + CHUNK_BYTES));
+      }
+      if (size > CHUNK_BYTES) {
+        slices.push(file.slice(Math.max(0, size - CHUNK_BYTES), size));
+      }
+      for (const chunk of slices) {
+        if (typeof chunk.arrayBuffer === 'function') {
+          const buf = await chunk.arrayBuffer();
+          mixBytes(new Uint8Array(buf));
+        }
+      }
+    }
+  } catch {
+    // Fallback cleanly to metadata-only fingerprint if Blob.arrayBuffer is unavailable
+  }
+
+  return `v1:${size}:${durationSec.toFixed(3)}:${width}x${height}:${hash.toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Returns a stable content identity for a VideoMetadata object (falling back to
+ * size + duration + dimensions when fixtures omit the precomputed fingerprint,
+ * and never relying on filename or objectUrl).
+ */
+export function getEffectiveSourceFingerprint(video: VideoMetadata): string {
+  if (video.sourceFingerprint) return video.sourceFingerprint;
+  return `meta:${video.fileSizeBytes}:${video.durationSec.toFixed(3)}:${video.width}x${video.height}`;
+}
+

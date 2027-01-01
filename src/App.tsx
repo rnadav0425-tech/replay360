@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { runServeAnalysisPipeline } from './analysis/pipeline';
+import { suggestUnusedTrimWindow } from './analysis/consistencyAnalyzer';
 import {
   ACTIVE_VERIFIED_REFERENCE,
   loadValidatedPrecomputedReference,
@@ -28,7 +29,7 @@ import { TopNav } from './components/TopNav';
 import { WatchZverevScreen } from './components/WatchZverevScreen';
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
 import { captureLocalFrameThumbnail } from './video/frameExtractor';
-import { loadLocalVideoMetadata } from './video/videoLoader';
+import { getEffectiveSourceFingerprint, loadLocalVideoMetadata } from './video/videoLoader';
 import type {
   AnalysisProgress,
   AppScreen,
@@ -919,11 +920,21 @@ export function App({
     (slotIndex: 0 | 1 | 2) => {
       const baseVideo = practiceSlots[0]?.video ?? video;
       if (!baseVideo) return;
+      const baseFp = getEffectiveSourceFingerprint(baseVideo);
+      const otherUsedWindows = practiceSlots
+        .filter(
+          (s): s is PracticeServeSlot =>
+            s !== null &&
+            s.slotIndex !== slotIndex &&
+            getEffectiveSourceFingerprint(s.video) === baseFp,
+        )
+        .map((s) => s.trimWindow);
+      const suggestedTrim = suggestUnusedTrimWindow(baseVideo.durationSec, otherUsedWindows);
       setConsistencyError(null);
       setPendingConsistencySlot({
         slotIndex,
         video: { ...baseVideo, displayLabel: `Serve ${slotIndex + 1}` },
-        trimWindow: { startSec: 0, endSec: baseVideo.durationSec },
+        trimWindow: suggestedTrim,
         context: {
           dominantHand: athleteContext.dominantHand,
           movement: 'tennis_serve',
@@ -974,6 +985,17 @@ export function App({
 
       if (controller.signal.aborted || consistencyRunIdRef.current !== token) return;
 
+      // Clear old resultTag whenever replacing a slot with a different video or trim window;
+      // only keep the tag if the athlete re-ran the exact same attempt.
+      const prevSlot = practiceSlots[slotIndex];
+      const isSameAttempt =
+        prevSlot !== null &&
+        getEffectiveSourceFingerprint(prevSlot.video) ===
+          getEffectiveSourceFingerprint(slotVideo) &&
+        Math.abs(prevSlot.trimWindow.startSec - slotTrim.startSec) <= 0.15 &&
+        Math.abs(prevSlot.trimWindow.endSec - slotTrim.endSec) <= 0.15;
+      const nextResultTag = isSameAttempt ? prevSlot.resultTag : null;
+
       const committedSlot: PracticeServeSlot = {
         slotIndex,
         label: `Serve ${slotIndex + 1}`,
@@ -981,7 +1003,7 @@ export function App({
         trimWindow: slotTrim,
         dominantHand: context.dominantHand,
         recordingSpeed: context.recordingSpeed ?? 'normal',
-        resultTag: practiceSlots[slotIndex]?.resultTag ?? null,
+        resultTag: nextResultTag,
         analysis: slotAnalysis,
       };
 
@@ -998,6 +1020,7 @@ export function App({
         setVideo(committedSlot.video);
         setTrimWindow(committedSlot.trimWindow);
         setAnalysis(committedSlot.analysis);
+        setPrimaryResultTag(nextResultTag);
       }
       setPendingConsistencySlot(null);
       setConsistencyProgress(null);
@@ -1245,6 +1268,19 @@ export function App({
           video={pendingConsistencySlot.video}
           trimWindow={pendingConsistencySlot.trimWindow}
           athleteContext={pendingConsistencySlot.context}
+          existingUsedWindows={practiceSlots
+            .filter(
+              (s): s is PracticeServeSlot =>
+                s !== null &&
+                s.slotIndex !== pendingConsistencySlot.slotIndex &&
+                getEffectiveSourceFingerprint(s.video) ===
+                  getEffectiveSourceFingerprint(pendingConsistencySlot.video),
+            )
+            .map((s) => ({
+              label: s.label,
+              startSec: s.trimWindow.startSec,
+              endSec: s.trimWindow.endSec,
+            }))}
           isAnalyzing={isAnalyzingConsistencySlot}
           progress={consistencyProgress}
           analysisError={consistencyError}

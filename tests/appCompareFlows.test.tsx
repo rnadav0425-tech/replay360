@@ -7,9 +7,13 @@ import type { PoseLandmark, ServeTimingAnalysis, VideoMetadata } from '../src/ty
 const loadLocalVideoMetadataMock = vi.fn();
 const runServeAnalysisPipelineMock = vi.fn();
 
-vi.mock('../src/video/videoLoader', () => ({
-  loadLocalVideoMetadata: (...args: unknown[]) => loadLocalVideoMetadataMock(...args),
-}));
+vi.mock('../src/video/videoLoader', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/video/videoLoader')>();
+  return {
+    ...actual,
+    loadLocalVideoMetadata: (...args: unknown[]) => loadLocalVideoMetadataMock(...args),
+  };
+});
 
 vi.mock('../src/analysis/pipeline', () => ({
   runServeAnalysisPipeline: (...args: unknown[]) => runServeAnalysisPipelineMock(...args),

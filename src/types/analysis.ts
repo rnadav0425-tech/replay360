@@ -42,6 +42,8 @@ export interface VideoMetadata {
   aspectRatio: number;
   orientation: 'portrait' | 'landscape' | 'square';
   objectUrl: string;
+  /** Stable session-level content identity (size + duration + dimensions + sampled bytes hash, never filename alone) */
+  sourceFingerprint?: string;
   /** True only when loaded from a verified bundled reference clip (never a user upload) */
   isReferenceClip?: boolean;
   /** Optional display label derived from the selected clip (e.g., player name or "Serve B") */

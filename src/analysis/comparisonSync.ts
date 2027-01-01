@@ -3,6 +3,10 @@ import type {
   DetectedEvent,
   ServeTimingAnalysis,
 } from '../types/analysis';
+import {
+  evaluatePairRealTimePolicy,
+  isRealTimeTimingAllowed,
+} from './recordingSpeedPolicy';
 
 export interface ExcludedComparisonMoment {
   player: 'subject' | 'reference';
@@ -41,6 +45,7 @@ export interface ComparisonInsight {
   status:
     | 'measurable_difference'
     | 'too_close_to_tell'
+    | 'non_normal_speed'
     | 'trimmed_out_of_shared_window'
     | 'missing_user_event'
     | 'missing_ref_event';
@@ -51,13 +56,16 @@ export interface ComparisonInsight {
   excludedMoments: ExcludedComparisonMoment[];
   nextStep: string;
   neutralReminder: string;
-  /** Signed difference in ms: userDeltaMs - refDeltaMs (negative = subject knees open sooner) */
+  /** Signed difference in ms: userDeltaMs - refDeltaMs (ALWAYS null when either clip is non-normal speed) */
   diffMs: number | null;
   userDeltaMs: number | null;
   refDeltaMs: number | null;
   distinguishableThresholdMs: number;
   usesUserCorrection: boolean;
   missingUserMoments: Array<'toss_peak' | 'leg_extension'>;
+  /** True when either clip is slow_motion or unknown, withholding real-time millisecond claims */
+  realTimeWithheld?: boolean;
+  playbackSpeedNote?: string;
 }
 
 export interface ComparisonInsightOptions {
@@ -394,18 +402,90 @@ export function buildComparisonInsight(
     };
   }
 
-  const userDeltaMs = Math.round(
+  const userDeltaRawMs = Math.round(
     (userAnalysis.legExtensionOnset.timestampSec! - userAnalysis.tossWristPeak.timestampSec!) *
       1000,
   );
-  const refDeltaMs = Math.round(
+  const refDeltaRawMs = Math.round(
     (referenceAnalysis.legExtensionOnset.timestampSec -
       referenceAnalysis.tossWristPeak.timestampSec) *
       1000,
   );
+
+  const pairSpeedPolicy = evaluatePairRealTimePolicy(
+    userAnalysis,
+    referenceAnalysis,
+    subjectLabel,
+    referenceName,
+  );
+
+  // Guard 1: Shared real-time recording speed policy.
+  // If EITHER recording is 'slow_motion' or 'unknown', allow visual playback & event alignment
+  // but NEVER compute or claim a raw millisecond difference or "sooner/later" comparison!
+  if (!pairSpeedPolicy.allowed) {
+    const userDeltaMs = isRealTimeTimingAllowed(userAnalysis) ? userDeltaRawMs : null;
+    const refDeltaMs = isRealTimeTimingAllowed(referenceAnalysis) ? refDeltaRawMs : null;
+
+    if (!syncPlan.evidenceCompleteInSharedWindow && syncPlan.excludedMoments.length > 0) {
+      const excludedList = syncPlan.excludedMoments
+        .map((m) => {
+          const who = m.player === 'subject' ? subjectPossessive : refPossessive;
+          return `${who} ${describeMomentLabel(m.moment)} (${m.timestampSec.toFixed(2)}s)`;
+        })
+        .join(' and ');
+      return {
+        status: 'trimmed_out_of_shared_window',
+        sentence: `The shared playback window cuts off ${excludedList}, so a synced replay can’t show both moments together.`,
+        whatToLookFor:
+          'Widen the trim around the serve so both clips include footage before the tossing hand peaks and after the knees straighten, or inspect the clips separately.',
+        clickable: false,
+        evidenceWindowRel: null,
+        excludedMoments: syncPlan.excludedMoments,
+        nextStep:
+          'Widen your clip trim by ~0.5 seconds on both sides, switch sync points, or inspect each serve separately.',
+        neutralReminder,
+        diffMs: null,
+        userDeltaMs,
+        refDeltaMs,
+        distinguishableThresholdMs,
+        usesUserCorrection,
+        missingUserMoments: [],
+        realTimeWithheld: true,
+        playbackSpeedNote: pairSpeedPolicy.playbackSpeedNote,
+      };
+    }
+
+    const whatToLookFor =
+      syncPlan.anchor === 'toss_peak'
+        ? `Both serves are aligned at the highest point of the tossing hand for visual comparison only. Watch each player’s knee bend and posture without comparing raw clock times—${pairSpeedPolicy.playbackSpeedNote}`
+        : `Both serves are aligned where the knees begin to straighten for visual comparison only. Watch each player’s tossing arm and body shape without comparing raw clock times—${pairSpeedPolicy.playbackSpeedNote}`;
+
+    return {
+      status: 'non_normal_speed',
+      sentence: pairSpeedPolicy.reason!,
+      whatToLookFor,
+      clickable: syncPlan.evidenceCompleteInSharedWindow && syncPlan.evidenceWindowRel !== null,
+      evidenceWindowRel: syncPlan.evidenceWindowRel,
+      excludedMoments: [],
+      nextStep:
+        'To measure real-time millisecond differences between serves, record both clips at normal speed (for example 30 fps or 60 fps regular video) and compare them again.',
+      neutralReminder,
+      diffMs: null,
+      userDeltaMs,
+      refDeltaMs,
+      distinguishableThresholdMs,
+      usesUserCorrection,
+      missingUserMoments: [],
+      realTimeWithheld: true,
+      playbackSpeedNote: pairSpeedPolicy.playbackSpeedNote,
+    };
+  }
+
+  const userDeltaMs = userDeltaRawMs;
+  const refDeltaMs = refDeltaRawMs;
   const diffMs = userDeltaMs - refDeltaMs;
 
-  // Guard: If either clip's trim cuts a detected moment out of the shared overlap window,
+  // Guard 2: If either clip's trim cuts a detected moment out of the shared overlap window,
   // explain WHICH moment is missing and refuse to promise a replay that cannot show the evidence.
   if (!syncPlan.evidenceCompleteInSharedWindow && syncPlan.excludedMoments.length > 0) {
     const excludedList = syncPlan.excludedMoments
@@ -447,7 +527,7 @@ export function buildComparisonInsight(
 
     return {
       status: 'too_close_to_tell',
-      sentence: `The timing between the highest point of the tossing hand and knee straightening is too close to distinguish from ${refInPhrase} at these frame rates${manualTag}.`,
+      sentence: `We can’t separate these timings at this frame rate—the difference from ${refInPhrase} is too close to distinguish${manualTag}.`,
       whatToLookFor,
       clickable: syncPlan.evidenceCompleteInSharedWindow && syncPlan.evidenceWindowRel !== null,
       evidenceWindowRel: syncPlan.evidenceWindowRel,

@@ -7,6 +7,12 @@ import type {
   VideoMetadata,
 } from '../types/analysis';
 import { formatServeResultTag } from '../analysis/consistencyAnalyzer';
+import {
+  describeSingleNonNormalReason,
+  getRecordingSpeed,
+  isRealTimeTimingAllowed,
+  PLAYBACK_SPEED_CLARIFICATION,
+} from '../analysis/recordingSpeedPolicy';
 
 export interface MomentCardViewModel {
   id: 'toss_peak' | 'leg_extension';
@@ -73,15 +79,12 @@ export function buildPlainEnglishSummary(
   analysis: ServeTimingAnalysis,
   playerDisplayName?: string,
 ): PlainEnglishSummary {
-  const recSpeed = analysis.recordingSpeed ?? 'normal';
-  if (recSpeed !== 'normal') {
-    const speedPhrase =
-      recSpeed === 'slow_motion'
-        ? 'already exported in slow motion with an unknown real-time scale'
-        : 'from a source whose original speed is unknown';
+  const recSpeed = getRecordingSpeed(analysis);
+  if (!isRealTimeTimingAllowed(recSpeed)) {
+    const speedPhrase = describeSingleNonNormalReason(recSpeed);
     return {
       headline: 'Visual replay only — real-world timing withheld',
-      sentence: `Because this recording is ${speedPhrase}, Replay 360 lets you inspect the motion visually in slow motion without making real-world millisecond claims or comparing raw times against normal-speed clips.`,
+      sentence: `Because this recording is ${speedPhrase}, Replay 360 lets you inspect the motion visually without making real-world millisecond claims or comparing raw times against normal-speed clips. ${PLAYBACK_SPEED_CLARIFICATION}`,
     };
   }
 
@@ -199,7 +202,7 @@ export function buildServeCoachingGuidance(
   const toss = analysis.tossWristPeak;
   const leg = analysis.legExtensionOnset;
   const precision = analysis.cadence.timestampPrecision;
-  const recSpeed = analysis.recordingSpeed ?? 'normal';
+  const recSpeed = getRecordingSpeed(analysis);
 
   const athleteReportedNote = resultTag
     ? `You marked this serve: ${formatServeResultTag(resultTag)}. Replay 360 does not detect ball flight or assume your timing caused that outcome.`
@@ -225,14 +228,14 @@ export function buildServeCoachingGuidance(
     };
   }
 
-  if (recSpeed !== 'normal') {
+  if (!isRealTimeTimingAllowed(recSpeed)) {
     return {
       kind: 'supported',
       kicker: 'What should I look at on my next serve?',
       observation:
         recSpeed === 'slow_motion'
-          ? 'This clip is marked as already slowed down. Watch the tossing arm and leg motion visually in replay—real-world milliseconds are withheld because the true slow-motion factor is unknown.'
-          : 'This clip’s original recording speed is marked unknown. Watch the motion visually in replay—real-world milliseconds are withheld until recorded at normal speed.',
+          ? `This clip is marked as already slowed down. Watch the tossing arm and leg motion visually in replay—real-world milliseconds are withheld because the true slow-motion factor is unknown. ${PLAYBACK_SPEED_CLARIFICATION}`
+          : `This clip’s original recording speed is marked unknown. Watch the motion visually in replay—real-world milliseconds are withheld until recorded at normal speed. ${PLAYBACK_SPEED_CLARIFICATION}`,
       athleteReportedNote,
       showMeTarget:
         toss.detected && leg.detected

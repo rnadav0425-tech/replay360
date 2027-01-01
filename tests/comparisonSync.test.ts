@@ -319,4 +319,54 @@ describe('comparisonSync — pure time-shift synchronization, dynamic sync copy,
     expect(insight.evidenceWindowRel).toBeNull();
     expect(insight.sentence).toMatch(/cuts off Serve B’s knees beginning to straighten/i);
   });
+
+  it('REGRESSION 2: pairing a normal recording with an already slowed-down or unknown-speed recording withholds raw millisecond differences and "sooner/later" claims while keeping visual alignment', () => {
+    const normalUser = makeSyntheticServe({
+      durationSec: 2.5,
+      fps: 30,
+      tossPeakSec: 1.0,
+      kneeTroughSec: 1.25,
+    });
+    normalUser.recordingSpeed = 'normal';
+
+    const slowRef = makeSyntheticServe({
+      durationSec: 2.5,
+      fps: 30,
+      tossPeakSec: 1.0,
+      kneeTroughSec: 1.48,
+    });
+    slowRef.recordingSpeed = 'slow_motion';
+
+    const plan = computeComparisonSyncPlan(normalUser, slowRef, 'toss_peak');
+    expect(plan.canSync).toBe(true);
+
+    const insight = buildComparisonInsight(normalUser, slowRef, plan, {
+      referenceName: 'Serve B',
+    });
+
+    // Must withhold raw millisecond comparison and NEVER say "0.23s sooner"!
+    expect(insight.status).toBe('non_normal_speed');
+    expect(insight.realTimeWithheld).toBe(true);
+    expect(insight.diffMs).toBeNull();
+    expect(insight.refDeltaMs).toBeNull();
+    expect(insight.sentence).not.toMatch(/seconds? sooner|seconds? later|0\.23|\d+\s*ms/i);
+    expect(insight.sentence).toMatch(/visual replay without comparing raw milliseconds/i);
+    expect(insight.playbackSpeedNote).toMatch(/0\.25×/i);
+    // Visual replay and alignment STILL work
+    expect(insight.clickable).toBe(true);
+    expect(insight.evidenceWindowRel).not.toBeNull();
+
+    // Same rule applies symmetrically when left side is 'unknown'
+    const unknownUser = { ...normalUser, recordingSpeed: 'unknown' as const };
+    const normalRef = { ...slowRef, recordingSpeed: 'normal' as const };
+    const symPlan = computeComparisonSyncPlan(unknownUser, normalRef, 'leg_extension');
+    const symInsight = buildComparisonInsight(unknownUser, normalRef, symPlan, {
+      referenceName: 'Serve B',
+    });
+    expect(symInsight.status).toBe('non_normal_speed');
+    expect(symInsight.diffMs).toBeNull();
+    expect(symInsight.userDeltaMs).toBeNull();
+    expect(symInsight.sentence).not.toMatch(/seconds? sooner|seconds? later|0\.23|\d+\s*ms/i);
+  });
 });
+

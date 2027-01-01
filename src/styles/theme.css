@@ -1569,6 +1569,35 @@ button:disabled {
   pointer-events: none;
 }
 
+.unified-trim-used {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(251, 191, 36, 0.22),
+    rgba(251, 191, 36, 0.22) 4px,
+    rgba(251, 191, 36, 0.08) 4px,
+    rgba(251, 191, 36, 0.08) 8px
+  );
+  border-left: 1px solid rgba(251, 191, 36, 0.55);
+  border-right: 1px solid rgba(251, 191, 36, 0.55);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.unified-trim-used-label {
+  font-size: 9px;
+  font-weight: 600;
+  color: #fde68a;
+  white-space: nowrap;
+  padding: 0 3px;
+}
+
 .unified-trim-active {
   position: absolute;
   top: 0;

@@ -15,9 +15,13 @@ import type {
   VideoMetadata,
 } from '../src/types/analysis';
 
-vi.mock('../src/video/videoLoader', () => ({
-  loadLocalVideoMetadata: vi.fn(),
-}));
+vi.mock('../src/video/videoLoader', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/video/videoLoader')>();
+  return {
+    ...actual,
+    loadLocalVideoMetadata: vi.fn(),
+  };
+});
 
 vi.mock('../src/analysis/pipeline', () => ({
   runServeAnalysisPipeline: vi.fn(),
@@ -107,17 +111,18 @@ function makeCroppedAnalysis(): ServeTimingAnalysis {
   return res;
 }
 
-function makeVideo(id: string): VideoMetadata {
+function makeVideo(id: string, sourceFingerprint?: string, durationSec = 2.5): VideoMetadata {
   return {
     fileName: `${id}.mp4`,
     fileSizeBytes: 500_000,
     mimeType: 'video/mp4',
-    durationSec: 2.5,
+    durationSec,
     width: 1280,
     height: 720,
     aspectRatio: 16 / 9,
     orientation: 'landscape',
     objectUrl: `blob:test-${id}`,
+    sourceFingerprint: sourceFingerprint ?? `fp-${id}`,
   };
 }
 
@@ -286,7 +291,189 @@ describe('analyzeConsistencySet — 3-serve practice set math, speed guards, cro
 
     const report = analyzeConsistencySet(slots);
     expect(report.distinguishableSpread).toBe(false);
-    expect(report.summarySentence).toMatch(/too small to distinguish at this frame rate/i);
+    expect(report.summarySentence).toMatch(/can’t separate these timings at this frame rate/i);
+  });
+
+  it('REGRESSION 1: rejects identical or same-delivery serves across different blob URLs/filenames and never reports 0.00s consistency, while allowing distinct serves in one long video or identical deltas across different recordings', () => {
+    const sharedAnalysis = makeSyntheticAnalysis(1.0, 1.28, 'normal');
+
+    // Exact same source recording uploaded into all 3 slots under 3 DIFFERENT blob URLs and filenames
+    const dupSlots: PracticeServeSlot[] = [
+      {
+        slotIndex: 0,
+        label: 'Serve 1',
+        video: makeVideo('copy-a', 'fp-same-recording'),
+        trimWindow: { startSec: 0, endSec: 2.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: 'in',
+        analysis: sharedAnalysis,
+      },
+      {
+        slotIndex: 1,
+        label: 'Serve 2',
+        video: makeVideo('copy-b', 'fp-same-recording'),
+        trimWindow: { startSec: 0, endSec: 2.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: 'in',
+        analysis: sharedAnalysis,
+      },
+      {
+        slotIndex: 2,
+        label: 'Serve 3',
+        video: makeVideo('copy-c', 'fp-same-recording'),
+        trimWindow: { startSec: 0.1, endSec: 2.4 }, // slightly shifted trim around exact same delivery
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: 'in',
+        analysis: sharedAnalysis,
+      },
+    ];
+
+    const dupReport = analyzeConsistencySet(dupSlots);
+    expect(dupReport.usableIntervals).toHaveLength(1);
+    expect(dupReport.excludedServes).toHaveLength(2);
+    expect(dupReport.excludedServes.every((e) => e.reasonKind === 'duplicate_serve')).toBe(true);
+    expect(dupReport.rangeMs).toBeNull(); // NEVER 0 ms for a single distinct serve!
+    expect(dupReport.summaryHeadline).not.toMatch(/stayed within frame resolution/i);
+    expect(dupReport.summaryHeadline).toMatch(/Only one distinct serve/i);
+
+    // Same long practice recording with TWO genuinely different serves (even with a 0.3s empty follow-through/lead-in overlap)
+    const serveA = makeSyntheticAnalysis(1.0, 1.25, 'normal');
+    const serveB = {
+      ...makeSyntheticAnalysis(1.0, 1.35, 'normal'),
+      trimWindow: { startSec: 2.7, endSec: 5.5 },
+      tossWristPeak: { ...serveA.tossWristPeak, timestampSec: 3.8 },
+      legExtensionOnset: { ...serveA.legExtensionOnset, timestampSec: 4.15 },
+      timing: { ...serveA.timing, deltaMs: 350 },
+    };
+    const multiServeReport = analyzeConsistencySet([
+      {
+        slotIndex: 0,
+        label: 'Serve 1',
+        video: makeVideo('long-1', 'fp-long-practice', 6.0),
+        trimWindow: { startSec: 0.0, endSec: 3.0 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: null,
+        analysis: serveA,
+      },
+      {
+        slotIndex: 1,
+        label: 'Serve 2',
+        video: makeVideo('long-2', 'fp-long-practice', 6.0),
+        trimWindow: { startSec: 2.7, endSec: 5.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: null,
+        analysis: serveB,
+      },
+    ]);
+    expect(multiServeReport.usableIntervals).toHaveLength(2);
+    expect(multiServeReport.excludedServes).toHaveLength(0);
+
+    // Two genuinely DIFFERENT recordings that happen to have identical measured timing (+280 ms) must NOT be treated as duplicates
+    const distinctIdenticalDelta = analyzeConsistencySet([
+      {
+        slotIndex: 0,
+        label: 'Serve 1',
+        video: makeVideo('rec-1', 'fp-recording-1'),
+        trimWindow: { startSec: 0, endSec: 2.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: 'in',
+        analysis: sharedAnalysis,
+      },
+      {
+        slotIndex: 1,
+        label: 'Serve 2',
+        video: makeVideo('rec-2', 'fp-recording-2'),
+        trimWindow: { startSec: 0, endSec: 2.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: 'long',
+        analysis: sharedAnalysis,
+      },
+    ]);
+    expect(distinctIdenticalDelta.usableIntervals).toHaveLength(2);
+    expect(distinctIdenticalDelta.excludedServes).toHaveLength(0);
+    // Similar timing despite differing results ('in' vs 'long') gets exact honest coach wording
+    expect(distinctIdenticalDelta.summaryHeadline).toBe(
+      'The timing we measured was similar even though you marked different results.',
+    );
+  });
+
+  it('REGRESSION 3: separates gap spread from movement-order switches using local frame resolution (10 ms @ 40 ms resolution + 200 ms -> order unclear in one serve, NOT "Movement order varied") and sets single-valid rangeMs to null', () => {
+    const base = makeSyntheticAnalysis(1.0, 1.2, 'normal');
+    const unclearServe: ServeTimingAnalysis = {
+      ...base,
+      timing: {
+        ...base.timing,
+        available: true,
+        deltaMs: 10,
+        localResolutionMs: 40,
+      },
+      tossWristPeak: { ...base.tossWristPeak, detected: true, timestampSec: 1.0 },
+      legExtensionOnset: { ...base.legExtensionOnset, detected: true, timestampSec: 1.01 },
+    };
+    const clearServe: ServeTimingAnalysis = {
+      ...base,
+      timing: {
+        ...base.timing,
+        available: true,
+        deltaMs: 200,
+        localResolutionMs: 40,
+      },
+      tossWristPeak: { ...base.tossWristPeak, detected: true, timestampSec: 1.0 },
+      legExtensionOnset: { ...base.legExtensionOnset, detected: true, timestampSec: 1.2 },
+    };
+
+    const report = analyzeConsistencySet([
+      {
+        slotIndex: 0,
+        label: 'Serve 1',
+        video: makeVideo('res-1', 'fp-res-1'),
+        trimWindow: { startSec: 0, endSec: 2.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: null,
+        analysis: unclearServe,
+      },
+      {
+        slotIndex: 1,
+        label: 'Serve 2',
+        video: makeVideo('res-2', 'fp-res-2'),
+        trimWindow: { startSec: 0, endSec: 2.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: null,
+        analysis: clearServe,
+      },
+    ]);
+
+    expect(report.distinguishableSpread).toBe(true);
+    expect(report.orderSwitched).toBe(false);
+    expect(report.unclearOrderCount).toBe(1);
+    expect(report.summaryHeadline).toBe(
+      'We can see a difference in the gap, but the order is unclear in one serve.',
+    );
+    expect(report.summaryHeadline).not.toMatch(/Movement order varied/i);
+
+    // Single valid attempt MUST have rangeMs = null (never 0)
+    const singleReport = analyzeConsistencySet([
+      {
+        slotIndex: 0,
+        label: 'Serve 1',
+        video: makeVideo('only-1', 'fp-only-1'),
+        trimWindow: { startSec: 0, endSec: 2.5 },
+        dominantHand: 'right',
+        recordingSpeed: 'normal',
+        resultTag: null,
+        analysis: clearServe,
+      },
+    ]);
+    expect(singleReport.rangeMs).toBeNull();
   });
 });
 
@@ -307,21 +494,23 @@ describe('App — Check my consistency workflow, cancellation, manual edit recom
     vi.restoreAllMocks();
   });
 
-  it('runs Serve 1 -> Check my consistency -> cancels Serve 2 while processing (preserving Serve 1) -> completes Serve 2 & 3 -> updates manual marker -> clears session', async () => {
+  it('runs Serve 1 -> Check my consistency -> cancels Serve 2 while processing (preserving Serve 1) -> completes Serve 2 & 3 -> clears old result tag when replacing a slot -> updates manual marker -> clears session', async () => {
     const v1 = makeVideo('serve1');
     const v2 = makeVideo('serve2');
     const v3 = makeVideo('serve3');
+    const v2Replacement = makeVideo('serve2-replacement');
     const a1 = makeSyntheticAnalysis(1.0, 1.20);
     const a2 = makeSyntheticAnalysis(1.0, 1.40);
+    const a2Replacement = makeSyntheticAnalysis(1.0, 1.35);
     const a3 = makeCroppedAnalysis();
 
     vi.mocked(loadLocalVideoMetadata)
       .mockResolvedValueOnce(v1)
       .mockResolvedValueOnce(v2)
+      .mockResolvedValueOnce(v2Replacement)
       .mockResolvedValueOnce(v3);
 
-    // 1st call: Serve 1 succeeds; 2nd call: Serve 2 waits on abort signal so we can test cancellation;
-    // 3rd call: Serve 2 succeeds; 4th call: Serve 3 cropped succeeds.
+    // 1st: Serve 1; 2nd: Serve 2 aborted; 3rd: Serve 2 succeeds; 4th: Serve 2 replaced; 5th: Serve 3 cropped.
     vi.mocked(runServeAnalysisPipeline)
       .mockResolvedValueOnce(a1)
       .mockImplementationOnce(
@@ -333,6 +522,7 @@ describe('App — Check my consistency workflow, cancellation, manual edit recom
           }),
       )
       .mockResolvedValueOnce(a2)
+      .mockResolvedValueOnce(a2Replacement)
       .mockResolvedValueOnce(a3);
 
     render(<App verifiedReferenceOverride={null} />);
@@ -362,10 +552,21 @@ describe('App — Check my consistency workflow, cancellation, manual edit recom
     fireEvent.click(document.getElementById('btn-cancel-analysis')!);
     await waitFor(() => expect(document.getElementById('analysis-error-alert')).toBeInTheDocument());
 
-    // Run Serve 2 again -> succeeds
+    // Run Serve 2 again -> succeeds; tag Serve 2 as "Long"
     fireEvent.click(document.getElementById('btn-run-analysis')!);
     await waitFor(() => expect(document.getElementById('consistency-slot-2')).toBeInTheDocument());
     expect(document.getElementById('consistency-slot-1')!.textContent).toMatch(/Serve 1/);
+    fireEvent.click(document.getElementById('btn-slot-2-tag-long')!);
+    expect(document.getElementById('btn-slot-2-tag-long')!.getAttribute('data-active')).toBe('true');
+
+    // Replace Serve 2 with a DIFFERENT video -> old "Long" result tag MUST be cleared automatically!
+    fireEvent.change(document.getElementById('input-slot-file-2')!, {
+      target: { files: [new File(['2b'], 'serve2-new.mp4', { type: 'video/mp4' })] },
+    });
+    await waitFor(() => expect(document.getElementById('btn-run-analysis')).toBeInTheDocument());
+    fireEvent.click(document.getElementById('btn-run-analysis')!);
+    await waitFor(() => expect(document.getElementById('consistency-slot-2')).toBeInTheDocument());
+    expect(document.getElementById('btn-slot-2-tag-long')!.getAttribute('data-active')).toBe('false');
 
     // 3. Add Serve 3 (cropped) -> missing moment note appears, NOT counted as 0ms
     fireEvent.change(document.getElementById('input-slot-file-3')!, {
@@ -395,3 +596,4 @@ describe('App — Check my consistency workflow, cancellation, manual edit recom
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:test-serve3');
   });
 });
+

@@ -26,6 +26,8 @@ interface SetupScreenProps {
   mode?: 'primary' | 'serve_b' | 'consistency_slot';
   /** Optional label for consistency mode (e.g. "Serve 2 of 3") */
   slotLabel?: string;
+  /** Previously selected serve windows on this same video, shaded to prevent picking the same serve twice */
+  existingUsedWindows?: Array<{ label: string; startSec: number; endSec: number }>;
   video: VideoMetadata;
   trimWindow: TrimWindow;
   athleteContext: AthleteContext;
@@ -46,6 +48,7 @@ const MIN_TRIM_GAP_SEC = 0.25;
 export function SetupScreen({
   mode = 'primary',
   slotLabel,
+  existingUsedWindows = [],
   video,
   trimWindow,
   athleteContext,
@@ -301,6 +304,28 @@ export function SetupScreen({
                   className="unified-trim-dim"
                   style={{ left: `${endPct}%`, width: `${100 - endPct}%` }}
                 />
+
+                {/* Previously selected serve windows on this same recording */}
+                {existingUsedWindows.map((win) => {
+                  const leftPct = Math.max(
+                    0,
+                    Math.min(100, (win.startSec / Math.max(0.01, video.durationSec)) * 100),
+                  );
+                  const rightPct = Math.max(
+                    leftPct,
+                    Math.min(100, (win.endSec / Math.max(0.01, video.durationSec)) * 100),
+                  );
+                  return (
+                    <div
+                      key={`${win.label}-${win.startSec}-${win.endSec}`}
+                      className="unified-trim-used"
+                      style={{ left: `${leftPct}%`, width: `${Math.max(1, rightPct - leftPct)}%` }}
+                      title={`${win.label} already selected (${win.startSec.toFixed(2)}s – ${win.endSec.toFixed(2)}s)`}
+                    >
+                      <span className="unified-trim-used-label">{win.label}</span>
+                    </div>
+                  );
+                })}
 
                 {/* Active selected serve window */}
                 <div

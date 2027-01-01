@@ -588,8 +588,10 @@ export function CompareScreen({
       raw.push({
         id: 'sync',
         className: 'compare-tick-sync',
-        label: 'Sync 0s',
-        title: `Aligned at ${anchorShortLabel} (0.00s)`,
+        label: insight.realTimeWithheld ? 'Aligned' : 'Sync 0s',
+        title: insight.realTimeWithheld
+          ? `Visually aligned at ${anchorShortLabel}`
+          : `Aligned at ${anchorShortLabel} (0.00s)`,
         rawPct: relToPct(0),
       });
     }
@@ -598,7 +600,9 @@ export function CompareScreen({
         id: 'subject',
         className: 'compare-tick-user',
         label: `${subjectShort} ${secondaryShortLabel === 'knees' ? 'knees' : 'hand'}`,
-        title: `${subjectLabel}: ${secondaryShortLabel} (${formatRelativeTime(syncPlan.userSecondaryRelSec)})`,
+        title: insight.realTimeWithheld
+          ? `${subjectLabel}: ${secondaryShortLabel} (visual marker only)`
+          : `${subjectLabel}: ${secondaryShortLabel} (${formatRelativeTime(syncPlan.userSecondaryRelSec)})`,
         rawPct: relToPct(syncPlan.userSecondaryRelSec),
       });
     }
@@ -607,7 +611,9 @@ export function CompareScreen({
         id: 'ref',
         className: 'compare-tick-ref',
         label: `${refShortName} ${secondaryShortLabel === 'knees' ? 'knees' : 'hand'}`,
-        title: `${referenceLabel}: ${secondaryShortLabel} (${formatRelativeTime(syncPlan.refSecondaryRelSec)})`,
+        title: insight.realTimeWithheld
+          ? `${referenceLabel}: ${secondaryShortLabel} (visual marker only)`
+          : `${referenceLabel}: ${secondaryShortLabel} (${formatRelativeTime(syncPlan.refSecondaryRelSec)})`,
         rawPct: relToPct(syncPlan.refSecondaryRelSec),
       });
     }
@@ -623,6 +629,7 @@ export function CompareScreen({
     refShortName,
     referenceLabel,
     secondaryShortLabel,
+    insight.realTimeWithheld,
   ]);
 
   const showManualMarkingControls =
@@ -983,7 +990,14 @@ export function CompareScreen({
           <div id="compare-observation-card" className="compare-insight-card compare-insight-highlight">
             <div className="compare-insight-body">
               <div className="compare-insight-kicker">
-                <span>Observed timing</span>
+                <span>
+                  {insight.realTimeWithheld ? 'Visual alignment only' : 'Observed timing'}
+                </span>
+                {insight.realTimeWithheld && (
+                  <span id="compare-speed-withheld-badge" className="badge badge-warn">
+                    Real-time comparison withheld
+                  </span>
+                )}
                 {insight.usesUserCorrection && (
                   <span className="badge badge-lime">Includes your manual marker</span>
                 )}
@@ -1001,7 +1015,9 @@ export function CompareScreen({
               onClick={handleShowMeTheDifference}
             >
               <Repeat size={16} />
-              <span>Show me the difference</span>
+              <span>
+                {insight.realTimeWithheld ? 'Replay aligned motion' : 'Show me the difference'}
+              </span>
             </button>
           </div>
         ) : (
@@ -1135,13 +1151,21 @@ export function CompareScreen({
                 <div className="kv-cell">
                   <div className="kv-label">{subjectLabel} gap</div>
                   <div className="kv-value">
-                    {insight.userDeltaMs !== null ? `${(insight.userDeltaMs / 1000).toFixed(2)}s` : '—'}
+                    {insight.userDeltaMs !== null
+                      ? `${(insight.userDeltaMs / 1000).toFixed(2)}s`
+                      : userAnalysis.recordingSpeed && userAnalysis.recordingSpeed !== 'normal'
+                        ? 'Withheld (non-normal speed)'
+                        : '—'}
                   </div>
                 </div>
                 <div className="kv-cell">
                   <div className="kv-label">{referenceLabel} gap</div>
                   <div className="kv-value">
-                    {insight.refDeltaMs !== null ? `${(insight.refDeltaMs / 1000).toFixed(2)}s` : '—'}
+                    {insight.refDeltaMs !== null
+                      ? `${(insight.refDeltaMs / 1000).toFixed(2)}s`
+                      : referenceAnalysis.recordingSpeed && referenceAnalysis.recordingSpeed !== 'normal'
+                        ? 'Withheld (non-normal speed)'
+                        : '—'}
                   </div>
                 </div>
                 <div className="kv-cell">
@@ -1166,7 +1190,9 @@ export function CompareScreen({
                 </div>
                 <div className="kv-cell">
                   <div className="kv-label">Resolution floor</div>
-                  <div className="kv-value">{insight.distinguishableThresholdMs} ms</div>
+                  <div className="kv-value">
+                    {insight.realTimeWithheld ? 'Withheld' : `${insight.distinguishableThresholdMs} ms`}
+                  </div>
                 </div>
               </div>
             </div>

@@ -771,6 +771,41 @@ describe('Milestone 1.5 unseen biomechanical edge-case tests', () => {
     expect(result.legExtensionOnset.timestampSec!).toBeLessThan(1.5);
   });
 
+  it('REGRESSION: an extreme post-serve landing knee tuck (>1.15s after toss) cannot outscore a moderate serve drive', () => {
+    const base = buildControlledServeObservations({
+      tossPeakTimeSec: 0.92,
+      kneeTroughTimeSec: 1.42,
+      durationSec: 2.55,
+      fps: 24,
+    });
+    const withHugeLandingTuck = base.map((obs) => {
+      const ts = obs.timestampSec;
+      // Moderate 45-degree serve drive around 1.42s (+0.50s after toss)
+      const driveBend = Math.exp(-((ts - 1.42) ** 2) / (2 * 0.14 * 0.14));
+      // Extreme 135-degree post-serve landing tuck around 2.26s (+1.34s after toss)
+      const landingTuck = Math.exp(-((ts - 2.26) ** 2) / (2 * 0.1 * 0.1));
+      const angle = Math.max(35, 174 - 45 * driveBend - 135 * landingTuck);
+      const lms = obs.landmarks.map((lm) => ({ ...lm }));
+      placeLegAngle(lms, LANDMARK.LEFT_HIP, LANDMARK.LEFT_KNEE, LANDMARK.LEFT_ANKLE, 0.48, angle, 0.95);
+      placeLegAngle(lms, LANDMARK.RIGHT_HIP, LANDMARK.RIGHT_KNEE, LANDMARK.RIGHT_ANKLE, 0.52, angle, 0.95);
+      return { ...obs, landmarks: lms };
+    });
+
+    const result = analyzeServeTiming({
+      observations: withHugeLandingTuck,
+      dominantHand: 'right',
+      aspectRatio: 16 / 9,
+      trimWindow: { startSec: 0, endSec: 2.54 },
+      delegateUsed: 'TEST',
+      modelName: 'Test Model',
+    });
+
+    expect(result.status).toBe('complete');
+    expect(result.legExtensionOnset.detected).toBe(true);
+    expect(result.legExtensionOnset.timestampSec!).toBeGreaterThanOrEqual(1.38);
+    expect(result.legExtensionOnset.timestampSec!).toBeLessThanOrEqual(1.65);
+  });
+
   it('states plainly when moments are too close to tell which came first', () => {
     const observations = buildControlledServeObservations({
       tossPeakTimeSec: 1.06,

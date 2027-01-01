@@ -28,6 +28,10 @@ export interface VideoMetadata {
   objectUrl: string;
   /** True only for the cleared sample clip bundled in public/samples/ */
   isBundledSample?: boolean;
+  /** Optional featured player display name for cleared public demo clips */
+  samplePlayerName?: string;
+  /** Optional license/non-endorsement credit for cleared public demo clips */
+  sampleAttribution?: string;
 }
 
 export interface TrimWindow {
@@ -108,6 +112,7 @@ export interface DetectedEvent {
   reasonIfUnavailable?: string;
   unavailableCode?:
     | 'no_person'
+    | 'device_skipped_frames'
     | 'insufficient_visibility'
     | 'peak_occluded_in_gap'
     | 'wrist_continuously_descending'
@@ -134,7 +139,9 @@ export interface CadenceMetrics {
   analyzedDurationSec: number;
   expectedTrimDurationSec: number;
   decodingIncomplete: boolean;
-  extractionMethod: 'seek_dedup' | 'rvfc_sequential' | 'test';
+  /** True when large interior decoding gaps (> 160 ms) or sparse capture indicate the device skipped frames */
+  hasLargeDecodingGaps: boolean;
+  extractionMethod: 'paused_seek_pts' | 'decoupled_rvfc' | 'seek_dedup' | 'rvfc_sequential' | 'test';
   timestampPrecision: TimestampPrecision;
   minIntervalMs: number | null;
   medianIntervalMs: number | null;
@@ -148,6 +155,7 @@ export type QualitySeverity = 'info' | 'warning' | 'error';
 export interface QualityIssue {
   code:
     | 'no_person_detected'
+    | 'device_skipped_frames'
     | 'sparse_pose_detection'
     | 'tossing_wrist_unreliable'
     | 'peak_occluded_in_gap'

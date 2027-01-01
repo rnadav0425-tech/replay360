@@ -125,7 +125,7 @@ function makeFullServeAnalysis(): ServeTimingAnalysis {
 }
 
 describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
-  it('StartScreen keeps Choose video primary, Record secondary, and exposes Try a real serve beside playable preview', () => {
+  it('StartScreen keeps Choose video primary, Record secondary, and exposes Watch Zarina Diyas serve beside playable preview', () => {
     const onTrySampleServe = vi.fn();
     render(
       <StartScreen
@@ -139,12 +139,47 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
 
     expect(screen.getByRole('button', { name: /Choose video/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Record/i })).toBeInTheDocument();
-    const trySampleBtn = screen.getByRole('button', { name: /Try a real serve/i });
-    expect(trySampleBtn).toBeInTheDocument();
+    const watchProBtn = screen.getByRole('button', { name: /Watch Zarina Diyas serve/i });
+    expect(watchProBtn).toBeInTheDocument();
     expect(document.getElementById('sample-serve-preview-video')).toBeInTheDocument();
+    // Should not show internal technical detector jargon on the featured demo card
+    expect(screen.queryByText(/no hardcoded timestamps/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/not an endorsement/i)).toBeInTheDocument();
 
-    fireEvent.click(trySampleBtn);
+    fireEvent.click(watchProBtn);
     expect(onTrySampleServe).toHaveBeenCalledTimes(1);
+  });
+
+  it('ReviewScreen explains a featured pro serve neutrally without claiming one pro timing is ideal for everyone', () => {
+    const full = makeFullServeAnalysis();
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    render(
+      <ReviewScreen
+        video={{
+          ...mockVideo,
+          isBundledSample: true,
+          samplePlayerName: 'Zarina Diyas',
+          sampleAttribution:
+            'Zarina Diyas · Wimbledon 2017 · Filmed by John Lees Edmondson (CC BY-SA 4.0) · Not an endorsement',
+        }}
+        analysis={full}
+        onOverrideEvent={vi.fn()}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Zarina Diyas’ knees began to straighten/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/one tour player’s timing isn’t an ideal target for everyone/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Not an endorsement/i)).toBeInTheDocument();
+
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
   });
 
   it('renders ONE concise recovery card when no player is detected instead of repetitive unavailable cards', () => {
@@ -367,5 +402,74 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText(/Manually marked/i).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByRole('button', { name: /Replay both in slow motion/i })).toBeInTheDocument();
+  });
+
+  it('REGRESSION: distinguishes "This device skipped part of the video" from wrist invisibility and does not tell the user to refilm', () => {
+    // Simulates a 2.52s clip where a slow device only decoded 12 frames with a 480 ms gap across the peak
+    const sparseTimestamps = [0.0, 0.24, 0.48, 0.72, 1.2, 1.44, 1.68, 1.92, 2.16, 2.28, 2.4, 2.48];
+    const obs = sparseTimestamps.map((ts) => {
+      const lms: PoseLandmark[] = Array.from({ length: 33 }, () => ({
+        x: 0.5,
+        y: 0.5,
+        z: 0,
+        visibility: 0.92,
+      }));
+      const lift = Math.exp(-((ts - 1.0) ** 2) / (2 * 0.25 * 0.25));
+      lms[LANDMARK.LEFT_WRIST] = { x: 0.55, y: 0.52 - 0.35 * lift, z: 0, visibility: 0.95 };
+      lms[LANDMARK.LEFT_HIP] = { x: 0.5, y: 0.56, z: 0, visibility: 0.95 };
+      lms[LANDMARK.LEFT_KNEE] = { x: 0.53, y: 0.72, z: 0, visibility: 0.95 };
+      lms[LANDMARK.LEFT_ANKLE] = { x: 0.5, y: 0.88, z: 0, visibility: 0.95 };
+      return { timestampSec: ts, landmarks: lms };
+    });
+
+    const skippedAnalysis = analyzeServeTiming({
+      observations: obs,
+      dominantHand: 'right',
+      aspectRatio: 4 / 3,
+      trimWindow: { startSec: 0, endSec: 2.52 },
+      delegateUsed: 'TEST',
+      modelName: 'Test Model',
+    });
+
+    expect(skippedAnalysis.cadence.hasLargeDecodingGaps).toBe(true);
+    expect(skippedAnalysis.tossWristPeak.unavailableCode).toBe('device_skipped_frames');
+    expect(skippedAnalysis.legExtensionOnset.unavailableCode).toBe('device_skipped_frames');
+
+    const onRetry = vi.fn();
+    render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={skippedAnalysis}
+        onOverrideEvent={vi.fn()}
+        onRetryAnalysis={onRetry}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/This device skipped part of the video/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Analyze again/i })).toBeInTheDocument();
+    // Must NOT blame filming or wrist visibility when the software skipped frames
+    expect(screen.queryByRole('button', { name: /How to film/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Tossing hand wasn’t clearly visible/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Analyze again/i }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('REGRESSION: hides body highlight when nearest analyzed frame is too far from the frame currently on screen', async () => {
+    const { selectSynchronizedFrame } = await import('../src/visualization/overlayRenderer');
+    const full = makeFullServeAnalysis();
+    // Keep only frames at 0.20s and 0.68s (480ms gap between them)
+    const gappedFrames = [full.frames[0], full.frames[19]];
+
+    // Right on top of frame 0 (0.20s) -> synchronized highlight allowed
+    const onFrame = selectSynchronizedFrame(gappedFrames, 0.21, 40);
+    expect(onFrame.synchronizedFrame).not.toBeNull();
+
+    // Right in the middle of the 480ms gap (0.44s is 240ms away from either analyzed frame!) -> highlight MUST hide
+    const inGap = selectSynchronizedFrame(gappedFrames, 0.44, 40);
+    expect(inGap.synchronizedFrame).toBeNull();
   });
 });

@@ -4,7 +4,12 @@ import { applyUserEventOverride } from './analysis/serveTimingDetector';
 import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
 import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
-import { SAMPLE_SERVE_URL, StartScreen } from './components/StartScreen';
+import {
+  FEATURED_PLAYER_NAME,
+  SAMPLE_SERVE_ATTRIBUTION,
+  SAMPLE_SERVE_URL,
+  StartScreen,
+} from './components/StartScreen';
 import { TopNav } from './components/TopNav';
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
 import { captureLocalFrameThumbnail } from './video/frameExtractor';
@@ -200,7 +205,7 @@ export function App() {
         throw new Error(`Could not load the sample serve clip (HTTP ${response.status}).`);
       }
       const blob = await response.blob();
-      const sampleFile = new File([blob], 'sample-serve-side-view.mp4', {
+      const sampleFile = new File([blob], 'pro-serve-zarina-diyas-wimbledon.mp4', {
         type: blob.type || 'video/mp4',
       });
 
@@ -213,6 +218,8 @@ export function App() {
       const metadata: VideoMetadata = {
         ...baseMeta,
         isBundledSample: true,
+        samplePlayerName: FEATURED_PLAYER_NAME,
+        sampleAttribution: SAMPLE_SERVE_ATTRIBUTION,
       };
       const nextTrim: TrimWindow = {
         startSec: 0,
@@ -360,6 +367,10 @@ export function App() {
           analysis={analysis}
           blindValidationInitial={Boolean(athleteContext.blindValidationMode)}
           onOverrideEvent={handleOverrideEvent}
+          onRetryAnalysis={() => {
+            setScreen('setup');
+            void handleStartAnalysis();
+          }}
           onRetrim={() => setScreen('setup')}
           onShowFilmingGuide={() => {
             setStartGuideOpen(true);

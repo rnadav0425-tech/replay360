@@ -47,10 +47,44 @@ function normalizeReasonFragment(reason: string | undefined, fallback: string): 
 
 /**
  * Builds one plain-English headline + sentence describing strictly what was observed in this clip.
- * Never invents a timing difference or coaching prescription when either moment is unclear.
+ * Never invents a timing difference or coaching prescription when either moment is unclear,
+ * and never claims a featured professional's timing is the ideal target for everyone.
  */
-export function buildPlainEnglishSummary(analysis: ServeTimingAnalysis): PlainEnglishSummary {
+export function buildPlainEnglishSummary(
+  analysis: ServeTimingAnalysis,
+  samplePlayerName?: string,
+): PlainEnglishSummary {
   if (analysis.timing.available) {
+    if (samplePlayerName && analysis.tossWristPeak.timestampSec !== null && analysis.legExtensionOnset.timestampSec !== null) {
+      const tossTime = formatMomentTimestamp(
+        analysis.tossWristPeak.timestampSec,
+        analysis.cadence.timestampPrecision,
+      );
+      const legTime = formatMomentTimestamp(
+        analysis.legExtensionOnset.timestampSec,
+        analysis.cadence.timestampPrecision,
+      );
+      const possessive = samplePlayerName.endsWith('s')
+        ? `${samplePlayerName}’`
+        : `${samplePlayerName}’s`;
+      const absSec =
+        analysis.timing.deltaMs !== null ? (Math.abs(analysis.timing.deltaMs) / 1000).toFixed(2) : null;
+
+      let headline = analysis.timing.headline;
+      if (analysis.timing.category === 'leg_after_toss_peak' && absSec !== null) {
+        headline = `${possessive} knees began to straighten ${absSec}s after her tossing hand peaked.`;
+      } else if (analysis.timing.category === 'leg_before_toss_peak' && absSec !== null) {
+        headline = `${possessive} knees began to straighten ${absSec}s before her tossing hand peaked.`;
+      } else if (analysis.timing.category === 'too_close_to_tell') {
+        headline = 'These moments are too close to tell which came first.';
+      }
+
+      return {
+        headline,
+        sentence: `In this clip, the tossing wrist peaked around ${tossTime} and visible knee opening began around ${legTime}. Every server has their own rhythm—one tour player’s timing isn’t an ideal target for everyone.`,
+      };
+    }
+
     return {
       headline: analysis.timing.headline,
       sentence: analysis.timing.neutralExplanation,
@@ -69,7 +103,7 @@ export function buildPlainEnglishSummary(analysis: ServeTimingAnalysis): PlainEn
     );
     return {
       headline: 'Tossing hand found — knees couldn’t be verified',
-      sentence: `In this clip, your tossing hand peaked around ${tossTime}, but knee straightening couldn’t be verified because ${reason}. No timing difference was estimated.`,
+      sentence: `In this clip, the tossing hand peaked around ${tossTime}, but knee straightening couldn’t be verified because ${reason}. No timing difference was estimated.`,
     };
   }
 
@@ -81,7 +115,23 @@ export function buildPlainEnglishSummary(analysis: ServeTimingAnalysis): PlainEn
     );
     return {
       headline: 'Knees found — tossing hand couldn’t be verified',
-      sentence: `In this clip, your knees began to straighten around ${legTime}, but the tossing-hand peak couldn’t be verified because ${reason}. No timing difference was estimated.`,
+      sentence: `In this clip, the knees began to straighten around ${legTime}, but the tossing-hand peak couldn’t be verified because ${reason}. No timing difference was estimated.`,
+    };
+  }
+
+  if (
+    !toss.detected &&
+    !leg.detected &&
+    (toss.unavailableCode === 'device_skipped_frames' ||
+      leg.unavailableCode === 'device_skipped_frames')
+  ) {
+    const gapText =
+      analysis.cadence.maxIntervalMs !== null
+        ? ` (gaps up to ${Math.round(analysis.cadence.maxIntervalMs)} ms across ${analysis.cadence.uniqueDecodedFrameCount} decoded frames)`
+        : '';
+    return {
+      headline: 'This device skipped part of the video',
+      sentence: `Frame decoding skipped stretches of the clip${gapText}, so Replay 360 couldn’t verify either moment. Your video may be completely fine—try analyzing again or closing heavy browser tabs instead of refilming.`,
     };
   }
 
@@ -99,10 +149,14 @@ export function buildPlainEnglishSummary(analysis: ServeTimingAnalysis): PlainEn
   };
 }
 
-export function buildMomentCards(analysis: ServeTimingAnalysis): MomentCardViewModel[] {
+export function buildMomentCards(
+  analysis: ServeTimingAnalysis,
+  samplePlayerName?: string,
+): MomentCardViewModel[] {
   const precision = analysis.cadence.timestampPrecision;
   const toss = analysis.tossWristPeak;
   const leg = analysis.legExtensionOnset;
+  const isFeaturedClip = Boolean(samplePlayerName);
 
   const tossCard: MomentCardViewModel = {
     id: 'toss_peak',
@@ -113,7 +167,9 @@ export function buildMomentCards(analysis: ServeTimingAnalysis): MomentCardViewM
     detailLine: toss.detected
       ? toss.origin === 'user_adjusted'
         ? 'Marked manually by you on this clip.'
-        : 'Tracks your tossing wrist only—not ball release or ball apex.'
+        : isFeaturedClip
+          ? 'Tracks the tossing wrist only—not ball release or ball apex.'
+          : 'Tracks your tossing wrist only—not ball release or ball apex.'
       : toss.reasonIfUnavailable ?? 'Tossing hand peak could not be verified.',
     thumbnailDataUrl: toss.thumbnailDataUrl ?? null,
     targetTimestampSec: toss.timestampSec,
@@ -134,7 +190,9 @@ export function buildMomentCards(analysis: ServeTimingAnalysis): MomentCardViewM
         ? 'Marked manually by you on this clip.'
         : analysis.legEvidenceSource === 'both'
           ? 'Estimated from consistent opening across both knees.'
-          : `Estimated from your ${analysis.legEvidenceSource} leg, which stayed clearest in view.`
+          : isFeaturedClip
+            ? `Estimated from the ${analysis.legEvidenceSource} leg, which stayed clearest in view.`
+            : `Estimated from your ${analysis.legEvidenceSource} leg, which stayed clearest in view.`
       : leg.reasonIfUnavailable ?? 'Knee straightening start could not be verified.',
     thumbnailDataUrl: leg.thumbnailDataUrl ?? null,
     targetTimestampSec: leg.timestampSec,
@@ -200,6 +258,16 @@ export function buildValidationReportMarkdown({
 
 export function isNoPersonAnalysis(analysis: ServeTimingAnalysis): boolean {
   return analysis.qualityIssues.some((q) => q.code === 'no_person_detected');
+}
+
+export function isDeviceSkippedAnalysis(analysis: ServeTimingAnalysis): boolean {
+  return (
+    !isNoPersonAnalysis(analysis) &&
+    !analysis.tossWristPeak.detected &&
+    !analysis.legExtensionOnset.detected &&
+    (analysis.tossWristPeak.unavailableCode === 'device_skipped_frames' ||
+      analysis.legExtensionOnset.unavailableCode === 'device_skipped_frames')
+  );
 }
 
 export function hasAnyUserOverride(analysis: ServeTimingAnalysis): boolean {

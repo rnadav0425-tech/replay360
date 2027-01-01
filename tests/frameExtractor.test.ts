@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   compareFrameSignatures,
+  evaluateExtractionCoverage,
   orchestrateFrameExtraction,
   type FrameExtractionSummary,
 } from '../src/video/frameExtractor';
@@ -12,8 +13,14 @@ function makeSummary(
     requestedSampleCount: 10,
     uniqueDecodedFrameCount: 6,
     duplicateFramesSkipped: 0,
+    coveredSpanSec: 1.8,
+    largestInteriorGapMs: 40,
     timestampPrecision:
-      overrides.extractionMethod === 'rvfc_sequential' ? 'exact_media_time' : 'approximate_seek',
+      overrides.extractionMethod === 'paused_seek_pts' ||
+      overrides.extractionMethod === 'decoupled_rvfc' ||
+      overrides.extractionMethod === 'rvfc_sequential'
+        ? 'exact_media_time'
+        : 'approximate_seek',
     decodingIncomplete: false,
     ...overrides,
   };
@@ -36,7 +43,113 @@ describe('Frame pixel deduplication signatures', () => {
   });
 });
 
-describe('Retry attempt isolation regression tests', () => {
+describe('Coverage quality gate & automatic retry regression tests', () => {
+  it('rejects a 2.52s run that reached the end with only 20 frames and a 360 ms interior gap', () => {
+    const cov = evaluateExtractionCoverage(
+      {
+        uniqueDecodedFrameCount: 20,
+        coveredSpanSec: 2.48,
+        largestInteriorGapMs: 360,
+        decodingIncomplete: false,
+      },
+      2.52,
+    );
+    expect(cov.acceptable).toBe(false);
+    expect(cov.hasLargeInteriorGap).toBe(true);
+  });
+
+  it('rejects a 2.52s run that reached the end with only 12 frames and a 480 ms interior gap', () => {
+    const cov = evaluateExtractionCoverage(
+      {
+        uniqueDecodedFrameCount: 12,
+        coveredSpanSec: 2.48,
+        largestInteriorGapMs: 480,
+        decodingIncomplete: false,
+      },
+      2.52,
+    );
+    expect(cov.acceptable).toBe(false);
+    expect(cov.hasLargeInteriorGap).toBe(true);
+  });
+
+  it('accepts full 63-frame 25 fps coverage with 40 ms frame spacing', () => {
+    const cov = evaluateExtractionCoverage(
+      {
+        uniqueDecodedFrameCount: 63,
+        coveredSpanSec: 2.48,
+        largestInteriorGapMs: 40,
+        decodingIncomplete: false,
+      },
+      2.52,
+    );
+    expect(cov.acceptable).toBe(true);
+    expect(cov.hasLargeInteriorGap).toBe(false);
+  });
+
+  it('automatically retries with fallback when primary reaches the end but has a 480 ms interior gap', async () => {
+    const collectedFrames: number[] = [];
+    let resetCount = 0;
+
+    const summary = await orchestrateFrameExtraction(
+      {
+        objectUrl: 'blob:test',
+        trimWindow: { startSec: 0, endSec: 2.52 },
+        onReset: () => {
+          resetCount += 1;
+          collectedFrames.length = 0;
+        },
+        onFrame: ({ actualTimestampSec }) => {
+          collectedFrames.push(actualTimestampSec);
+        },
+      },
+      {
+        supportsRVFC: true,
+        runPrimary: async (opts) => {
+          // Simulates slow-device run: 12 frames reaching 2.48s with a 480ms hole in the middle
+          const pts = [0, 0.2, 0.4, 0.88, 1.1, 1.32, 1.54, 1.76, 1.98, 2.2, 2.34, 2.48];
+          for (let i = 0; i < pts.length; i++) {
+            await opts.onFrame({
+              canvas: {} as HTMLCanvasElement,
+              actualTimestampSec: pts[i],
+              sampleIndex: i,
+              estimatedTotalSamples: 63,
+            });
+          }
+          return makeSummary({
+            extractionMethod: 'paused_seek_pts',
+            uniqueDecodedFrameCount: pts.length,
+            coveredSpanSec: 2.48,
+            largestInteriorGapMs: 480,
+            decodingIncomplete: false,
+          });
+        },
+        runFallback: async (opts) => {
+          for (let i = 0; i < 63; i++) {
+            await opts.onFrame({
+              canvas: {} as HTMLCanvasElement,
+              actualTimestampSec: Number((i * 0.04).toFixed(3)),
+              sampleIndex: i,
+              estimatedTotalSamples: 63,
+            });
+          }
+          return makeSummary({
+            extractionMethod: 'decoupled_rvfc',
+            uniqueDecodedFrameCount: 63,
+            coveredSpanSec: 2.48,
+            largestInteriorGapMs: 40,
+            decodingIncomplete: false,
+          });
+        },
+      },
+    );
+
+    expect(resetCount).toBe(1);
+    expect(summary.extractionMethod).toBe('decoupled_rvfc');
+    expect(summary.uniqueDecodedFrameCount).toBe(63);
+    expect(summary.largestInteriorGapMs).toBe(40);
+    expect(collectedFrames.length).toBe(63);
+  });
+
   it('never pairs Attempt 1 frame counts with an emptied buffer when Attempt 2 fails without restore', async () => {
     const collectedFrames: number[] = [];
 
@@ -54,7 +167,7 @@ describe('Retry attempt isolation regression tests', () => {
         },
         {
           supportsRVFC: true,
-          runRVFC: async (opts) => {
+          runPrimary: async (opts) => {
             for (let i = 0; i < 6; i++) {
               await opts.onFrame({
                 canvas: {} as HTMLCanvasElement,
@@ -64,17 +177,19 @@ describe('Retry attempt isolation regression tests', () => {
               });
             }
             return makeSummary({
-              extractionMethod: 'rvfc_sequential',
+              extractionMethod: 'paused_seek_pts',
               uniqueDecodedFrameCount: 6,
+              coveredSpanSec: 0.2,
+              largestInteriorGapMs: 40,
               decodingIncomplete: true,
             });
           },
-          runSeekFallback: async () => {
-            throw new Error('Seek timed out at 0.00s.');
+          runFallback: async () => {
+            throw new Error('Fallback playback stalled');
           },
         },
       ),
-    ).rejects.toThrow(/Seek timed out/i);
+    ).rejects.toThrow(/Fallback playback stalled/i);
 
     expect(collectedFrames.length).toBe(0);
   });
@@ -103,7 +218,7 @@ describe('Retry attempt isolation regression tests', () => {
       },
       {
         supportsRVFC: true,
-        runRVFC: async (opts) => {
+        runPrimary: async (opts) => {
           for (let i = 0; i < 6; i++) {
             await opts.onFrame({
               canvas: {} as HTMLCanvasElement,
@@ -113,18 +228,20 @@ describe('Retry attempt isolation regression tests', () => {
             });
           }
           return makeSummary({
-            extractionMethod: 'rvfc_sequential',
+            extractionMethod: 'paused_seek_pts',
             uniqueDecodedFrameCount: 6,
+            coveredSpanSec: 0.2,
+            largestInteriorGapMs: 40,
             decodingIncomplete: true,
           });
         },
-        runSeekFallback: async () => {
-          throw new Error('Non-seekable stream');
+        runFallback: async () => {
+          throw new Error('Non-playable stream');
         },
       },
     );
 
-    expect(summary.extractionMethod).toBe('rvfc_sequential');
+    expect(summary.extractionMethod).toBe('paused_seek_pts');
     expect(summary.uniqueDecodedFrameCount).toBe(6);
     expect(collectedFrames.length).toBe(summary.uniqueDecodedFrameCount);
   });
@@ -145,7 +262,7 @@ describe('Retry attempt isolation regression tests', () => {
       },
       {
         supportsRVFC: true,
-        runRVFC: async (opts) => {
+        runPrimary: async (opts) => {
           for (let i = 0; i < 6; i++) {
             await opts.onFrame({
               canvas: {} as HTMLCanvasElement,
@@ -155,12 +272,14 @@ describe('Retry attempt isolation regression tests', () => {
             });
           }
           return makeSummary({
-            extractionMethod: 'rvfc_sequential',
+            extractionMethod: 'paused_seek_pts',
             uniqueDecodedFrameCount: 6,
+            coveredSpanSec: 0.2,
+            largestInteriorGapMs: 40,
             decodingIncomplete: true,
           });
         },
-        runSeekFallback: async (opts) => {
+        runFallback: async (opts) => {
           for (let i = 0; i < 4; i++) {
             await opts.onFrame({
               canvas: {} as HTMLCanvasElement,
@@ -170,16 +289,17 @@ describe('Retry attempt isolation regression tests', () => {
             });
           }
           return makeSummary({
-            extractionMethod: 'seek_dedup',
+            extractionMethod: 'decoupled_rvfc',
             uniqueDecodedFrameCount: 4,
+            coveredSpanSec: 0.3,
+            largestInteriorGapMs: 100,
             decodingIncomplete: true,
           });
         },
       },
     );
 
-    // Must match Attempt 2 (seek_dedup, 4 frames) — NEVER Attempt 1's 6 frames!
-    expect(summary.extractionMethod).toBe('seek_dedup');
+    expect(summary.extractionMethod).toBe('decoupled_rvfc');
     expect(summary.uniqueDecodedFrameCount).toBe(4);
     expect(collectedFrames.length).toBe(4);
   });

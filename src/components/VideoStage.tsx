@@ -19,8 +19,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { findNearestFrameIndex } from '../analysis/serveTimingDetector';
-import { renderAnalysisOverlay } from '../visualization/overlayRenderer';
+import { renderAnalysisOverlay, selectSynchronizedFrame } from '../visualization/overlayRenderer';
 import type {
   ObservationFocus,
   OverlayVisibility,
@@ -129,12 +128,15 @@ export function VideoStage({
     }
   }, [loopBounds, loopEvents, analysis.trimWindow, hideAutomaticMarkers, onIntroReplayFinished]);
 
-  const currentFrameIdx = useMemo(
-    () => findNearestFrameIndex(analysis.frames, currentTimeSec),
-    [analysis.frames, currentTimeSec],
+  const { frameIndex: currentFrameIdx, synchronizedFrame: currentFrame } = useMemo(
+    () =>
+      selectSynchronizedFrame(
+        analysis.frames,
+        currentTimeSec,
+        analysis.cadence.medianIntervalMs,
+      ),
+    [analysis.frames, currentTimeSec, analysis.cadence.medianIntervalMs],
   );
-  const currentFrame =
-    currentFrameIdx !== null ? analysis.frames[currentFrameIdx] ?? null : null;
 
   // Observe viewport size changes (desktop resize, mobile rotate, fullscreen)
   useEffect(() => {

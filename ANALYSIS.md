@@ -1,6 +1,6 @@
-# Replay 360 — Technical Analysis Specification (Milestone 1.5)
+# Replay 360 — Technical Analysis Specification (Milestone 1.7)
 
-This document details how Replay 360 decodes video frames, tracks landmarks, filters noise without bridging gaps, detects Milestone 1.5 tennis serve moments, separates manual overrides from automatic detections, and accounts for sampling resolution.
+This document details how Replay 360 decodes video frames independently of device speed, tracks landmarks, filters noise without bridging gaps, detects tennis serve moments, separates manual overrides from automatic detections, and accounts for sampling resolution.
 
 ---
 
@@ -11,34 +11,35 @@ All steps run locally inside the browser tab using self-hosted fonts, self-hoste
 ```text
 Local Video File
   └─> src/video/videoLoader.ts          (Format/size/codec validation, Object URL lifecycle)
-        └─> src/video/frameExtractor.ts (RVFC Media PTS primary; seek pixel-dedup fallback; local thumbnails)
+        └─> src/video/frameExtractor.ts (Paused deterministic seek + Media PTS primary; decoupled rVFC fallback; coverage audit)
               └─> src/pose/poseEngine.ts (MediaPipe PoseLandmarker Full v1, pooled warm WASM + forceFreshInstance reset)
-                    └─> src/analysis/serveTimingDetector.ts (Gap-breaking filter, wrist morphology, independent per-leg knees)
-                          ├─> src/visualization/overlayRenderer.ts (Face-safe, video-clamped, gap-breaking canvas overlays)
-                          └─> src/coaching/evidenceInterpreter.ts  (Neutral athlete cards & provenance labels)
+                    └─> src/analysis/serveTimingDetector.ts (Gap-breaking filter, device-skipped attribution, wrist morphology, independent per-leg knees)
+                          ├─> src/visualization/overlayRenderer.ts (Stale-frame guard, face-safe, video-clamped, gap-breaking canvas overlays)
+                          └─> src/coaching/evidenceInterpreter.ts  (Neutral athlete cards, device-skipped recovery & provenance labels)
 ```
 
 ---
 
 ## 2. Video Frame Decoding & Timestamp Integrity (`src/video/frameExtractor.ts`)
 
-### Why Milestone 1 Over-Reported Frame Counts
-In Milestone 1, seeking at 40 Hz (`25 ms` steps) on a 1.2s 24 fps clip reported `48` analyzed samples because Chromium sets `video.currentTime` to the requested seek position even when consecutive seeks render the same underlying 24 fps picture.
+### Why Real-Time `rVFC` Dropped Frames on Slow Devices (M1.6 Root Cause)
+In Milestone 1.6, running synchronous MediaPipe WASM inference inside `requestVideoFrameCallback` during `1×` playback caused slow CPU-bound browsers to advance media time across 360–480 ms stretches while inference blocked the main thread. Because the old coverage check only verified whether the final timestamp reached `>= 72%` of clip duration, large interior holes were treated as complete decoding.
 
-### Milestone 1.5 Fix
-1. **Primary Strategy — `requestVideoFrameCallback` (`rvfc_sequential`, `timestampPrecision: 'exact_media_time'`):**
-   - Pauses immediately inside each `requestVideoFrameCallback` before running MediaPipe inference, then resumes playback so slow CPU WASM does not drop frames.
-   - Records `metadata.mediaTime` (genuine presentation timestamp) and `metadata.presentedFrames` to skip duplicate presentations without inventing synthetic intermediate timestamps.
-   - Tracks `requestedSampleCount`, `uniqueDecodedFrameCount`, and `duplicateFramesSkipped` separately.
-2. **Fallback Strategy — Pixel-Deduplicated Seeking (`seek_dedup`, `timestampPrecision: 'approximate_seek'`):**
-   - Used when `requestVideoFrameCallback` is unsupported, stalls, or yields incomplete coverage.
-   - Before starting fallback, `pipeline.ts` executes `onReset()`, which clears `observations` **and** tears down and re-creates a fresh `PoseLandmarker` (`forceFreshInstance: true`) so temporal tracker state is never carried across extraction passes.
+### Milestone 1.7 Architecture
+1. **Primary Strategy — Paused Deterministic Stepping with Exact Media PTS (`paused_seek_pts`, `timestampPrecision: 'exact_media_time'`):**
+   - Keeps a hidden DOM-attached `<video>` **100% paused** during pose inference so CPU throttling or slower devices never skip frames.
+   - Steps deterministically at `<= 1/62s` (`~16.1 ms`) across `[trimStart, trimEnd]`, reading exact presentation timestamps (`metadata.mediaTime`) via `requestVideoFrameCallback` on each paused seek (`seekPausedWithExactPTS`).
+   - Deduplicates strictly by exact `mediaTime` when available (preventing duplicate inflation while preserving 100% of frames on 24, 25, 30, 60 fps, and VFR clips), falling back to 16×16 Rec.601 luma-signature dedup (`approximate_seek`) on browsers without paused-seek `rVFC`.
    - Seek timeouts (`3500 ms`) explicitly **reject** instead of silently resolving as valid frames.
-   - Computes a 16×16 Rec.601 luma signature (`computeFrameLumaSignature`) and skips repeated pictures (`compareFrameSignatures < 0.35`) when stepping faster than native FPS.
-   - Explicitly labels timestamps `approximate_seek` (`~1.00s (approx.)`) in the UI whenever seek fallback is used.
-3. **Incomplete Decoding Guard:**
-   - Flags `decodingIncomplete: true` if playback stalls, seek errors terminate early, or unique decoded frames cover `< 72%` of a trim window `> 0.5s`. Incomplete decoding prevents claiming a `complete` automatic analysis.
-4. **Local Frame Thumbnails:**
+2. **Interior-Gap Coverage Audit (`evaluateExtractionCoverage`):**
+   - Rejects a decoding attempt as incomplete (`hasLargeDecodingGaps` / `decodingIncomplete`) whenever consecutive decoded frames have interior gaps `> 160 ms`, effective density drops below `10 fps`, or decoded span covers `< 72%` of trim duration — even if the last frame reached the end of the clip.
+3. **Automatic Fallback — Decoupled Two-Phase `rVFC` (`decoupled_rvfc`) + Atomic Attempt Isolation:**
+   - When the primary pass fails coverage checks, `orchestrateFrameExtraction` automatically invokes `onReset()` (clearing observations and creating a fresh `PoseLandmarker` instance) and retries with a decoupled `0.5×` capture-only pass (zero pose inference during playback) followed by a paused pose pass.
+   - `pipeline.ts` snapshots the best prior attempt via `onRestorePreviousAttempt`, ensuring a failed or lower-coverage fallback can never mismatch frame counts from one attempt with tracking data from another.
+4. **Device-Skipped Attribution & Stale Highlight Guard:**
+   - When large decoding gaps (`> 160 ms`) or sparse decoding prevent event verification, `serveTimingDetector.ts` emits `unavailableCode: 'device_skipped_frames'` so the UI tells the athlete *"This device skipped part of the video"* (offering **Analyze again**) instead of blaming camera angle or wrist visibility.
+   - During playback, `selectSynchronizedFrame` (`src/visualization/overlayRenderer.ts`) hides any body highlight whenever the nearest analyzed frame is `> min(90 ms, max(55 ms, 1.5 × medianIntervalMs))` from the currently displayed video frame.
+5. **Local Frame Thumbnails:**
    - Captures lightweight JPEG thumbnails (`captureLocalFrameThumbnail`, max 280px width) in browser memory at each detected or manually marked moment so the athlete can visually verify the exact frame.
 
 ---
@@ -64,7 +65,7 @@ In Milestone 1, seeking at 40 Hz (`25 ms` steps) on a 1.2s 24 fps clip reported 
 
 ## 5. Event Detection & Prototype Thresholds (`src/analysis/serveTimingDetector.ts`)
 
-> **Calibration Notice:** All numerical thresholds below are **uncalibrated prototype values** verified on controlled synthetic kinematics and edge cases. They have **not yet been calibrated on real filmed tennis serves** and must be validated/adjusted using independent real footage in Milestone 2.
+> **Calibration Notice:** Numerical thresholds below have been demonstrated on two cleared side-view serves (`Dardo 86 7` and `Zarina Diyas` Wimbledon 2017) plus controlled synthetic edge cases, but are **not yet calibrated across diverse players, angles, clothing, lighting, or high-speed phone footage**.
 
 ### A. Tossing Wrist Peak (`detectTossingWristPeak`)
 - Tracks the non-dominant wrist (`LEFT_WRIST` for right-handed, `RIGHT_WRIST` for left-handed) at `visibility >= 0.45`.
@@ -72,6 +73,7 @@ In Milestone 1, seeking at 40 Hz (`25 ms` steps) on a 1.2s 24 fps clip reported 
   - Prior upward rise `>= 6%` frame height across at least `0.06s` before the candidate (`MIN_WRIST_RISE_BEFORE_PEAK`, `MIN_PRE_PEAK_SPAN_SEC`), AND
   - Either subsequent descent `>= 2.2%` frame height (`MIN_WRIST_DESCENT_AFTER_PEAK`) OR a clearly supported deceleration plateau (`>= 0.08s`, `>= 3` samples within `1.5%` height, velocity `<= 0.08 / s`).
 - **Explicit Rejections:**
+  - **Device-skipped decoding guard (`device_skipped_frames`):** When a missing stretch around the peak is caused by consecutive-frame decoding gaps (`> 160 ms`) rather than visible frames with low wrist visibility, reports device frame-skipping instead of wrist invisibility.
   - **Occlusion gap guard (`peak_occluded_in_gap`):** Rejects claiming an edge point as the peak when the highest visible region borders a `>= 0.14s` visibility gap with rising-in / falling-out motion.
   - **Monotonic edge guards:** Rejects continuously downward clips (`wrist_continuously_descending`, frame 0) and continuously upward clips (`wrist_still_rising_at_end`, final frame).
   - **Ambiguity guard (`ambiguous_multiple_peaks`):** When two or more distinct plausible peaks (`>= 0.35s` apart, secondary prominence `>= 55%` of primary) appear in the clip, refuses to silently pick one and prompts the user to narrow the clip.
@@ -84,10 +86,11 @@ In Milestone 1, seeking at 40 Hz (`25 ms` steps) on a 1.2s 24 fps clip reported 
 - For each leg independently inside each contiguous valid segment:
   - Finds local knee-flexion troughs and advances past flat **trophy-position pauses** (staying within `+3.0°` of minimum angle).
   - Requires **sustained opening** (`>= 10°` net range, angular velocity `>= 22°/s`, persisting across `>= 3` consecutive samples and `>= 75 ms` on that same leg) to reject single-frame noise.
-  - Scores physiological alignment with the serve window (`[-0.65s, +1.15s]` relative to toss peak) to avoid selecting a post-serve **landing knee bend**.
+  - Prioritizes candidates inside the physiological serve window (`[-0.65s, +1.15s]` relative to toss peak) and caps `extensionRange` score contribution at `65°` so an extreme post-serve landing knee tuck cannot outscore a moderate serve drive.
 - Combines left & right leg estimates **only** when both legs independently detect sustained opening within `0.18s`; otherwise uses the single leg with continuous consistent evidence (`legEvidenceSource: 'left' | 'right' | 'both' | 'none'`).
 
 ### C. Local Temporal Resolution & Manual Provenance
 - **No Validated `±ms` Accuracy Guarantee:** Computes local frame spacing (`localSamplingGapMs`) immediately around each event and distinguishes sampling resolution from detection accuracy.
 - **Too-Close-to-Tell Threshold:** When `|deltaMs| <= max(40 ms, 1.15 × localResolutionMs)` for automatic estimates, reports plainly: *"These moments are too close to tell which came first."*
 - **Immutable Automatic Result (`applyUserEventOverride`):** Manual markers carry `origin: 'user_adjusted'` and `confidence: 'manual'` (never `'high'`), preserve automatic `status` and `qualityIssues` (e.g. `no_person_detected`), label timing provenance clearly (`estimated`, `manually_marked`, `mixed`, `unavailable`), and reset restores the exact original automatic analysis.
+

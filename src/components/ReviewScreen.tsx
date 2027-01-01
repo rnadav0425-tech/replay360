@@ -23,6 +23,7 @@ import {
   formatDiffMs,
   formatMomentTimestamp,
   hasAnyUserOverride,
+  isDeviceSkippedAnalysis,
   isNoPersonAnalysis,
 } from '../coaching/evidenceInterpreter';
 import { TelemetryPlot } from './TelemetryPlot';
@@ -40,6 +41,7 @@ interface ReviewScreenProps {
   analysis: ServeTimingAnalysis;
   blindValidationInitial?: boolean;
   onOverrideEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
+  onRetryAnalysis?: () => void;
   onRetrim: () => void;
   onShowFilmingGuide: () => void;
   onNewVideo: () => void;
@@ -56,6 +58,7 @@ export function ReviewScreen({
   analysis,
   blindValidationInitial = false,
   onOverrideEvent,
+  onRetryAnalysis,
   onRetrim,
   onShowFilmingGuide,
   onNewVideo,
@@ -137,9 +140,16 @@ export function ReviewScreen({
     }));
   }, [analysis.trimWindow.startSec]);
 
-  const momentCards = useMemo(() => buildMomentCards(analysis), [analysis]);
-  const summaryCopy = useMemo(() => buildPlainEnglishSummary(analysis), [analysis]);
+  const momentCards = useMemo(
+    () => buildMomentCards(analysis, video.samplePlayerName),
+    [analysis, video.samplePlayerName],
+  );
+  const summaryCopy = useMemo(
+    () => buildPlainEnglishSummary(analysis, video.samplePlayerName),
+    [analysis, video.samplePlayerName],
+  );
   const noPerson = useMemo(() => isNoPersonAnalysis(analysis), [analysis]);
+  const deviceSkipped = useMemo(() => isDeviceSkippedAnalysis(analysis), [analysis]);
   const anyOverride = useMemo(() => hasAnyUserOverride(analysis), [analysis]);
 
   const handlePauseMoment = (id: 'toss_peak' | 'leg_extension', targetTimestampSec: number | null) => {
@@ -167,6 +177,7 @@ export function ReviewScreen({
 
   const showBlindGate = blindValidationInitial && !blind.revealed;
   const showCleanNoPersonState = noPerson && !anyOverride && !showBlindGate;
+  const showDeviceSkippedState = deviceSkipped && !anyOverride && !showBlindGate;
 
   const timingProvenanceBadge =
     analysis.timing.provenance === 'manually_marked'
@@ -280,6 +291,52 @@ export function ReviewScreen({
             </section>
           )}
 
+          {/* ==================== DEVICE-SKIPPED FRAMES RECOVERY STATE ==================== */}
+          {showDeviceSkippedState && (
+            <section id="device-skipped-card" className="finding-card finding-card-error" role="alert">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <AlertCircle size={20} style={{ color: 'var(--status-warn)', flexShrink: 0 }} />
+                <h1 className="finding-headline" style={{ margin: 0 }}>
+                  {summaryCopy.headline}
+                </h1>
+              </div>
+
+              <p className="finding-sub">{summaryCopy.sentence}</p>
+
+              <div className="recovery-actions">
+                {onRetryAnalysis && (
+                  <button
+                    id="btn-recovery-retry"
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={onRetryAnalysis}
+                  >
+                    <RotateCcw size={15} />
+                    <span>Analyze again</span>
+                  </button>
+                )}
+                <button
+                  id="btn-recovery-adjust-clip"
+                  type="button"
+                  className="btn"
+                  onClick={onRetrim}
+                >
+                  <Scissors size={15} />
+                  <span>Adjust clip</span>
+                </button>
+                <button
+                  id="btn-recovery-new-video"
+                  type="button"
+                  className="btn"
+                  onClick={onNewVideo}
+                >
+                  <Film size={15} />
+                  <span>Choose another video</span>
+                </button>
+              </div>
+            </section>
+          )}
+
           {/* ==================== CLEAN NO-PERSON RECOVERY STATE ==================== */}
           {showCleanNoPersonState && (
             <section id="no-person-card" className="finding-card finding-card-error" role="alert">
@@ -330,7 +387,7 @@ export function ReviewScreen({
           )}
 
           {/* ==================== MAIN ATHLETE FINDING & CLICKABLE MOMENTS ==================== */}
-          {!showBlindGate && !showCleanNoPersonState && (
+          {!showBlindGate && !showCleanNoPersonState && !showDeviceSkippedState && (
             <>
               <section id="main-finding-card" className="finding-card">
                 <div className="finding-card-top">
@@ -366,6 +423,10 @@ export function ReviewScreen({
                     <Repeat size={15} />
                     <span>Replay both in slow motion</span>
                   </button>
+                )}
+
+                {video.sampleAttribution && (
+                  <p className="review-sample-credit">{video.sampleAttribution}</p>
                 )}
               </section>
 

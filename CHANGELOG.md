@@ -2,6 +2,23 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.4.0-m1.7] — Milestone 1.7: Device-Independent Repeatability & Verified Pro Serve Demo (Pending Founder Approval)
+
+### Fixed (Priority #1 — Repeatability on Slow Devices)
+- **Eliminated Slow-Device Frame Skipping (`src/video/frameExtractor.ts`):** Replaced real-time playback `rVFC` (which dropped frames across 360–480 ms holes during slow CPU MediaPipe inference) with paused deterministic stepping (`extractFramesViaPausedSeek`, `paused_seek_pts`) that captures genuine presentation timestamps (`metadata.mediaTime`) while keeping `<video>` paused during pose inference. Deduplicates strictly by exact `mediaTime` when available, falling back to 16×16 luma signatures on browsers without paused-seek `rVFC`.
+- **Interior-Gap Coverage Rejection & Automatic Fallback (`evaluateExtractionCoverage`, `extractFramesViaDecoupledRVFC`):** Rejects decoding passes with interior gaps `> 160 ms`, `< 10 fps` effective coverage, or `< 72%` span coverage (even when the final frame reaches clip end) and automatically retries using a decoupled `0.5×` capture-first / pose-second `rVFC` pass while preserving atomic attempt isolation.
+- **Honest Device-Skipped Attribution (`src/analysis/serveTimingDetector.ts`, `src/coaching/evidenceInterpreter.ts`, `src/components/ReviewScreen.tsx`):** Distinguishes large consecutive-frame decoding gaps (`device_skipped_frames`) from genuine wrist/leg invisibility and shows *"This device skipped part of the video"* with **Analyze again** instead of telling athletes to refilm a good clip.
+- **Stale Body Highlight Suppression (`src/visualization/overlayRenderer.ts`, `src/components/VideoStage.tsx`):** Added `selectSynchronizedFrame` to hide overlays whenever the nearest analyzed frame is `> min(90 ms, max(55 ms, 1.5 × medianIntervalMs))` from the currently displayed video frame.
+- **Post-Serve Landing Rebound Guard (`src/analysis/serveTimingDetector.ts`):** Fixed `detectSingleLegExtension` so extreme post-serve landing knee tucks (`> 1.15s` after toss peak) cannot outscore a moderate serve-drive knee extension inside the physiological serve window (`[-0.65s, +1.15s]`).
+
+### Added (Priority #2 — Featured Professional Tour Player Demo & Benchmarks)
+- **Verified Tour Player Featured Demo (`public/samples/pro-serve-zarina-diyas-wimbledon.mp4`):** Replaced the Start-screen featured clip with CC BY-SA 4.0 court-level 2017 Wimbledon footage of former WTA World No. 31 **Zarina Diyas** (filmed by John Lees Edmondson via Wikimedia Commons `File:Zarina Diyas.webm`, documented with ShareAlike & non-endorsement notice in `public/samples/ATTRIBUTION.md`), while permanently retaining the exact M1.6 `2.52s`, `25 fps` `sample-serve-side-view.mp4` clip for repeatability regression testing.
+- **Prominent Two-Column Desktop / Stacked Mobile Showcase (`src/components/StartScreen.tsx`, `src/styles/theme.css`, `src/coaching/evidenceInterpreter.ts`):** Made the playable `16:9` Wimbledon video prominent above the fold on desktop and full-width on mobile (`0px` overflow), kept **Choose video** easy to find, replaced technical detector copy with **`Watch Zarina Diyas serve`**, and explained observed timing neutrally without claiming one professional's timing is ideal for everyone.
+- **10× Repeatability + Multi-FPS + Pro Serve Evidence (`REVIEW.md`, `docs/recordings/m17-pro-serve-journey.mp4`):** Verified 10/10 identical `63/63` (`40 ms`, `1.52s` / `1.84s`, `+0 ms`) runs on `sample-serve-side-view.mp4` across 5× normal + 5× slowed (`4×`–`6×` CPU) Chrome runs, `30/30` (30 fps), `48/48` (60 fps), `21/21` (VFR), and identical `61/61` (`0.92s` / `1.46s`) runs on Zarina Diyas at `1×` and `4×` CPU.
+- **8 New Automated Tests (`56 / 56` passing):** Added coverage for interior-gap rejection, decoupled `rVFC` retry, stale highlight hiding, device-skipped UI recovery, landing-tuck scoring regression, and neutral pro-serve review copy.
+
+---
+
 ## [0.3.0-m1.6] — Milestone 1.6: "Show Me a Real Serve" (Pending Founder Approval)
 
 ### Added

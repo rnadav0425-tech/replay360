@@ -255,6 +255,7 @@ function computeCadenceMetrics(
     extractionMeta?.timestampPrecision ?? 'exact_media_time';
 
   if (uniqueDecodedFrameCount < 2) {
+    const decodingIncomplete = extractionMeta?.decodingIncomplete ?? expectedTrimDurationSec > 0.35;
     return {
       requestedSampleCount,
       uniqueDecodedFrameCount,
@@ -264,7 +265,8 @@ function computeCadenceMetrics(
       poseDetectionRate,
       analyzedDurationSec: 0,
       expectedTrimDurationSec,
-      decodingIncomplete: extractionMeta?.decodingIncomplete ?? expectedTrimDurationSec > 0.35,
+      decodingIncomplete,
+      hasLargeDecodingGaps: decodingIncomplete || expectedTrimDurationSec >= 0.4,
       extractionMethod,
       timestampPrecision,
       minIntervalMs: null,
@@ -301,7 +303,14 @@ function computeCadenceMetrics(
 
   const coverageIncomplete =
     expectedTrimDurationSec > 0.5 && analyzedDurationSec < expectedTrimDurationSec * 0.72;
+  const sparseDensity =
+    expectedTrimDurationSec >= 0.5 && uniqueDecodedFrameCount / expectedTrimDurationSec < 10;
   const decodingIncomplete = Boolean(extractionMeta?.decodingIncomplete || coverageIncomplete);
+  const hasLargeDecodingGaps = Boolean(
+    decodingIncomplete ||
+      (maxIntervalMs !== null && maxIntervalMs > 160) ||
+      sparseDensity,
+  );
 
   return {
     requestedSampleCount,
@@ -313,6 +322,7 @@ function computeCadenceMetrics(
     analyzedDurationSec,
     expectedTrimDurationSec,
     decodingIncomplete,
+    hasLargeDecodingGaps,
     extractionMethod,
     timestampPrecision,
     minIntervalMs,
@@ -446,6 +456,7 @@ function detectTossingWristPeak(
   frames: ReadonlyArray<PoseFrameSample>,
   series: ReadonlyArray<SmoothedSeriesPoint>,
   dominantHand: DominantHand,
+  cadence: CadenceMetrics,
   qualityIssues: QualityIssue[],
 ): DetectedEvent {
   const tossArm = getTossingArmIndices(dominantHand);
@@ -456,6 +467,26 @@ function detectTossingWristPeak(
   const totalValidSamples = segments.reduce((sum, seg) => sum + seg.indices.length, 0);
 
   if (totalValidSamples < 5) {
+    if (cadence.hasLargeDecodingGaps && frames.length < 15 && totalValidSamples > 0) {
+      const gapMs = Math.round(cadence.maxIntervalMs ?? 0);
+      return {
+        detected: false,
+        timestampSec: null,
+        frameIndex: null,
+        origin: 'auto',
+        confidence: 'unavailable',
+        metricValue: null,
+        metricUnit: '% frame height',
+        localSamplingGapMs: null,
+        summary: 'This device skipped part of the video, so Replay 360 couldn’t verify the tossing hand.',
+        reasonIfUnavailable:
+          gapMs > 0
+            ? `This device skipped part of the video (gaps up to ${gapMs} ms). Your clip may be fine—try analyzing again.`
+            : 'This device skipped too many frames during analysis. Your clip may be fine—try analyzing again.',
+        unavailableCode: 'device_skipped_frames',
+      };
+    }
+
     qualityIssues.push({
       code: 'tossing_wrist_unreliable',
       severity: 'error',
@@ -520,7 +551,7 @@ function detectTossingWristPeak(
     };
   }
 
-  // Detect whether the highest visible point sits immediately next to a long occlusion gap
+  // Detect whether the highest visible point sits immediately next to a long occlusion or decoding gap
   const globalSeg = segments[globalMaxSegIdx];
   const nearGapAfterGlobalMax =
     globalMaxSegIdx < segments.length - 1 &&
@@ -528,8 +559,10 @@ function detectTossingWristPeak(
   const nearGapBeforeGlobalMax =
     globalMaxSegIdx > 0 && timestamps[globalMaxIdx] - timestamps[globalSeg.indices[0]] <= 0.1;
 
-  // Check if any long visibility gap splits a rising-into-gap -> descending-out-of-gap peak
+  // Distinguish genuine wrist occlusion (frames WERE decoded inside the gap, with hidden wrist)
+  // from a device decoding skip (consecutive decoded frames jumped across > 160 ms with 0 frames between them).
   let occludedPeakSuspected = false;
+  let occludedGapWasDeviceSkip = false;
   let occludedGapRange: [number, number] | null = null;
   for (let s = 0; s < segments.length - 1; s++) {
     const leftSeg = segments[s].indices;
@@ -539,7 +572,6 @@ function detectTossingWristPeak(
     const gapSec = timestamps[rightStartIdx] - timestamps[leftEndIdx];
     if (gapSec < MAX_CONTINUOUS_GAP_SEC) continue;
 
-    // Look at trend entering the gap and exiting the gap
     const leftLookbackIdx = leftSeg[Math.max(0, leftSeg.length - 4)];
     const rightLookaheadIdx = rightSeg[Math.min(rightSeg.length - 1, 3)];
     const leftElevEnd = smoothedElev[leftEndIdx]!;
@@ -554,6 +586,8 @@ function detectTossingWristPeak(
 
     if ((risingIntoGap || fallingOutOfGap) && edgeNearHighest) {
       occludedPeakSuspected = true;
+      // If rightStartIdx === leftEndIdx + 1, ZERO frames were decoded inside the gap -> device skipped frames!
+      occludedGapWasDeviceSkip = rightStartIdx === leftEndIdx + 1 && gapSec * 1000 > 160;
       occludedGapRange = [timestamps[leftEndIdx], timestamps[rightStartIdx]];
       break;
     }
@@ -659,6 +693,26 @@ function detectTossingWristPeak(
     const gapText = occludedGapRange
       ? `between ${occludedGapRange[0].toFixed(2)}s and ${occludedGapRange[1].toFixed(2)}s`
       : 'around the top of the toss';
+
+    if (occludedGapWasDeviceSkip || (cadence.hasLargeDecodingGaps && !occludedPeakSuspected)) {
+      const gapMs = occludedGapRange
+        ? Math.round((occludedGapRange[1] - occludedGapRange[0]) * 1000)
+        : Math.round(cadence.maxIntervalMs ?? 0);
+      return {
+        detected: false,
+        timestampSec: null,
+        frameIndex: null,
+        origin: 'auto',
+        confidence: 'unavailable',
+        metricValue: null,
+        metricUnit: '% frame height',
+        localSamplingGapMs: null,
+        summary: `This device skipped part of the video ${gapText}, so Replay 360 couldn’t verify when the tossing hand peaked.`,
+        reasonIfUnavailable: `This device skipped part of the video (${gapMs} ms gap ${gapText}). Your footage may be fine—try analyzing again instead of refilming.`,
+        unavailableCode: 'device_skipped_frames',
+      };
+    }
+
     qualityIssues.push({
       code: 'peak_occluded_in_gap',
       severity: 'warning',
@@ -680,8 +734,25 @@ function detectTossingWristPeak(
     };
   }
 
-  // If no complete peak was found, report the exact geometric reason instead of picking frame 0 or last frame
+  // If no complete peak was found, distinguish device-skipped sparse decoding from geometric clip reasons
   if (mergedCandidates.length === 0) {
+    if (cadence.hasLargeDecodingGaps) {
+      const gapMs = Math.round(cadence.maxIntervalMs ?? 0);
+      return {
+        detected: false,
+        timestampSec: null,
+        frameIndex: null,
+        origin: 'auto',
+        confidence: 'unavailable',
+        metricValue: null,
+        metricUnit: '% frame height',
+        localSamplingGapMs: null,
+        summary: 'This device skipped part of the video, so Replay 360 couldn’t verify the tossing-hand peak.',
+        reasonIfUnavailable: `This device skipped part of the video (gaps up to ${gapMs} ms across ${frames.length} decoded frames). Try analyzing again instead of refilming.`,
+        unavailableCode: 'device_skipped_frames',
+      };
+    }
+
     const atVeryStart = globalMaxSegIdx === 0 && globalMaxPosInSeg <= 2;
     const atVeryEnd =
       globalMaxSegIdx === segments.length - 1 &&
@@ -1032,15 +1103,19 @@ function detectSingleLegExtension(
 
       // Score physiological alignment with serve window (avoids selecting a late landing knee bend)
       let windowScore = 0;
+      let inServeWindow = true;
       if (tossPeak.detected && tossPeak.timestampSec !== null) {
         const relToToss = onsetTime - tossPeak.timestampSec;
         if (relToToss >= -0.65 && relToToss <= 1.15) {
           windowScore = 40 - Math.abs(relToToss - 0.25) * 12;
+          inServeWindow = true;
         } else if (relToToss > 1.15) {
-          // Heavily penalize post-serve landing cycles occurring > 1.15s after toss peak
-          windowScore = -35;
+          // Post-serve landing / split-step rebound occurring > 1.15s after toss peak
+          windowScore = -60;
+          inServeWindow = false;
         } else {
-          windowScore = -15;
+          windowScore = -25;
+          inServeWindow = false;
         }
       } else {
         // Without a toss peak, prefer earlier primary serve drive over late landing rebound
@@ -1051,7 +1126,10 @@ function detectSingleLegExtension(
       }
 
       const depthBonus = Math.max(0, 175 - troughAngle) * 0.3;
-      const score = extensionRange + depthBonus + windowScore + meanVisibility * 10;
+      // Cap extensionRange contribution so an extreme landing tuck (e.g. 140° kick) cannot overwhelm
+      // a normal 35–60° athletic serve leg drive.
+      const cappedRangeScore = Math.min(extensionRange, 65);
+      const score = cappedRangeScore + depthBonus + windowScore + meanVisibility * 10;
 
       candidates.push({
         leg,
@@ -1063,7 +1141,7 @@ function detectSingleLegExtension(
         postMaxAngleDeg: postMax,
         extensionRangeDeg: extensionRange,
         meanVisibility,
-        score,
+        score: inServeWindow ? score + 100 : score,
       });
     }
   }
@@ -1095,6 +1173,7 @@ function detectLegExtensionIndependent(
   frames: ReadonlyArray<PoseFrameSample>,
   series: ReadonlyArray<SmoothedSeriesPoint>,
   tossPeak: DetectedEvent,
+  cadence: CadenceMetrics,
   qualityIssues: QualityIssue[],
 ): {
   event: DetectedEvent;
@@ -1119,6 +1198,33 @@ function detectLegExtensionIndependent(
   const maxValidFrames = Math.max(leftRes.validFrameCount, rightRes.validFrameCount);
 
   if (maxValidFrames < 5) {
+    if (cadence.hasLargeDecodingGaps && frames.length < 15 && maxValidFrames > 0) {
+      const gapMs = Math.round(cadence.maxIntervalMs ?? 0);
+      return {
+        event: {
+          detected: false,
+          timestampSec: null,
+          frameIndex: null,
+          origin: 'auto',
+          confidence: 'unavailable',
+          metricValue: null,
+          metricUnit: '° knee angle',
+          localSamplingGapMs: null,
+          summary: 'This device skipped part of the video, so Replay 360 couldn’t verify knee straightening.',
+          reasonIfUnavailable: `This device skipped part of the video (gaps up to ${gapMs} ms). Your footage may be fine—try analyzing again.`,
+          unavailableCode: 'device_skipped_frames',
+        },
+        legUsed: 'none',
+        summary: {
+          minKneeAngleDeg: null,
+          maxKneeAngleDegAfterTrough: null,
+          extensionRangeDeg: null,
+          troughTimestampSec: null,
+          legUsed: 'none',
+        },
+      };
+    }
+
     qualityIssues.push({
       code: 'lower_body_unreliable',
       severity: 'error',
@@ -1156,6 +1262,34 @@ function detectLegExtensionIndependent(
   if (!leftCand && !rightCand) {
     const bestRange = Math.max(leftRes.bestObservedRangeDeg, rightRes.bestObservedRangeDeg);
     const bestSide = leftRes.bestObservedRangeDeg >= rightRes.bestObservedRangeDeg ? leftRes : rightRes;
+
+    if (cadence.hasLargeDecodingGaps) {
+      const gapMs = Math.round(cadence.maxIntervalMs ?? 0);
+      return {
+        event: {
+          detected: false,
+          timestampSec: null,
+          frameIndex: null,
+          origin: 'auto',
+          confidence: 'unavailable',
+          metricValue: bestSide.minAngleSeen !== null ? Number(bestSide.minAngleSeen.toFixed(1)) : null,
+          metricUnit: '° knee angle',
+          localSamplingGapMs: null,
+          summary: 'This device skipped part of the video, so Replay 360 couldn’t verify knee straightening.',
+          reasonIfUnavailable: `This device skipped part of the video (gaps up to ${gapMs} ms across ${frames.length} decoded frames). Try analyzing again instead of refilming.`,
+          unavailableCode: 'device_skipped_frames',
+        },
+        legUsed: 'none',
+        summary: {
+          minKneeAngleDeg: bestSide.minAngleSeen !== null ? Number(bestSide.minAngleSeen.toFixed(1)) : null,
+          maxKneeAngleDegAfterTrough:
+            bestSide.maxPostAngleSeen !== null ? Number(bestSide.maxPostAngleSeen.toFixed(1)) : null,
+          extensionRangeDeg: bestRange > 0 ? Number(bestRange.toFixed(1)) : null,
+          troughTimestampSec: bestSide.bestTroughTimeSeen,
+          legUsed: 'none',
+        },
+      };
+    }
 
     qualityIssues.push({
       code: 'minimal_knee_flexion',
@@ -1395,6 +1529,17 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     smoothedHipElevation: smoothedHip[i],
   }));
 
+  if (cadence.hasLargeDecodingGaps) {
+    const maxGapLabel =
+      cadence.maxIntervalMs !== null ? `up to ${Math.round(cadence.maxIntervalMs)} ms` : 'significant';
+    qualityIssues.push({
+      code: 'device_skipped_frames',
+      severity: 'warning',
+      title: 'This device skipped part of the video',
+      detail: `Frame decoding left gaps (${maxGapLabel}) across ${cadence.uniqueDecodedFrameCount} analyzed frames. Your footage may be completely fine—try analyzing again or closing heavy browser tabs instead of refilming.`,
+    });
+  }
+
   if (cadence.decodingIncomplete) {
     qualityIssues.push({
       code: 'decoding_incomplete',
@@ -1445,10 +1590,75 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     'Measures the highest visible position of your tossing wrist—not when the ball leaves your hand, the ball’s highest point in the air, or racket contact.',
     'Single-camera 2D angles depend on camera position; a clear side view keeps knee bend and vertical wrist travel accurate.',
     'Frame spacing sets a lower bound on timing precision, not a validated accuracy guarantee. Replay the video visually to verify both moments.',
-    'Detection thresholds have been tested on controlled kinematics and still require calibration on real filmed serves.',
+    'This describes the observed sequence in this clip only—no single timing order is automatically ideal for every player.',
   ];
 
-  // Gate: No athlete reliably detected
+  // Gate 1: Device skipped almost the entire video even though a player WAS visible in the few frames decoded
+  const deviceSkippedAlmostAllFrames =
+    cadence.hasLargeDecodingGaps &&
+    cadence.uniqueDecodedFrameCount < MIN_VALID_POSE_FRAMES &&
+    cadence.poseDetectedFrameCount > 0;
+
+  if (deviceSkippedAlmostAllFrames) {
+    const skippedToss: DetectedEvent = {
+      detected: false,
+      timestampSec: null,
+      frameIndex: null,
+      origin: 'auto',
+      confidence: 'unavailable',
+      metricValue: null,
+      metricUnit: '% frame height',
+      localSamplingGapMs: null,
+      summary: 'This device skipped part of the video, so Replay 360 couldn’t verify the tossing hand.',
+      reasonIfUnavailable: `Only ${cadence.uniqueDecodedFrameCount} frames were decoded. Your footage may be fine—try analyzing again instead of refilming.`,
+      unavailableCode: 'device_skipped_frames',
+    };
+    const skippedLeg: DetectedEvent = {
+      detected: false,
+      timestampSec: null,
+      frameIndex: null,
+      origin: 'auto',
+      confidence: 'unavailable',
+      metricValue: null,
+      metricUnit: '° knee angle',
+      localSamplingGapMs: null,
+      summary: 'This device skipped part of the video, so Replay 360 couldn’t verify knee straightening.',
+      reasonIfUnavailable: `Only ${cadence.uniqueDecodedFrameCount} frames were decoded. Your footage may be fine—try analyzing again instead of refilming.`,
+      unavailableCode: 'device_skipped_frames',
+    };
+    const unavailableTiming = buildTimingComparison(skippedToss, skippedLeg, cadence);
+    return {
+      analysisId: createId(),
+      createdAtIso: new Date().toISOString(),
+      status: 'insufficient_data',
+      dominantHand,
+      tossingSide: tossArm.side,
+      legEvidenceSource: 'none',
+      trimWindow,
+      delegateUsed,
+      modelName,
+      cadence,
+      frames,
+      series,
+      autoTossWristPeak: skippedToss,
+      autoLegExtensionOnset: skippedLeg,
+      autoTiming: unavailableTiming,
+      tossWristPeak: skippedToss,
+      legExtensionOnset: skippedLeg,
+      timing: unavailableTiming,
+      kneeFlexionSummary: {
+        minKneeAngleDeg: null,
+        maxKneeAngleDegAfterTrough: null,
+        extensionRangeDeg: null,
+        troughTimestampSec: null,
+        legUsed: 'none',
+      },
+      qualityIssues,
+      limitations: baseLimitations,
+    };
+  }
+
+  // Gate 2: No athlete reliably detected
   if (
     cadence.poseDetectedFrameCount < MIN_VALID_POSE_FRAMES ||
     cadence.poseDetectionRate < MIN_POSE_DETECTION_RATE
@@ -1528,12 +1738,12 @@ export function analyzeServeTiming(input: ServeTimingDetectorInput): ServeTiming
     });
   }
 
-  const tossWristPeak = detectTossingWristPeak(frames, series, dominantHand, qualityIssues);
+  const tossWristPeak = detectTossingWristPeak(frames, series, dominantHand, cadence, qualityIssues);
   const {
     event: legExtensionOnset,
     legUsed,
     summary: kneeFlexionSummary,
-  } = detectLegExtensionIndependent(frames, series, tossWristPeak, qualityIssues);
+  } = detectLegExtensionIndependent(frames, series, tossWristPeak, cadence, qualityIssues);
 
   // Align the plotted primary knee series with the leg that actually produced the measurement
   // so charts never visually splice a bent left leg into a straight right leg!

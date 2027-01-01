@@ -1402,6 +1402,35 @@ button:disabled {
   max-width: 780px;
 }
 
+.start-page-showcase {
+  max-width: 1160px;
+}
+
+.start-layout-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.start-primary-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+@media (max-width: 960px) {
+  .start-page-showcase {
+    max-width: 680px;
+  }
+
+  .start-layout-grid {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+}
+
 .start-hero-card {
   display: flex;
   flex-direction: column;
@@ -1889,26 +1918,24 @@ button:disabled {
   }
 }
 
-/* ==================== TRY A REAL SERVE CARD & REVIEW PLAYBACK POLISH ==================== */
+/* ==================== FEATURED PRO SERVE SHOWCASE & REVIEW PLAYBACK POLISH ==================== */
 
 .sample-serve-card {
-  display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
-  gap: 16px;
-  align-items: center;
-  padding: 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-default);
   background: var(--bg-surface-2);
 }
 
 .sample-preview-shell {
   position: relative;
-  border-radius: var(--radius-sm);
+  width: 100%;
+  aspect-ratio: 16 / 9;
   overflow: hidden;
-  border: 1px solid var(--border-default);
   background: #050709;
-  aspect-ratio: 4 / 3;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .sample-preview-video {
@@ -1921,18 +1948,18 @@ button:disabled {
 
 .sample-preview-play-btn {
   position: absolute;
-  left: 8px;
-  bottom: 8px;
+  left: 12px;
+  bottom: 12px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(9, 11, 13, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(9, 11, 13, 0.84);
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: border-color 140ms, background 140ms;
@@ -1943,10 +1970,17 @@ button:disabled {
   background: rgba(9, 11, 13, 0.94);
 }
 
-.sample-serve-copy {
+.sample-serve-footer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
+  padding: 16px 18px 15px;
+}
+
+.sample-serve-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -1961,24 +1995,27 @@ button:disabled {
 .sample-serve-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .sample-serve-desc {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 13.5px;
+  line-height: 1.48;
   color: var(--text-secondary);
 }
 
 .sample-serve-actions {
-  margin-top: 4px;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.sample-serve-actions .btn {
+  width: 100%;
 }
 
 .btn-secondary-lime {
@@ -1994,8 +2031,16 @@ button:disabled {
 }
 
 .sample-serve-credit {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.review-sample-credit {
   margin: 2px 0 0;
   font-size: 11px;
+  line-height: 1.4;
   color: var(--text-muted);
 }
 
@@ -2036,13 +2081,13 @@ button:disabled {
 }
 
 @media (max-width: 640px) {
-  .sample-serve-card {
-    grid-template-columns: 1fr;
-    gap: 12px;
+  .sample-serve-footer {
+    padding: 14px;
+    gap: 10px;
   }
 
-  .sample-preview-shell {
-    max-width: 280px;
+  .sample-serve-title {
+    font-size: 16.5px;
   }
 }
 

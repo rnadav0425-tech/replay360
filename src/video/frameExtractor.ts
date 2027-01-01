@@ -11,9 +11,21 @@ export interface FrameExtractionSummary {
   requestedSampleCount: number;
   uniqueDecodedFrameCount: number;
   duplicateFramesSkipped: number;
+  /** Observed time span between first and last decoded unique frame */
+  coveredSpanSec: number;
+  /** Largest gap between any two consecutive decoded unique frames (ms) */
+  largestInteriorGapMs: number;
   extractionMethod: CadenceMetrics['extractionMethod'];
   timestampPrecision: TimestampPrecision;
   decodingIncomplete: boolean;
+}
+
+export interface ExtractionCoverageAssessment {
+  acceptable: boolean;
+  hasLargeInteriorGap: boolean;
+  spanRatio: number;
+  effectiveFps: number;
+  reason: string | null;
 }
 
 export interface FrameExtractionOptions {
@@ -25,7 +37,7 @@ export interface FrameExtractionOptions {
   /** Called before switching to fallback extraction so pose tracker & observations reset cleanly */
   onReset?: () => void | Promise<void>;
   /**
-   * Optional hook invoked only when fallback decoding fails or yields fewer unique frames than the
+   * Optional hook invoked only when fallback decoding fails or yields worse coverage than the
    * first attempt. Must return `true` only if the caller actually restored the first attempt's
    * exact tracking observations; otherwise the fallback attempt's counts/error are kept so frame
    * counts and tracking data NEVER come from different attempts.
@@ -35,9 +47,13 @@ export interface FrameExtractionOptions {
 }
 
 const DEFAULT_MAX_WIDTH = 720;
-const DEFAULT_MAX_FRAMES = 320;
+const DEFAULT_MAX_FRAMES = 360;
 const SEEK_TIMEOUT_MS = 3500;
 const RVFC_STALL_TIMEOUT_MS = 4000;
+const POST_SEEK_RVFC_WAIT_MS = 24;
+/** Largest consecutive frame gap allowed before classifying coverage as poor and retrying */
+export const MAX_ACCEPTABLE_INTERIOR_GAP_MS = 160;
+const MIN_ACCEPTABLE_DENSITY_FPS = 10;
 
 interface VideoFrameCallbackMetadata {
   mediaTime: number;
@@ -64,8 +80,109 @@ function yieldToMainThread(): Promise<void> {
 }
 
 /**
- * Computes a fast 16x16 luma fingerprint of the current canvas frame so seek-based
- * extraction can detect duplicate decoded pictures without distorting temporal precision.
+ * Evaluates whether a decoding attempt achieved reliable temporal coverage across the serve.
+ * Reaching the end of the clip is NOT sufficient: large interior gaps (e.g. 360–480 ms) or
+ * sparse frame density fail coverage and trigger an automatic fallback retry.
+ */
+export function evaluateExtractionCoverage(
+  summary: Pick<
+    FrameExtractionSummary,
+    'uniqueDecodedFrameCount' | 'coveredSpanSec' | 'largestInteriorGapMs' | 'decodingIncomplete'
+  >,
+  clipDurationSec: number,
+): ExtractionCoverageAssessment {
+  const safeDur = Math.max(0.05, clipDurationSec);
+  const spanRatio = Math.min(1, Math.max(0, summary.coveredSpanSec / safeDur));
+  const effectiveFps = summary.uniqueDecodedFrameCount / safeDur;
+  const hasLargeInteriorGap = summary.largestInteriorGapMs > MAX_ACCEPTABLE_INTERIOR_GAP_MS;
+
+  if (summary.decodingIncomplete) {
+    return {
+      acceptable: false,
+      hasLargeInteriorGap,
+      spanRatio,
+      effectiveFps,
+      reason: 'Decoding ended before covering the full clip.',
+    };
+  }
+
+  if (safeDur >= 0.4 && summary.uniqueDecodedFrameCount < 6) {
+    return {
+      acceptable: false,
+      hasLargeInteriorGap,
+      spanRatio,
+      effectiveFps,
+      reason: `Only ${summary.uniqueDecodedFrameCount} unique frames were decoded.`,
+    };
+  }
+
+  if (safeDur >= 0.4 && spanRatio < 0.72) {
+    return {
+      acceptable: false,
+      hasLargeInteriorGap,
+      spanRatio,
+      effectiveFps,
+      reason: `Decoded frames only covered ${Math.round(spanRatio * 100)}% of the selected clip.`,
+    };
+  }
+
+  if (hasLargeInteriorGap) {
+    return {
+      acceptable: false,
+      hasLargeInteriorGap: true,
+      spanRatio,
+      effectiveFps,
+      reason: `Detected a ${Math.round(summary.largestInteriorGapMs)} ms interior decoding gap.`,
+    };
+  }
+
+  if (safeDur >= 0.5 && effectiveFps < MIN_ACCEPTABLE_DENSITY_FPS) {
+    return {
+      acceptable: false,
+      hasLargeInteriorGap,
+      spanRatio,
+      effectiveFps,
+      reason: `Only ${effectiveFps.toFixed(1)} unique frames/sec were decoded.`,
+    };
+  }
+
+  return {
+    acceptable: true,
+    hasLargeInteriorGap: false,
+    spanRatio,
+    effectiveFps,
+    reason: null,
+  };
+}
+
+/**
+ * Scores two extraction attempts so the orchestrator prefers higher coverage with smaller gaps.
+ */
+function isAttemptBetter(
+  candidate: FrameExtractionSummary,
+  baseline: FrameExtractionSummary,
+  clipDurationSec: number,
+): boolean {
+  const candCov = evaluateExtractionCoverage(candidate, clipDurationSec);
+  const baseCov = evaluateExtractionCoverage(baseline, clipDurationSec);
+
+  if (candCov.acceptable && !baseCov.acceptable) return true;
+  if (!candCov.acceptable && baseCov.acceptable) return false;
+
+  // Prefer strictly smaller worst-case gap if gap difference is meaningful (> 40 ms)
+  if (
+    candidate.uniqueDecodedFrameCount >= 6 &&
+    baseline.largestInteriorGapMs - candidate.largestInteriorGapMs > 40
+  ) {
+    return true;
+  }
+
+  return candidate.uniqueDecodedFrameCount > baseline.uniqueDecodedFrameCount;
+}
+
+/**
+ * Computes a fast 16x16 luma fingerprint of the current canvas frame so non-PTS seek
+ * decoding can skip repeated pictures without distorting temporal precision.
  */
 export function computeFrameLumaSignature(
   ctx: CanvasRenderingContext2D,
@@ -82,7 +199,6 @@ export function computeFrameLumaSignature(
     for (let gx = 0; gx < grid; gx++) {
       const px = Math.min(width - 1, Math.floor(((gx + 0.5) * width) / grid));
       const idx = (py * width + px) * 4;
-      // Fast integer Rec.601 luma
       sig[gy * grid + gx] = (77 * data[idx] + 150 * data[idx + 1] + 29 * data[idx + 2]) >> 8;
     }
   }
@@ -151,31 +267,55 @@ function waitForLoadedData(video: HTMLVideoElement, signal?: AbortSignal): Promi
 }
 
 /**
- * Seeks the video element and REJECTS on timeout or MediaError (never silently treats a
- * failed/stalled seek as a decoded frame).
+ * Seeks a PAUSED video element to `targetTimeSec` and captures the browser's genuine
+ * presentation timestamp (`metadata.mediaTime`) via `requestVideoFrameCallback` when available.
+ * Rejects on timeout or MediaError (never silently treats a failed/stalled seek as a frame).
  */
-function seekVideoTo(
-  video: HTMLVideoElement,
+function seekPausedWithExactPTS(
+  video: VideoWithRVFC,
   targetTimeSec: number,
   signal?: AbortSignal,
-): Promise<number> {
+): Promise<{ timestampSec: number; hasExactPTS: boolean }> {
   return new Promise((resolve, reject) => {
     throwIfAborted(signal);
 
     let settled = false;
+    let seekedFired = false;
+    let rvfcMediaTime: number | null = null;
+    let rvfcId: number | null = null;
+    let postSeekTimer: number | null = null;
 
     const cleanup = () => {
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('error', onError);
       signal?.removeEventListener('abort', onAbort);
-      window.clearTimeout(timeoutId);
+      window.clearTimeout(hardTimeoutId);
+      if (postSeekTimer !== null) {
+        window.clearTimeout(postSeekTimer);
+      }
+      if (rvfcId !== null && video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(rvfcId);
+      }
     };
 
-    const onSeeked = () => {
+    const finish = () => {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(video.currentTime);
+      resolve({
+        timestampSec: rvfcMediaTime !== null ? rvfcMediaTime : video.currentTime,
+        hasExactPTS: rvfcMediaTime !== null,
+      });
+    };
+
+    const onSeeked = () => {
+      seekedFired = true;
+      if (rvfcMediaTime !== null || typeof video.requestVideoFrameCallback !== 'function') {
+        finish();
+      } else {
+        // Give the compositor one short tick to deliver exact metadata.mediaTime for the decoded frame
+        postSeekTimer = window.setTimeout(finish, POST_SEEK_RVFC_WAIT_MS);
+      }
     };
 
     const onError = () => {
@@ -196,21 +336,33 @@ function seekVideoTo(
       reject(new DOMException('Analysis cancelled by user.', 'AbortError'));
     };
 
-    const timeoutId = window.setTimeout(() => {
+    const hardTimeoutId = window.setTimeout(() => {
       if (settled) return;
       settled = true;
       cleanup();
       reject(new Error(`Video seek timed out at ${targetTimeSec.toFixed(2)}s.`));
     }, SEEK_TIMEOUT_MS);
 
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      rvfcId = video.requestVideoFrameCallback((_now, metadata) => {
+        rvfcMediaTime = metadata.mediaTime;
+        if (seekedFired) {
+          finish();
+        }
+      });
+    }
+
     video.addEventListener('seeked', onSeeked, { once: true });
     video.addEventListener('error', onError, { once: true });
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    if (Math.abs(video.currentTime - targetTimeSec) < 0.0005 && video.readyState >= 2) {
-      settled = true;
-      cleanup();
-      resolve(video.currentTime);
+    if (Math.abs(video.currentTime - targetTimeSec) < 0.0004 && video.readyState >= 2) {
+      seekedFired = true;
+      if (rvfcMediaTime !== null || typeof video.requestVideoFrameCallback !== 'function') {
+        finish();
+      } else {
+        postSeekTimer = window.setTimeout(finish, POST_SEEK_RVFC_WAIT_MS);
+      }
       return;
     }
 
@@ -218,13 +370,40 @@ function seekVideoTo(
   });
 }
 
+function summarizeTimestamps(timestamps: ReadonlyArray<number>): {
+  coveredSpanSec: number;
+  largestInteriorGapMs: number;
+} {
+  if (timestamps.length < 2) {
+    return { coveredSpanSec: 0, largestInteriorGapMs: 0 };
+  }
+  let maxGapSec = 0;
+  for (let i = 1; i < timestamps.length; i++) {
+    const dt = timestamps[i] - timestamps[i - 1];
+    if (dt > maxGapSec) {
+      maxGapSec = dt;
+    }
+  }
+  return {
+    coveredSpanSec: Math.max(0, timestamps[timestamps.length - 1] - timestamps[0]),
+    largestInteriorGapMs: Math.round(maxGapSec * 1000),
+  };
+}
+
 /**
- * Primary extractor on browsers supporting `requestVideoFrameCallback`:
- * Steps sequentially through decoded source frames, capturing the browser's genuine
- * presentation timestamp (`metadata.mediaTime`) and deduplicating repeated presentations
- * without inventing synthetic intermediate timestamps.
+ * Primary Speed-Independent Extractor (Paused Seek + Exact `metadata.mediaTime` PTS):
+ *
+ * Keeps the `<video>` element 100% PAUSED during MediaPipe inference so CPU throttling or
+ * slow on-device pose estimation can NEVER cause playback to jump ahead and skip frames.
+ *
+ * - Attaches a tiny hidden offscreen `<video>` element to the DOM during extraction so
+ *   Chromium/WebKit compositors report exact source-frame `metadata.mediaTime` on each seek.
+ * - Steps deterministically at `<= 1/62s` (~16.1 ms) across normal serve clips so 24/25/30/60 fps
+ *   and variable-frame-rate footage are sampled without missing frames.
+ * - Deduplicates strictly by exact `mediaTime` when available, or by 16x16 luma signature on
+ *   browsers that do not report `mediaTime` on paused seeks (`approximate_seek`).
  */
-async function extractFramesViaRVFC(
+async function extractFramesViaPausedSeek(
   options: FrameExtractionOptions,
 ): Promise<FrameExtractionSummary> {
   const {
@@ -242,6 +421,9 @@ async function extractFramesViaRVFC(
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
+  video.style.cssText =
+    'position:fixed;left:-9999px;top:-9999px;width:4px;height:4px;opacity:0.01;pointer-events:none;';
+  document.body.appendChild(video);
   video.src = objectUrl;
 
   const canvas = document.createElement('canvas');
@@ -249,17 +431,32 @@ async function extractFramesViaRVFC(
   let requestedSampleCount = 0;
   let uniqueDecodedFrameCount = 0;
   let duplicateFramesSkipped = 0;
+  let exactPtsHits = 0;
   let decodingIncomplete = false;
+  const acceptedTimestamps: number[] = [];
 
   try {
     await waitForLoadedData(video, signal);
     throwIfAborted(signal);
+    video.pause();
 
-    const maxSafeEnd = Math.max(0.05, video.duration - 0.015);
-    const safeStart = Math.max(0, Math.min(trimWindow.startSec, maxSafeEnd - 0.05));
-    const safeEnd = Math.max(safeStart + 0.05, Math.min(trimWindow.endSec, maxSafeEnd));
+    const maxSafeEnd = Math.max(0.05, video.duration - 0.004);
+    const safeStart = Math.max(0, Math.min(trimWindow.startSec, maxSafeEnd - 0.04));
+    const safeEnd = Math.max(safeStart + 0.04, Math.min(trimWindow.endSec, maxSafeEnd));
     const clipDuration = safeEnd - safeStart;
-    const estimatedTotalSamples = Math.min(maxFrames, Math.max(15, Math.round(clipDuration * 30)));
+
+    // Step finely (~62 Hz) for normal serves (<= 5.8s) so 24/25/30/60 fps & VFR frames are all visited.
+    // Cap total seek steps on very long untrimmed clips so analysis stays responsive.
+    const maxSeekSteps = Math.max(maxFrames * 2, 420);
+    const stepSec = Math.max(1 / 62, clipDuration / maxSeekSteps);
+
+    const targets: number[] = [];
+    for (let t = safeStart; t <= safeEnd - 0.001; t += stepSec) {
+      targets.push(Math.min(safeEnd, Number(t.toFixed(5))));
+    }
+    if (targets.length === 0 || safeEnd - targets[targets.length - 1] > 0.004) {
+      targets.push(Number(safeEnd.toFixed(5)));
+    }
 
     const scale = video.videoWidth > maxAnalysisWidth ? maxAnalysisWidth / video.videoWidth : 1;
     canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
@@ -270,167 +467,93 @@ async function extractFramesViaRVFC(
       throw new Error('Could not initialize 2D canvas context for frame extraction.');
     }
 
-    if (safeStart > 0.06) {
-      try {
-        await seekVideoTo(video, safeStart, signal);
-      } catch {
-        // Demuxer rejected initial seek; restart from 0 and skip forward cleanly to safeStart
-        video.src = objectUrl;
-        await waitForLoadedData(video, signal);
-      }
-    }
+    let lastTimestamp = -1;
+    let lastSignature: Uint8Array | null = null;
+    let consecutiveIdentical = 0;
 
-    let lastMediaTime = -1;
-    let lastPresentedFrames = -1;
-
-    const waitNextRVFC = (): Promise<{
-      ended: boolean;
-      stalled: boolean;
-      mediaTime: number;
-      presentedFrames?: number;
-    }> =>
-      new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-          reject(new DOMException('Analysis cancelled by user.', 'AbortError'));
-          return;
-        }
-        if (video.ended || video.currentTime >= safeEnd - 0.004) {
-          resolve({ ended: true, stalled: false, mediaTime: video.currentTime });
-          return;
-        }
-
-        let settled = false;
-        let rvfcId: number | null = null;
-
-        const cleanup = () => {
-          video.removeEventListener('ended', onEnded);
-          video.removeEventListener('error', onError);
-          signal?.removeEventListener('abort', onAbort);
-          window.clearTimeout(stallTimer);
-          if (rvfcId !== null && video.cancelVideoFrameCallback) {
-            video.cancelVideoFrameCallback(rvfcId);
-          }
-        };
-
-        const onEnded = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve({ ended: true, stalled: false, mediaTime: video.currentTime });
-        };
-
-        const onError = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          const mediaErr = video.error;
-          const detail = mediaErr
-            ? ` (MediaError code ${mediaErr.code}${mediaErr.message ? `: ${mediaErr.message}` : ''})`
-            : '';
-          reject(new Error(`Video playback decoding failed${detail}.`));
-        };
-
-        const onAbort = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new DOMException('Analysis cancelled by user.', 'AbortError'));
-        };
-
-        const stallTimer = window.setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve({ ended: false, stalled: true, mediaTime: video.currentTime });
-        }, RVFC_STALL_TIMEOUT_MS);
-
-        video.addEventListener('ended', onEnded, { once: true });
-        video.addEventListener('error', onError, { once: true });
-        signal?.addEventListener('abort', onAbort, { once: true });
-
-        rvfcId = video.requestVideoFrameCallback!((_now, metadata) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve({
-            ended: false,
-            stalled: false,
-            mediaTime: metadata.mediaTime,
-            presentedFrames: metadata.presentedFrames,
-          });
-        });
-      });
-
-    video.playbackRate = 1;
-
-    while (uniqueDecodedFrameCount < maxFrames) {
+    for (let i = 0; i < targets.length && uniqueDecodedFrameCount < maxFrames; i++) {
       throwIfAborted(signal);
-      try {
-        await video.play();
-      } catch {
-        decodingIncomplete = true;
-        break;
-      }
-
-      const next = await waitNextRVFC();
-      video.pause();
-      throwIfAborted(signal);
-
-      if (next.stalled) {
-        decodingIncomplete = true;
-        break;
-      }
-
-      if (next.ended && next.mediaTime <= lastMediaTime + 0.001) {
-        break;
-      }
-
-      if (next.mediaTime > safeEnd + 0.015) {
-        break;
-      }
-
-      if (next.mediaTime < safeStart - 0.005) {
-        if (next.ended) break;
-        continue;
-      }
-
       requestedSampleCount += 1;
 
-      const sameMediaTime = lastMediaTime >= 0 && next.mediaTime <= lastMediaTime + 0.001;
-      const samePresented =
-        next.presentedFrames !== undefined &&
-        lastPresentedFrames >= 0 &&
-        next.presentedFrames === lastPresentedFrames;
-
-      if (sameMediaTime || samePresented) {
-        duplicateFramesSkipped += 1;
-        if (next.ended) break;
-        continue;
+      let seekRes: { timestampSec: number; hasExactPTS: boolean };
+      try {
+        seekRes = await seekPausedWithExactPTS(video, targets[i], signal);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          throw err;
+        }
+        decodingIncomplete = true;
+        if (uniqueDecodedFrameCount === 0) {
+          throw err;
+        }
+        break;
       }
 
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      throwIfAborted(signal);
+      const { timestampSec, hasExactPTS } = seekRes;
+
+      if (hasExactPTS) {
+        exactPtsHits += 1;
+        // Exact source-frame PTS deduplication: same decoded picture has identical mediaTime
+        if (lastTimestamp >= 0 && timestampSec <= lastTimestamp + 0.001) {
+          duplicateFramesSkipped += 1;
+          continue;
+        }
+        if (timestampSec < safeStart - 0.01 || timestampSec > safeEnd + 0.02) {
+          continue;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      } else {
+        if (lastTimestamp >= 0 && timestampSec <= lastTimestamp + 0.0015) {
+          duplicateFramesSkipped += 1;
+          continue;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const signature = computeFrameLumaSignature(ctx, canvas.width, canvas.height);
+        if (lastSignature !== null) {
+          const diff = compareFrameSignatures(lastSignature, signature);
+          const dt = timestampSec - lastTimestamp;
+          if (diff < 0.35 && dt < 0.044) {
+            consecutiveIdentical += 1;
+            duplicateFramesSkipped += 1;
+            continue;
+          }
+          if (diff < 0.35 && consecutiveIdentical < 1) {
+            consecutiveIdentical += 1;
+            duplicateFramesSkipped += 1;
+            continue;
+          }
+          consecutiveIdentical = 0;
+        }
+        lastSignature = signature;
+      }
+
+      // Estimate remaining unique frames cleanly for progress UI
+      const progressFraction = (i + 1) / Math.max(1, targets.length);
+      const estimatedTotal = Math.max(
+        uniqueDecodedFrameCount + 1,
+        Math.round((uniqueDecodedFrameCount + 1) / Math.max(0.08, progressFraction)),
+      );
 
       await onFrame({
         canvas,
-        actualTimestampSec: next.mediaTime,
+        actualTimestampSec: timestampSec,
         sampleIndex: uniqueDecodedFrameCount,
-        estimatedTotalSamples,
+        estimatedTotalSamples: Math.min(maxFrames, estimatedTotal),
       });
 
-      lastMediaTime = next.mediaTime;
-      if (next.presentedFrames !== undefined) {
-        lastPresentedFrames = next.presentedFrames;
-      }
+      lastTimestamp = timestampSec;
+      acceptedTimestamps.push(timestampSec);
       uniqueDecodedFrameCount += 1;
 
       await yieldToMainThread();
-
-      if (next.ended || next.mediaTime >= safeEnd - 0.004) {
-        break;
-      }
     }
 
-    if (clipDuration > 0.4 && lastMediaTime >= 0 && lastMediaTime - safeStart < clipDuration * 0.72) {
+    const { coveredSpanSec, largestInteriorGapMs } = summarizeTimestamps(acceptedTimestamps);
+    const mostlyExactPts =
+      uniqueDecodedFrameCount > 0 && exactPtsHits >= Math.max(1, Math.floor(uniqueDecodedFrameCount * 0.7));
+
+    if (clipDuration > 0.4 && coveredSpanSec < clipDuration * 0.72) {
       decodingIncomplete = true;
     }
 
@@ -438,25 +561,33 @@ async function extractFramesViaRVFC(
       requestedSampleCount,
       uniqueDecodedFrameCount,
       duplicateFramesSkipped,
-      extractionMethod: 'rvfc_sequential',
-      timestampPrecision: 'exact_media_time',
+      coveredSpanSec,
+      largestInteriorGapMs,
+      extractionMethod: mostlyExactPts ? 'paused_seek_pts' : 'seek_dedup',
+      timestampPrecision: mostlyExactPts ? 'exact_media_time' : 'approximate_seek',
       decodingIncomplete,
     };
   } finally {
     video.pause();
     video.removeAttribute('src');
     video.load();
+    video.remove();
     canvas.width = 0;
     canvas.height = 0;
   }
 }
 
 /**
- * Seek-based fallback extractor with pixel-fingerprint deduplication.
- * Marks timestamps explicitly as `approximate_seek` because browsers may report requested
- * seek positions rather than exact source-frame presentation timestamps.
+ * Fallback Two-Phase Decoupled `requestVideoFrameCallback` Extractor:
+ * Used automatically if paused seeking fails (e.g. non-seekable single-keyframe stream) or
+ * yields poor coverage.
+ *
+ * Phase 1 plays at `0.5x` speed and ONLY captures lightweight frame canvases + `metadata.mediaTime`
+ * (no pose inference during playback so slow pose estimation cannot cause skipped frames).
+ * Phase 2 pauses playback and runs `onFrame` (MediaPipe inference) deterministically on the
+ * captured frame buffer.
  */
-async function extractFramesViaSeekDedup(
+async function extractFramesViaDecoupledRVFC(
   options: FrameExtractionOptions,
 ): Promise<FrameExtractionSummary> {
   const {
@@ -470,16 +601,17 @@ async function extractFramesViaSeekDedup(
 
   throwIfAborted(signal);
 
-  const video = document.createElement('video');
+  const video = document.createElement('video') as VideoWithRVFC;
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
+  video.style.cssText =
+    'position:fixed;left:-9999px;top:-9999px;width:4px;height:4px;opacity:0.01;pointer-events:none;';
+  document.body.appendChild(video);
   video.src = objectUrl;
 
-  const canvas = document.createElement('canvas');
-
+  const capturedFrames: Array<{ timestampSec: number; canvas: HTMLCanvasElement }> = [];
   let requestedSampleCount = 0;
-  let uniqueDecodedFrameCount = 0;
   let duplicateFramesSkipped = 0;
   let decodingIncomplete = false;
 
@@ -487,179 +619,238 @@ async function extractFramesViaSeekDedup(
     await waitForLoadedData(video, signal);
     throwIfAborted(signal);
 
-    const maxSafeEnd = Math.max(0.05, video.duration - 0.03);
+    const maxSafeEnd = Math.max(0.05, video.duration - 0.01);
     const safeStart = Math.max(0, Math.min(trimWindow.startSec, maxSafeEnd - 0.05));
     const safeEnd = Math.max(safeStart + 0.05, Math.min(trimWindow.endSec, maxSafeEnd));
     const clipDuration = safeEnd - safeStart;
 
-    // Sample at up to ~30 Hz (capped at maxFrames); pixel deduplication skips repeated pictures
-    const desiredCount = Math.min(maxFrames, Math.max(16, Math.round(clipDuration * 30)));
-    const stepSec = Math.max(1 / 60, clipDuration / desiredCount);
-
-    const targets: number[] = [];
-    for (let t = safeStart; t <= safeEnd - 0.002; t += stepSec) {
-      targets.push(Math.min(safeEnd, Number(t.toFixed(5))));
-    }
-    if (targets.length === 0 || safeEnd - targets[targets.length - 1] > stepSec * 0.4) {
-      targets.push(safeEnd);
-    }
-
     const scale = video.videoWidth > maxAnalysisWidth ? maxAnalysisWidth / video.videoWidth : 1;
-    canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
-    canvas.height = Math.max(2, Math.round(video.videoHeight * scale));
+    const frameW = Math.max(2, Math.round(video.videoWidth * scale));
+    const frameH = Math.max(2, Math.round(video.videoHeight * scale));
 
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      throw new Error('Could not initialize 2D canvas context for frame extraction.');
+    if (safeStart > 0.06) {
+      try {
+        await seekPausedWithExactPTS(video, safeStart, signal);
+      } catch {
+        video.src = objectUrl;
+        await waitForLoadedData(video, signal);
+      }
     }
 
-    let lastActualTime = -1;
-    let lastSignature: Uint8Array | null = null;
-    let consecutiveIdentical = 0;
+    // Phase 1: Capture frames at 0.5x playback speed WITHOUT running MediaPipe inside the callback
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let rvfcId: number | null = null;
+      let lastMediaTime = -1;
+      let lastPresentedFrames = -1;
+      let stallTimer: number | null = null;
 
-    for (let i = 0; i < targets.length; i++) {
-      throwIfAborted(signal);
-      requestedSampleCount += 1;
-
-      let actualTime: number;
-      try {
-        actualTime = await seekVideoTo(video, targets[i], signal);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          throw err;
+      const cleanup = () => {
+        video.removeEventListener('ended', onEnded);
+        video.removeEventListener('error', onError);
+        signal?.removeEventListener('abort', onAbort);
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        if (rvfcId !== null && video.cancelVideoFrameCallback) {
+          video.cancelVideoFrameCallback(rvfcId);
         }
+        video.pause();
+      };
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+
+      const resetStallTimer = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => {
+          decodingIncomplete = true;
+          finish();
+        }, RVFC_STALL_TIMEOUT_MS);
+      };
+
+      const onEnded = () => finish();
+      const onError = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('Video playback decoding failed during fallback capture.'));
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new DOMException('Analysis cancelled by user.', 'AbortError'));
+      };
+
+      const onVideoFrame = (_now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata) => {
+        if (settled) return;
+        resetStallTimer();
+
+        if (metadata.mediaTime > safeEnd + 0.015 || capturedFrames.length >= maxFrames) {
+          finish();
+          return;
+        }
+
+        if (metadata.mediaTime >= safeStart - 0.005) {
+          requestedSampleCount += 1;
+          const sameMediaTime = lastMediaTime >= 0 && metadata.mediaTime <= lastMediaTime + 0.001;
+          const samePresented =
+            metadata.presentedFrames !== undefined &&
+            lastPresentedFrames >= 0 &&
+            metadata.presentedFrames === lastPresentedFrames;
+
+          if (sameMediaTime || samePresented) {
+            duplicateFramesSkipped += 1;
+          } else {
+            const frameCanvas = document.createElement('canvas');
+            frameCanvas.width = frameW;
+            frameCanvas.height = frameH;
+            const fCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
+            if (fCtx) {
+              fCtx.drawImage(video, 0, 0, frameW, frameH);
+              capturedFrames.push({
+                timestampSec: metadata.mediaTime,
+                canvas: frameCanvas,
+              });
+              lastMediaTime = metadata.mediaTime;
+              if (metadata.presentedFrames !== undefined) {
+                lastPresentedFrames = metadata.presentedFrames;
+              }
+            }
+          }
+        }
+
+        if (metadata.mediaTime >= safeEnd - 0.004 || video.ended) {
+          finish();
+          return;
+        }
+
+        rvfcId = video.requestVideoFrameCallback!(onVideoFrame);
+      };
+
+      video.addEventListener('ended', onEnded, { once: true });
+      video.addEventListener('error', onError, { once: true });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      video.playbackRate = 0.5;
+      resetStallTimer();
+      rvfcId = video.requestVideoFrameCallback!(onVideoFrame);
+
+      void video.play().catch(() => {
         decodingIncomplete = true;
-        if (uniqueDecodedFrameCount === 0) {
-          throw err;
-        }
-        break;
-      }
-
-      throwIfAborted(signal);
-
-      if (lastActualTime >= 0 && actualTime <= lastActualTime + 0.0015) {
-        duplicateFramesSkipped += 1;
-        continue;
-      }
-
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const signature = computeFrameLumaSignature(ctx, canvas.width, canvas.height);
-
-      // Deduplicate repeated pictures caused by seeking faster than native FPS.
-      // If a scene is genuinely completely static (e.g. empty court), allow periodic samples (>= 45ms)
-      // rather than dropping the entire clip, while never claiming higher than ~22Hz precision on static frames.
-      if (lastSignature !== null) {
-        const diff = compareFrameSignatures(lastSignature, signature);
-        const dt = actualTime - lastActualTime;
-        if (diff < 0.35 && dt < 0.044) {
-          consecutiveIdentical += 1;
-          duplicateFramesSkipped += 1;
-          continue;
-        }
-        if (diff < 0.35 && consecutiveIdentical < 1) {
-          consecutiveIdentical += 1;
-          duplicateFramesSkipped += 1;
-          continue;
-        }
-        consecutiveIdentical = 0;
-      }
-
-      await onFrame({
-        canvas,
-        actualTimestampSec: actualTime,
-        sampleIndex: uniqueDecodedFrameCount,
-        estimatedTotalSamples: targets.length,
+        finish();
       });
+    });
 
-      lastActualTime = actualTime;
-      lastSignature = signature;
-      uniqueDecodedFrameCount += 1;
-
+    // Phase 2: Run MediaPipe pose inference deterministically on captured frames while video is paused
+    const total = capturedFrames.length;
+    for (let i = 0; i < total; i++) {
+      throwIfAborted(signal);
+      await onFrame({
+        canvas: capturedFrames[i].canvas,
+        actualTimestampSec: capturedFrames[i].timestampSec,
+        sampleIndex: i,
+        estimatedTotalSamples: total,
+      });
+      // Release per-frame canvas memory immediately after pose inference
+      capturedFrames[i].canvas.width = 0;
+      capturedFrames[i].canvas.height = 0;
       await yieldToMainThread();
+    }
+
+    const timestamps = capturedFrames.map((f) => f.timestampSec);
+    const { coveredSpanSec, largestInteriorGapMs } = summarizeTimestamps(timestamps);
+
+    if (clipDuration > 0.4 && coveredSpanSec < clipDuration * 0.72) {
+      decodingIncomplete = true;
     }
 
     return {
       requestedSampleCount,
-      uniqueDecodedFrameCount,
+      uniqueDecodedFrameCount: total,
       duplicateFramesSkipped,
-      extractionMethod: 'seek_dedup',
-      timestampPrecision: 'approximate_seek',
+      coveredSpanSec,
+      largestInteriorGapMs,
+      extractionMethod: 'decoupled_rvfc',
+      timestampPrecision: 'exact_media_time',
       decodingIncomplete,
     };
   } finally {
+    for (const f of capturedFrames) {
+      f.canvas.width = 0;
+      f.canvas.height = 0;
+    }
     video.pause();
     video.removeAttribute('src');
     video.load();
-    canvas.width = 0;
-    canvas.height = 0;
+    video.remove();
   }
 }
 
 export interface FrameExtractionRunners {
   supportsRVFC: boolean;
-  runRVFC: (options: FrameExtractionOptions) => Promise<FrameExtractionSummary>;
-  runSeekFallback: (options: FrameExtractionOptions) => Promise<FrameExtractionSummary>;
+  runPrimary: (options: FrameExtractionOptions) => Promise<FrameExtractionSummary>;
+  runFallback: (options: FrameExtractionOptions) => Promise<FrameExtractionSummary>;
 }
 
 /**
- * Orchestrates primary RVFC decoding with optional seek-dedup fallback while strictly guaranteeing
- * that the returned FrameExtractionSummary ALWAYS matches the exact decoding attempt whose
- * observations remain in the caller's tracking buffer.
+ * Orchestrates deterministic primary extraction + coverage-verified fallback retry while strictly
+ * guaranteeing that the returned FrameExtractionSummary ALWAYS matches the exact decoding attempt
+ * whose observations remain in the caller's tracking buffer.
  *
- * Never pairs Attempt 1's frame counts with Attempt 2's tracking data (or an emptied buffer).
+ * Reaching the end of the clip with large interior gaps (e.g. 360–480 ms) or sparse coverage
+ * automatically fails the coverage check and triggers the fallback retry.
  */
 export async function orchestrateFrameExtraction(
   options: FrameExtractionOptions,
   runners: FrameExtractionRunners,
 ): Promise<FrameExtractionSummary> {
-  if (!runners.supportsRVFC) {
-    return runners.runSeekFallback(options);
-  }
+  const clipDurationSec = Math.max(0.05, options.trimWindow.endSec - options.trimWindow.startSec);
 
-  let rvfcSummary: FrameExtractionSummary;
+  let primarySummary: FrameExtractionSummary;
   try {
-    rvfcSummary = await runners.runRVFC(options);
+    primarySummary = await runners.runPrimary(options);
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
+    if (!runners.supportsRVFC) {
+      throw err;
+    }
     await options.onReset?.();
-    return runners.runSeekFallback(options);
+    return runners.runFallback(options);
   }
 
-  if (rvfcSummary.uniqueDecodedFrameCount >= 4 && !rvfcSummary.decodingIncomplete) {
-    return rvfcSummary;
+  const primaryCoverage = evaluateExtractionCoverage(primarySummary, clipDurationSec);
+  if (primaryCoverage.acceptable || options.signal?.aborted || !runners.supportsRVFC) {
+    return primarySummary;
   }
 
-  if (options.signal?.aborted) {
-    return rvfcSummary;
-  }
-
-  // Attempt 2: reset active buffer & tracker before retrying with seek-dedup fallback
+  // Primary attempt had poor coverage (large interior gap, low density, or incomplete span):
+  // atomically reset active buffer & pose tracker and retry with fallback extractor.
   await options.onReset?.();
 
   try {
-    const seekSummary = await runners.runSeekFallback(options);
-    if (seekSummary.uniqueDecodedFrameCount > rvfcSummary.uniqueDecodedFrameCount) {
-      return seekSummary;
+    const fallbackSummary = await runners.runFallback(options);
+    if (isAttemptBetter(fallbackSummary, primarySummary, clipDurationSec)) {
+      return fallbackSummary;
     }
 
-    // Fallback produced fewer or equal frames: only return Attempt 1's summary if the caller
-    // atomically restored Attempt 1's tracking observations. Otherwise return Attempt 2's summary
-    // so counts and observations stay strictly paired.
+    // Fallback did not improve coverage: only return Attempt 1's summary if the caller
+    // atomically restored Attempt 1's exact observations.
     const restored = Boolean(await options.onRestorePreviousAttempt?.());
-    return restored ? rvfcSummary : seekSummary;
+    return restored ? primarySummary : fallbackSummary;
   } catch (fallbackErr) {
     if (fallbackErr instanceof DOMException && fallbackErr.name === 'AbortError') {
       throw fallbackErr;
     }
 
-    // Fallback threw (0 usable frames decoded in Attempt 2). Only return Attempt 1's incomplete
-    // summary if Attempt 1 had frames AND the caller atomically restored Attempt 1's observations.
-    if (rvfcSummary.uniqueDecodedFrameCount > 0) {
+    if (primarySummary.uniqueDecodedFrameCount > 0) {
       const restored = Boolean(await options.onRestorePreviousAttempt?.());
       if (restored) {
-        return rvfcSummary;
+        return primarySummary;
       }
     }
     throw fallbackErr;
@@ -667,15 +858,16 @@ export async function orchestrateFrameExtraction(
 }
 
 /**
- * Decodes genuine video frames across `[trimWindow.startSec, trimWindow.endSec]`.
+ * Decodes genuine video frames across `[trimWindow.startSec, trimWindow.endSec]` independently
+ * of how fast the device executes MediaPipe pose estimation.
  *
  * Strategy:
- * 1. Prefer `requestVideoFrameCallback` sequential decoding for genuine source-frame
- *    presentation timestamps (`metadata.mediaTime`) without oversampling duplicate seeks.
- * 2. If `requestVideoFrameCallback` is unsupported, fails, or yields incomplete coverage,
- *    call `onReset()` (to reset the pose tracker and observations cleanly) and fall back
- *    to pixel-deduplicated seeking (`approximate_seek`), ensuring frame counts and tracking
- *    observations always come from the exact same attempt.
+ * 1. Primary: Deterministic paused-seek extraction with exact `metadata.mediaTime` PTS capture
+ *    (completely immune to CPU throttling or slow pose inference).
+ * 2. Coverage audit: Checks span, frame density, AND largest interior gap (`<= 160 ms`).
+ * 3. Automatic retry: If primary fails or shows poor coverage, resets pose tracker & buffer and
+ *    retries with two-phase decoupled `requestVideoFrameCallback` capture (playback capture first,
+ *    pose inference second), keeping summary and observations strictly paired.
  */
 export async function extractVideoFrames(
   options: FrameExtractionOptions,
@@ -685,8 +877,8 @@ export async function extractVideoFrames(
 
   return orchestrateFrameExtraction(options, {
     supportsRVFC,
-    runRVFC: extractFramesViaRVFC,
-    runSeekFallback: extractFramesViaSeekDedup,
+    runPrimary: extractFramesViaPausedSeek,
+    runFallback: extractFramesViaDecoupledRVFC,
   });
 }
 
@@ -699,7 +891,7 @@ export async function captureLocalFrameThumbnail(
   timestampSec: number,
   maxWidth: number = 280,
 ): Promise<string | null> {
-  const video = document.createElement('video');
+  const video = document.createElement('video') as VideoWithRVFC;
   video.muted = true;
   video.playsInline = true;
   video.preload = 'auto';
@@ -710,7 +902,7 @@ export async function captureLocalFrameThumbnail(
   try {
     await waitForLoadedData(video);
     const safeT = Math.max(0, Math.min(timestampSec, Math.max(0, video.duration - 0.02)));
-    await seekVideoTo(video, safeT);
+    await seekPausedWithExactPTS(video, safeT);
 
     const scale = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
     canvas.width = Math.max(2, Math.round(video.videoWidth * scale));

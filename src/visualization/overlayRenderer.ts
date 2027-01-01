@@ -1,3 +1,4 @@
+import { findNearestFrameIndex } from '../analysis/serveTimingDetector';
 import {
   computeContainedVideoRect,
   projectNormalizedPoint,
@@ -17,6 +18,32 @@ import type {
   ServeTimingAnalysis,
   VideoViewportRect,
 } from '../types/analysis';
+
+/**
+ * Returns the nearest analyzed pose sample ONLY if its timestamp is tightly synchronized with
+ * the video frame currently displayed on screen. Hides body highlights across decoding gaps
+ * so a stale skeleton from another part of the serve is never drawn over the current frame.
+ */
+export function selectSynchronizedFrame(
+  frames: ReadonlyArray<PoseFrameSample>,
+  currentTimeSec: number,
+  medianIntervalMs: number | null,
+): { frameIndex: number | null; synchronizedFrame: PoseFrameSample | null } {
+  const idx = findNearestFrameIndex(frames, currentTimeSec);
+  if (idx === null) {
+    return { frameIndex: null, synchronizedFrame: null };
+  }
+  const candidate = frames[idx] ?? null;
+  if (!candidate) {
+    return { frameIndex: idx, synchronizedFrame: null };
+  }
+  const maxStalenessSec = Math.min(0.09, Math.max(0.055, ((medianIntervalMs ?? 40) / 1000) * 1.5));
+  const deltaSec = Math.abs(candidate.timestampSec - currentTimeSec);
+  return {
+    frameIndex: idx,
+    synchronizedFrame: deltaSec <= maxStalenessSec ? candidate : null,
+  };
+}
 
 export interface RenderOverlayParams {
   canvas: HTMLCanvasElement;

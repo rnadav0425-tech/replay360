@@ -229,6 +229,56 @@ export function validateVerifiedSegment(
   return segment;
 }
 
+export interface ResolvedLessonOrder {
+  order: LessonReviewedOrder;
+  resolutionSec: number;
+  deltaSec: number | null;
+  canResolveOrder: boolean;
+}
+
+/**
+ * Single shared determination of movement order for a guided lesson across validation,
+ * quiz answers, player notes, and authoring tool.
+ * Accounts for actual frame spacing (`1 / frameRateFps`) or conservative uncertainty (`0.06s`)
+ * when frame rate is unknown—never assumes a fixed 40ms threshold fits every source.
+ */
+export function resolveLessonOrder(
+  segment: Pick<VerifiedViewingSegment, 'prompts' | 'frameRateFps' | 'reviewedOrder'>,
+): ResolvedLessonOrder {
+  const fps =
+    typeof segment.frameRateFps === 'number' &&
+    Number.isFinite(segment.frameRateFps) &&
+    segment.frameRateFps > 0
+      ? segment.frameRateFps
+      : null;
+  // Minimum resolvable separation: 1.5 source frames when fps is known (at least 1/fps), or 0.06s conservative bound when fps is unknown
+  const resolutionSec = fps !== null ? Math.max(1 / fps, 1.5 / fps) : 0.06;
+
+  const tossPrompt = segment.prompts.find((p) => p.id === 'tossing_hand');
+  const kneePrompt = segment.prompts.find((p) => p.id === 'knees');
+  if (
+    !tossPrompt ||
+    !kneePrompt ||
+    !Number.isFinite(tossPrompt.timestampSec) ||
+    !Number.isFinite(kneePrompt.timestampSec)
+  ) {
+    return { order: 'too_close', resolutionSec, deltaSec: null, canResolveOrder: false };
+  }
+
+  const deltaSec = kneePrompt.timestampSec - tossPrompt.timestampSec;
+  if (Math.abs(deltaSec) < resolutionSec) {
+    return { order: 'too_close', resolutionSec, deltaSec, canResolveOrder: false };
+  }
+
+  const derivedOrder: LessonReviewedOrder = deltaSec > 0 ? 'tossing_hand_first' : 'knees_first';
+  // Allow an explicitly cautious "too_close" review when the timestamps are still borderline,
+  // while never letting reviewedOrder flip a clearly opposite direction.
+  if (segment.reviewedOrder === 'too_close' && Math.abs(deltaSec) < Math.max(resolutionSec * 2, 0.1)) {
+    return { order: 'too_close', resolutionSec, deltaSec, canResolveOrder: false };
+  }
+  return { order: derivedOrder, resolutionSec, deltaSec, canResolveOrder: true };
+}
+
 /**
  * Performs strict RUNTIME validation of a public Alexander Zverev first-serve guided lesson,
  * returning an array of human-readable failure reasons (empty array = valid).
@@ -278,6 +328,22 @@ export function getGuidedLessonValidationErrors(
   if (seg.recordingSpeed !== 'normal' && seg.recordingSpeed !== 'slow_motion') {
     errors.push('Original recording speed must be classified as "normal" or "slow_motion".');
   }
+  // Reject conflicting speed flags between recordingSpeed and sourceAttribution.isSlowMotion
+  if (seg.sourceAttribution && typeof seg.sourceAttribution === 'object') {
+    const attr = seg.sourceAttribution as Record<string, unknown>;
+    if (typeof attr.isSlowMotion === 'boolean') {
+      if (seg.recordingSpeed === 'slow_motion' && attr.isSlowMotion === false) {
+        errors.push(
+          'Conflicting speed metadata: recordingSpeed is "slow_motion" while sourceAttribution.isSlowMotion is false.',
+        );
+      } else if (seg.recordingSpeed === 'normal' && attr.isSlowMotion === true) {
+        errors.push(
+          'Conflicting speed metadata: recordingSpeed is "normal" while sourceAttribution.isSlowMotion is true.',
+        );
+      }
+    }
+  }
+
   if (
     seg.reviewedOrder !== undefined &&
     seg.reviewedOrder !== 'tossing_hand_first' &&
@@ -310,6 +376,9 @@ export function getGuidedLessonValidationErrors(
       errors.push('Start/end bounds exceed actual media duration.');
     }
   }
+
+  let tossTs: number | null = null;
+  let kneesTs: number | null = null;
 
   if (!Array.isArray(seg.prompts) || seg.prompts.length !== 2) {
     errors.push('Guided lesson requires exactly two checkpoints: tossing_hand and knees.');
@@ -349,6 +418,8 @@ export function getGuidedLessonValidationErrors(
           errors.push('The two checkpoints must have distinct timestamps (>= 0.02s apart).');
         }
         times.push(ts);
+        if (id === 'tossing_hand') tossTs = ts;
+        if (id === 'knees') kneesTs = ts;
       }
       if (p.marker !== undefined && p.marker !== null) {
         const m = p.marker as Record<string, unknown>;
@@ -370,6 +441,40 @@ export function getGuidedLessonValidationErrors(
     }
     if (!ids.has('tossing_hand') || !ids.has('knees')) {
       errors.push('Both "tossing_hand" and "knees" checkpoints are required.');
+    }
+  }
+
+  // Enforce consistency between reviewedOrder and actual checkpoint timestamps + frame spacing
+  if (tossTs !== null && kneesTs !== null && seg.reviewedOrder !== undefined) {
+    const fps =
+      typeof seg.frameRateFps === 'number' &&
+      Number.isFinite(seg.frameRateFps) &&
+      seg.frameRateFps > 0
+        ? seg.frameRateFps
+        : null;
+    const resolutionSec = fps !== null ? Math.max(1 / fps, 1.5 / fps) : 0.06;
+    const deltaSec = kneesTs - tossTs; // >0 means tossing_hand came before knees
+
+    if (seg.reviewedOrder === 'tossing_hand_first') {
+      if (deltaSec <= 0) {
+        errors.push(
+          `Reviewed order "tossing_hand_first" contradicts the checkpoint frames (tossing hand ${tossTs.toFixed(2)}s vs knees ${kneesTs.toFixed(2)}s).`,
+        );
+      } else if (deltaSec < resolutionSec) {
+        errors.push(
+          `Checkpoint gap (${(deltaSec * 1000).toFixed(0)} ms) is smaller than source frame resolution (${(resolutionSec * 1000).toFixed(0)} ms); use "too_close" instead of "tossing_hand_first".`,
+        );
+      }
+    } else if (seg.reviewedOrder === 'knees_first') {
+      if (deltaSec >= 0) {
+        errors.push(
+          `Reviewed order "knees_first" contradicts the checkpoint frames (tossing hand ${tossTs.toFixed(2)}s vs knees ${kneesTs.toFixed(2)}s).`,
+        );
+      } else if (Math.abs(deltaSec) < resolutionSec) {
+        errors.push(
+          `Checkpoint gap (${(Math.abs(deltaSec) * 1000).toFixed(0)} ms) is smaller than source frame resolution (${(resolutionSec * 1000).toFixed(0)} ms); use "too_close" instead of "knees_first".`,
+        );
+      }
     }
   }
 
@@ -439,11 +544,22 @@ export function getGuidedLessonForSource(
     return ids.has('tossing_hand') && ids.has('knees') ? validLocal : null;
   }
 
-  return validateGuidedLesson(candidate, expectedKey, mediaDurationSec, expectedRev, {
+  // Also cross-check against clip-level slow-motion flag when segment lacks its own sourceAttribution
+  const validated = validateGuidedLesson(candidate, expectedKey, mediaDurationSec, expectedRev, {
     expectedLessonId: clip.lessonId ?? APPROVED_ZVEREV_LESSON_ID,
     expectedAthleteName: APPROVED_ZVEREV_ATHLETE,
     expectedAssetId,
   });
+  if (!validated) return null;
+  if (!validated.sourceAttribution && typeof clip.isSlowMotion === 'boolean') {
+    if (
+      (validated.recordingSpeed === 'slow_motion' && clip.isSlowMotion === false) ||
+      (validated.recordingSpeed === 'normal' && clip.isSlowMotion === true)
+    ) {
+      return null;
+    }
+  }
+  return validated;
 }
 
 /**

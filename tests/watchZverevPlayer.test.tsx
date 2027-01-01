@@ -6,11 +6,13 @@ import { MarkServeDevTool } from '../src/components/MarkServeDevTool';
 import {
   buildYouTubeWatchUrl,
   canSwitchLessonSources,
+  getGuidedLessonValidationErrors,
   getVerifiedSegmentForSource,
   getViewingDemoCtaLabel,
   isGuidedLessonReady,
   isLocalMarkServeAllowed,
   resolveDemoSourceOrder,
+  resolveLessonOrder,
   resolveYouTubeDestinationUrl,
   validateGuidedLesson,
   validateVerifiedSegment,
@@ -1137,6 +1139,15 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     expect(validateGuidedLesson(twoGood, validBase.sourceKey, 3.0)).toBeNull(); // media shorter than endSec
 
     // Delivery matching check for source switching
+    const twoGoodWithAttr = {
+      ...twoGood,
+      sourceAttribution: {
+        creatorName: 'Authorized Studio Partner',
+        title: 'Zverev First Serve',
+        eventLabel: 'Practice Court',
+        isSlowMotion: false,
+      },
+    };
     const clipDiffDelivery: ViewingDemoClip = {
       ...ZVEREV_VIEWING_DEMO,
       nativeVideoUrl: 'https://media.example.com/zverev.mp4',
@@ -1144,9 +1155,10 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
       nativeRevision: 'rev-1',
       verifiedSegment: null,
       segmentsBySource: {
-        'native:zverev-mp4@rev-1': twoGood,
+        'native:zverev-mp4@rev-1': twoGoodWithAttr,
         'youtube:FxLdbzwcbDQ': {
           ...twoGood,
+          recordingSpeed: 'slow_motion',
           sourceKey: 'youtube:FxLdbzwcbDQ',
           assetId: 'youtube:FxLdbzwcbDQ',
           deliveryId: 'delivery-B-different-serve',
@@ -1161,6 +1173,7 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
         ...clipDiffDelivery.segmentsBySource,
         'youtube:FxLdbzwcbDQ': {
           ...twoGood,
+          recordingSpeed: 'slow_motion',
           sourceKey: 'youtube:FxLdbzwcbDQ',
           assetId: 'youtube:FxLdbzwcbDQ',
           deliveryId: 'delivery-A',
@@ -1370,6 +1383,87 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
         }),
       ),
     ).toBe(false);
+
+    // Invalid Case 5 (NEW REGRESSION): reversed reviewedOrder (hand 2.10s, knees 2.55s, reviewedOrder: 'knees_first') MUST be rejected
+    const reversedOrderSeg = {
+      ...completeValidSegment,
+      reviewedOrder: 'knees_first',
+    };
+    expect(isGuidedLessonReady(makeClipWithSegment(reversedOrderSeg))).toBe(false);
+    expect(
+      getGuidedLessonValidationErrors(reversedOrderSeg, {
+        expectedSourceKey: 'native:zverev-authorized-mp4@rev-1',
+        expectedAssetId: 'zverev-authorized-mp4',
+        expectedRevision: 'rev-1',
+      }).join(' '),
+    ).toMatch(/contradicts the checkpoint frames/i);
+
+    // Invalid Case 6 (NEW REGRESSION): conflicting recordingSpeed ('slow_motion') vs sourceAttribution.isSlowMotion (false) MUST be rejected
+    const conflictingSpeedSeg = {
+      ...completeValidSegment,
+      recordingSpeed: 'slow_motion',
+      sourceAttribution: {
+        creatorName: 'Authorized Partner',
+        title: 'Zverev First Serve',
+        eventLabel: 'Practice Court',
+        isSlowMotion: false,
+      },
+    };
+    expect(isGuidedLessonReady(makeClipWithSegment(conflictingSpeedSeg))).toBe(false);
+    expect(
+      getGuidedLessonValidationErrors(conflictingSpeedSeg, {
+        expectedSourceKey: 'native:zverev-authorized-mp4@rev-1',
+        expectedAssetId: 'zverev-authorized-mp4',
+        expectedRevision: 'rev-1',
+      }).join(' '),
+    ).toMatch(/Conflicting speed metadata/i);
+
+    // Reverse speed conflict (normal recordingSpeed vs isSlowMotion: true) MUST also be rejected
+    expect(
+      isGuidedLessonReady(
+        makeClipWithSegment({
+          ...completeValidSegment,
+          recordingSpeed: 'normal',
+          sourceAttribution: {
+            creatorName: 'Authorized Partner',
+            title: 'Zverev First Serve',
+            eventLabel: 'Practice Court',
+            isSlowMotion: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+
+    // Frame-spacing-aware order resolution: at 15 fps (66.7ms/frame, 100ms min resolvable), a 50ms gap MUST NOT assert tossing_hand_first
+    const lowFpsCloseSeg = {
+      ...completeValidSegment,
+      frameRateFps: 15,
+      reviewedOrder: 'tossing_hand_first' as const,
+      prompts: [
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand highest',
+          timestampSec: 2.1,
+          explanation: 'Tossing wrist reaches its highest visible point.',
+        },
+        {
+          id: 'knees',
+          label: 'Knees start to straighten',
+          timestampSec: 2.15,
+          explanation: 'Knees begin extending upward out of the trophy load.',
+        },
+      ],
+    };
+    expect(isGuidedLessonReady(makeClipWithSegment(lowFpsCloseSeg))).toBe(false);
+    expect(resolveLessonOrder(lowFpsCloseSeg).order).toBe('too_close');
+    expect(
+      isGuidedLessonReady(
+        makeClipWithSegment({
+          ...lowFpsCloseSeg,
+          reviewedOrder: 'too_close',
+        }),
+      ),
+    ).toBe(true);
   });
 });
 

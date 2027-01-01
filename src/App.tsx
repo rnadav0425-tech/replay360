@@ -173,6 +173,8 @@ export function App({
   const activeRunIdRef = useRef<number>(0);
   const compareRunIdRef = useRef<number>(0);
   const consistencyRunIdRef = useRef<number>(0);
+  // Monotonic per-serve, per-event edit sequence preventing late thumbnails from reversing Undo or overwriting newer edits
+  const overrideEditSeqRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -750,8 +752,20 @@ export function App({
   const handleOverrideEvent = useCallback(
     async (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => {
       const slotIdx = activeReviewSlotIndex;
+      const effectiveSlot: 0 | 1 | 2 = slotIdx ?? 0;
+      const sessionRunId = activeRunIdRef.current;
+      const editKey = `slot:${effectiveSlot}:${target}`;
+      const editId = (overrideEditSeqRef.current[editKey] ?? 0) + 1;
+      overrideEditSeqRef.current[editKey] = editId;
+
+      const targetSlot = slotIdx !== null ? practiceSlots[slotIdx] : practiceSlots[0];
+      const targetAnalysisId =
+        slotIdx !== null ? targetSlot?.analysis.analysisId ?? null : analysis?.analysisId ?? null;
+      const sourceVideoUrl =
+        slotIdx !== null ? targetSlot?.video.objectUrl ?? null : video?.objectUrl ?? null;
+
+      // Immediately apply the user correction (or Undo when timestampSec === null)
       if (slotIdx !== null) {
-        // Override the inspected consistency slot and immediately recompute its analysis
         setPracticeSlots((prev) => {
           const current = prev[slotIdx];
           if (!current) return prev;
@@ -765,85 +779,93 @@ export function App({
           return next;
         });
         if (slotIdx === 0) {
-          setAnalysis((prev) => (prev ? applyUserEventOverride(prev, target, timestampSec) : prev));
+          setAnalysis((prev) =>
+            prev && (!targetAnalysisId || prev.analysisId === targetAnalysisId)
+              ? applyUserEventOverride(prev, target, timestampSec)
+              : prev,
+          );
         }
-        const slotVideoUrl = practiceSlots[slotIdx]?.video.objectUrl;
-        if (timestampSec !== null && slotVideoUrl) {
-          const thumb = await captureLocalFrameThumbnail(slotVideoUrl, timestampSec);
-          if (thumb) {
-            setPracticeSlots((prev) => {
-              const current = prev[slotIdx];
-              if (!current || current.video.objectUrl !== slotVideoUrl) return prev;
-              const updatedAnalysis = applyUserEventOverride(
-                current.analysis,
-                target,
-                timestampSec,
-                thumb,
-              );
-              const next = [...prev] as [
-                PracticeServeSlot | null,
-                PracticeServeSlot | null,
-                PracticeServeSlot | null,
-              ];
-              next[slotIdx] = { ...current, analysis: updatedAnalysis };
-              return next;
-            });
-            if (slotIdx === 0) {
-              setAnalysis((prev) =>
-                prev ? applyUserEventOverride(prev, target, timestampSec, thumb) : prev,
-              );
-            }
-          }
-        }
+      } else {
+        setAnalysis((prev) => {
+          if (!prev) return prev;
+          return applyUserEventOverride(prev, target, timestampSec);
+        });
+        setPracticeSlots((prev) => {
+          const slot0 = prev[0];
+          if (!slot0) return prev;
+          if (targetAnalysisId && slot0.analysis.analysisId !== targetAnalysisId) return prev;
+          return [
+            { ...slot0, analysis: applyUserEventOverride(slot0.analysis, target, timestampSec) },
+            prev[1],
+            prev[2],
+          ];
+        });
+      }
+
+      if (targetAnalysisId) {
+        setComparisonSource((prev) =>
+          prev && prev.analysis.analysisId === targetAnalysisId
+            ? { ...prev, analysis: applyUserEventOverride(prev.analysis, target, timestampSec) }
+            : prev,
+        );
+      }
+
+      if (timestampSec === null || !sourceVideoUrl || !targetAnalysisId) {
         return;
       }
 
-      setAnalysis((prev) => {
-        if (!prev) return prev;
-        return applyUserEventOverride(prev, target, timestampSec);
-      });
+      const thumb = await captureLocalFrameThumbnail(sourceVideoUrl, timestampSec);
+      if (!thumb) return;
+
+      // Reject late thumbnails if the session reset, clip changed, or a newer edit/Undo occurred on this event
+      if (
+        activeRunIdRef.current !== sessionRunId ||
+        overrideEditSeqRef.current[editKey] !== editId
+      ) {
+        return;
+      }
+
+      const attachThumbIfStillCurrent = (prevAnalysis: ServeTimingAnalysis): ServeTimingAnalysis => {
+        if (prevAnalysis.analysisId !== targetAnalysisId) return prevAnalysis;
+        const currentEvent =
+          target === 'toss_peak' ? prevAnalysis.tossWristPeak : prevAnalysis.legExtensionOnset;
+        if (currentEvent.origin !== 'user_adjusted' || currentEvent.timestampSec !== timestampSec) {
+          return prevAnalysis;
+        }
+        return applyUserEventOverride(prevAnalysis, target, timestampSec, thumb);
+      };
+
       setPracticeSlots((prev) => {
-        const slot0 = prev[0];
-        if (!slot0) return prev;
-        return [
-          { ...slot0, analysis: applyUserEventOverride(slot0.analysis, target, timestampSec) },
-          prev[1],
-          prev[2],
+        const current = prev[effectiveSlot];
+        if (
+          !current ||
+          current.video.objectUrl !== sourceVideoUrl ||
+          current.analysis.analysisId !== targetAnalysisId
+        ) {
+          return prev;
+        }
+        const updated = attachThumbIfStillCurrent(current.analysis);
+        if (updated === current.analysis) return prev;
+        const next = [...prev] as [
+          PracticeServeSlot | null,
+          PracticeServeSlot | null,
+          PracticeServeSlot | null,
         ];
+        next[effectiveSlot] = { ...current, analysis: updated };
+        return next;
       });
 
-      if (timestampSec !== null && video) {
-        const currentUrl = video.objectUrl;
-        const thumb = await captureLocalFrameThumbnail(currentUrl, timestampSec);
-        if (thumb && currentObjectUrlRef.current === currentUrl) {
-          setAnalysis((prev) => {
-            if (!prev) return prev;
-            const currentEvent =
-              target === 'toss_peak' ? prev.tossWristPeak : prev.legExtensionOnset;
-            if (currentEvent.timestampSec !== timestampSec) return prev;
-            return applyUserEventOverride(prev, target, timestampSec, thumb);
-          });
-          setPracticeSlots((prev) => {
-            const slot0 = prev[0];
-            if (!slot0) return prev;
-            const currentEvent =
-              target === 'toss_peak'
-                ? slot0.analysis.tossWristPeak
-                : slot0.analysis.legExtensionOnset;
-            if (currentEvent.timestampSec !== timestampSec) return prev;
-            return [
-              {
-                ...slot0,
-                analysis: applyUserEventOverride(slot0.analysis, target, timestampSec, thumb),
-              },
-              prev[1],
-              prev[2],
-            ];
-          });
-        }
+      if (effectiveSlot === 0 && currentObjectUrlRef.current === sourceVideoUrl) {
+        setAnalysis((prev) => (prev ? attachThumbIfStillCurrent(prev) : prev));
       }
+
+      setComparisonSource((prev) => {
+        if (!prev || prev.analysis.analysisId !== targetAnalysisId) return prev;
+        const updated = attachThumbIfStillCurrent(prev.analysis);
+        return updated === prev.analysis ? prev : { ...prev, analysis: updated };
+      });
     },
-    [video, activeReviewSlotIndex, practiceSlots],
+    [video, analysis, activeReviewSlotIndex, practiceSlots],
   );
 
   // ==================== 3-SERVE "CHECK MY CONSISTENCY" WORKFLOW ====================

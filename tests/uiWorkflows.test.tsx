@@ -411,7 +411,9 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
       />,
     );
 
-    expect(screen.getByText(/Tossing hand found — knees couldn’t be verified/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/I found your tossing hand, but your knees aren’t visible enough to compare/i),
+    ).toBeInTheDocument();
     expect(screen.getByText(/No timing difference was estimated/i)).toBeInTheDocument();
     expect(screen.getAllByText('Estimated').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Couldn't verify").length).toBeGreaterThanOrEqual(1);
@@ -745,7 +747,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
       />,
     );
     expect(document.getElementById('coaching-evidence-layer')!.textContent).toMatch(/What you marked/i);
-    expect(document.getElementById('coaching-manual-note')!.textContent).toMatch(/manually marked/i);
+    expect(document.getElementById('coaching-manual-note')!.textContent).toMatch(/You marked both moments/i);
     const obsB = document.getElementById('coaching-observation-text')!.textContent!;
     expect(obsB).toMatch(/0\.90s/);
     expect(obsB).toMatch(/1\.52s/);
@@ -812,7 +814,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
       />,
     );
     expect(screen.getByText(/Better angle needed/i)).toBeInTheDocument();
-    expect(screen.getByText(/Reframe to keep both shoes and knees in view/i)).toBeInTheDocument();
+    expect(screen.getByText(/lower body in view/i)).toBeInTheDocument();
 
     playSpy.mockRestore();
     pauseSpy.mockRestore();

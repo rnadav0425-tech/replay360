@@ -23,6 +23,7 @@ import {
   getVerifiedSegmentForSource,
   resolveActiveSourceAttribution,
   resolveDemoSourceOrder,
+  resolveLessonOrder,
   resolveYouTubeDestinationUrl,
   type DemoPlaybackSource,
   type LessonReviewedOrder,
@@ -1582,15 +1583,7 @@ export function WatchZverevScreen({
                     (() => {
                       const tossP = guidedLesson.prompts.find((p) => p.id === 'tossing_hand');
                       const kneeP = guidedLesson.prompts.find((p) => p.id === 'knees');
-                      const resolvedOrder: LessonReviewedOrder =
-                        guidedLesson.reviewedOrder ??
-                        (tossP && kneeP
-                          ? Math.abs(kneeP.timestampSec - tossP.timestampSec) < 0.04
-                            ? 'too_close'
-                            : tossP.timestampSec < kneeP.timestampSec
-                              ? 'tossing_hand_first'
-                              : 'knees_first'
-                          : 'too_close');
+                      const resolvedOrder: LessonReviewedOrder = resolveLessonOrder(guidedLesson).order;
                       const answerCopy =
                         resolvedOrder === 'tossing_hand_first'
                           ? 'In this specific serve, the tossing hand peaks first and the knees begin straightening afterward.'

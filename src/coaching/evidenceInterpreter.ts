@@ -11,7 +11,6 @@ import {
   describeSingleNonNormalReason,
   getRecordingSpeed,
   isRealTimeTimingAllowed,
-  PLAYBACK_SPEED_CLARIFICATION,
 } from '../analysis/recordingSpeedPolicy';
 
 export interface MomentCardViewModel {
@@ -80,27 +79,42 @@ function buildManualSeparation(analysis: ServeTimingAnalysis): {
   evidenceLayerTitle: ServeCoachingGuidance['evidenceLayerTitle'];
   manualCorrectionNote: string | null;
 } {
-  const tossManual = analysis.tossWristPeak.detected && analysis.tossWristPeak.origin === 'user_adjusted';
-  const legManual =
-    analysis.legExtensionOnset.detected && analysis.legExtensionOnset.origin === 'user_adjusted';
+  const toss = analysis.tossWristPeak;
+  const leg = analysis.legExtensionOnset;
+  const tossManual = toss.detected && toss.origin === 'user_adjusted';
+  const legManual = leg.detected && leg.origin === 'user_adjusted';
+  const tossAuto = toss.detected && toss.origin !== 'user_adjusted';
+  const legAuto = leg.detected && leg.origin !== 'user_adjusted';
   const precision = analysis.cadence.timestampPrecision;
 
   if (tossManual && legManual) {
     return {
       evidenceLayerTitle: 'What you marked',
-      manualCorrectionNote: `You manually marked both frames (tossing hand ${formatMomentTimestamp(analysis.tossWristPeak.timestampSec, precision)}, knees ${formatMomentTimestamp(analysis.legExtensionOnset.timestampSec, precision)}).`,
+      manualCorrectionNote: `You marked both moments (tossing hand ${formatMomentTimestamp(toss.timestampSec, precision)}, knees ${formatMomentTimestamp(leg.timestampSec, precision)}).`,
     };
   }
-  if (tossManual) {
+  if (tossManual && legAuto) {
     return {
       evidenceLayerTitle: 'What the camera saw + what you marked',
-      manualCorrectionNote: `You manually adjusted the tossing hand frame to ${formatMomentTimestamp(analysis.tossWristPeak.timestampSec, precision)}; the camera estimated knee straightening.`,
+      manualCorrectionNote: `You marked the tossing hand (${formatMomentTimestamp(toss.timestampSec, precision)}); the camera estimated knee straightening (${formatMomentTimestamp(leg.timestampSec, precision)}).`,
     };
   }
-  if (legManual) {
+  if (tossManual && !leg.detected) {
+    return {
+      evidenceLayerTitle: 'What you marked',
+      manualCorrectionNote: `You marked the tossing hand (${formatMomentTimestamp(toss.timestampSec, precision)}). We couldn’t verify the knees.`,
+    };
+  }
+  if (legManual && tossAuto) {
     return {
       evidenceLayerTitle: 'What the camera saw + what you marked',
-      manualCorrectionNote: `You manually adjusted the knee-straightening frame to ${formatMomentTimestamp(analysis.legExtensionOnset.timestampSec, precision)}; the camera estimated the tossing hand.`,
+      manualCorrectionNote: `You marked the knees (${formatMomentTimestamp(leg.timestampSec, precision)}); the camera estimated the tossing hand (${formatMomentTimestamp(toss.timestampSec, precision)}).`,
+    };
+  }
+  if (legManual && !toss.detected) {
+    return {
+      evidenceLayerTitle: 'What you marked',
+      manualCorrectionNote: `You marked the knees (${formatMomentTimestamp(leg.timestampSec, precision)}). We couldn’t verify the tossing hand.`,
     };
   }
   return {
@@ -109,27 +123,103 @@ function buildManualSeparation(analysis: ServeTimingAnalysis): {
   };
 }
 
+function buildSecondarySpeedCaveat(recSpeed: ReturnType<typeof getRecordingSpeed>): string | null {
+  if (isRealTimeTimingAllowed(recSpeed)) return null;
+  return recSpeed === 'slow_motion'
+    ? 'Real-world milliseconds are withheld because this clip is already slowed down.'
+    : 'Real-world milliseconds are withheld because original recording speed was left as Not sure (tap Adjust clip to confirm Normal speed).';
+}
+
+export const UNIFIED_FRAMING_INSTRUCTION =
+  'Move back until your shoes and fully raised tossing hand fit with space above.';
+
+export const TOO_CLOSE_TO_TELL_HEADLINE =
+  'I can see both moments, but I can’t tell which came first at this frame rate.';
+
+/**
+ * Single unified description of what was verified in a serve clip.
+ * Strict decision hierarchy:
+ *   1) Unreadable / missing player / skipped frames
+ *   2) Missing or unreliable body checkpoints (NEVER hidden by slow-motion or unknown speed)
+ *   3) Resolvable visible order at available frame resolution
+ *   4) Recording-speed restrictions on real-world millisecond interval claims
+ */
+export interface UnifiedServeEvidence {
+  stage:
+    | 'no_person'
+    | 'device_skipped'
+    | 'missing_knees'
+    | 'missing_toss'
+    | 'missing_both'
+    | 'both_too_close'
+    | 'both_ordered';
+  tossDetected: boolean;
+  legDetected: boolean;
+  tossManual: boolean;
+  legManual: boolean;
+  realTimeAllowed: boolean;
+  recordingSpeed: ReturnType<typeof getRecordingSpeed>;
+  speedCaveat: string | null;
+  evidenceLayerTitle: ServeCoachingGuidance['evidenceLayerTitle'];
+  manualCorrectionNote: string | null;
+}
+
+export function describeServeEvidence(analysis: ServeTimingAnalysis): UnifiedServeEvidence {
+  const toss = analysis.tossWristPeak;
+  const leg = analysis.legExtensionOnset;
+  const recordingSpeed = getRecordingSpeed(analysis);
+  const realTimeAllowed = isRealTimeTimingAllowed(recordingSpeed);
+  const speedCaveat = buildSecondarySpeedCaveat(recordingSpeed);
+  const { evidenceLayerTitle, manualCorrectionNote } = buildManualSeparation(analysis);
+  const tossManual = toss.detected && toss.origin === 'user_adjusted';
+  const legManual = leg.detected && leg.origin === 'user_adjusted';
+
+  let stage: UnifiedServeEvidence['stage'];
+  if (isNoPersonAnalysis(analysis) && !toss.detected && !leg.detected) {
+    stage = 'no_person';
+  } else if (isDeviceSkippedAnalysis(analysis)) {
+    stage = 'device_skipped';
+  } else if (toss.detected && toss.timestampSec !== null && !leg.detected) {
+    stage = 'missing_knees';
+  } else if (!toss.detected && leg.detected && leg.timestampSec !== null) {
+    stage = 'missing_toss';
+  } else if (!toss.detected && !leg.detected) {
+    stage = 'missing_both';
+  } else if (analysis.timing.category === 'too_close_to_tell') {
+    stage = 'both_too_close';
+  } else {
+    stage = 'both_ordered';
+  }
+
+  return {
+    stage,
+    tossDetected: toss.detected,
+    legDetected: leg.detected,
+    tossManual,
+    legManual,
+    realTimeAllowed,
+    recordingSpeed,
+    speedCaveat,
+    evidenceLayerTitle,
+    manualCorrectionNote,
+  };
+}
+
 /**
  * Builds one plain-English headline + sentence describing strictly what was observed in this clip.
- * - For slow-motion / unknown-speed clips with clean checkpoints, leads with the visible movement
- *   and puts a compact speed note alongside the withheld real-world milliseconds.
- * - Never invents a timing difference or coaching prescription when either moment is unclear.
+ * Uses the unified evidence hierarchy so speed flags NEVER hide missing body checkpoints or framing bugs.
  */
 export function buildPlainEnglishSummary(
   analysis: ServeTimingAnalysis,
   playerDisplayName?: string,
 ): PlainEnglishSummary {
-  const recSpeed = getRecordingSpeed(analysis);
+  const ev = describeServeEvidence(analysis);
   const toss = analysis.tossWristPeak;
   const leg = analysis.legExtensionOnset;
   const precision = analysis.cadence.timestampPrecision;
 
-  if (
-    !toss.detected &&
-    !leg.detected &&
-    (toss.unavailableCode === 'device_skipped_frames' ||
-      leg.unavailableCode === 'device_skipped_frames')
-  ) {
+  // 1. Analysis / decoding failures
+  if (ev.stage === 'device_skipped') {
     const gapText =
       analysis.cadence.maxIntervalMs !== null
         ? ` (gaps up to ${Math.round(analysis.cadence.maxIntervalMs)} ms across ${analysis.cadence.uniqueDecodedFrameCount} decoded frames)`
@@ -140,112 +230,124 @@ export function buildPlainEnglishSummary(
     };
   }
 
-  if (!isRealTimeTimingAllowed(recSpeed)) {
-    const speedPhrase = describeSingleNonNormalReason(recSpeed);
-    if (toss.detected && leg.detected && analysis.timing.available) {
-      const orderHeadline =
-        analysis.timing.category === 'leg_after_toss_peak'
-          ? 'Tossing hand peaked before knees started to straighten'
-          : analysis.timing.category === 'leg_before_toss_peak'
-            ? 'Knees started straightening before tossing hand peaked'
-            : 'Tossing hand peak and knee straightening happened close together';
-      return {
-        headline: orderHeadline,
-        sentence: `Both checkpoints are visible in the frames below—tap either image to inspect it. Real-world milliseconds are withheld because this clip is ${speedPhrase}.`,
-      };
-    }
+  if (ev.stage === 'no_person') {
     return {
-      headline: 'Visual replay ready — real-world timing withheld',
-      sentence: `Because this recording is ${speedPhrase}, Replay 360 lets you inspect the frames visually without real-world millisecond claims. ${PLAYBACK_SPEED_CLARIFICATION}`,
+      headline: 'We couldn’t see a player clearly enough',
+      sentence: `No clear player body appeared in this clip, so Replay 360 didn’t estimate either moment. ${UNIFIED_FRAMING_INSTRUCTION}`,
     };
   }
 
-  if (analysis.timing.available) {
-    if (
-      playerDisplayName &&
-      toss.timestampSec !== null &&
-      leg.timestampSec !== null
-    ) {
-      const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
-      const legTime = formatMomentTimestamp(leg.timestampSec, precision);
-      const possessive = playerDisplayName.endsWith('s')
-        ? `${playerDisplayName}’`
-        : `${playerDisplayName}’s`;
-      const absSec =
-        analysis.timing.deltaMs !== null ? (Math.abs(analysis.timing.deltaMs) / 1000).toFixed(2) : null;
-
-      let headline = analysis.timing.headline;
-      if (analysis.timing.category === 'leg_after_toss_peak' && absSec !== null) {
-        headline = `${possessive} knees began to straighten ${absSec}s after the tossing hand peaked.`;
-      } else if (analysis.timing.category === 'leg_before_toss_peak' && absSec !== null) {
-        headline = `${possessive} knees began to straighten ${absSec}s before the tossing hand peaked.`;
-      } else if (analysis.timing.category === 'too_close_to_tell') {
-        headline = 'These moments are too close to tell which came first.';
-      }
-
-      return {
-        headline,
-        sentence: `In this clip, the tossing wrist peaked around ${tossTime} and visible knee opening began around ${legTime}. Every server has their own rhythm—one serve isn’t an ideal target for everyone.`,
-      };
-    }
-
-    return {
-      headline: analysis.timing.headline,
-      sentence: analysis.timing.neutralExplanation,
-    };
-  }
-
-  if (toss.detected && toss.timestampSec !== null && !leg.detected) {
+  // 2. Missing or unreliable body checkpoints (ALWAYS ahead of recording-speed notes!)
+  if (ev.stage === 'missing_knees') {
     const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+    const tossActor = ev.tossManual
+      ? `You marked your tossing hand at ${tossTime}`
+      : `In this clip, your tossing hand peaked around ${tossTime}`;
     const reason = normalizeReasonFragment(
       leg.reasonIfUnavailable,
-      'the lower body was not clear enough to track knee opening',
+      'your knees were not visible enough to track opening',
     );
+    const speedTail = !ev.realTimeAllowed
+      ? ` Recording speed is also ${describeSingleNonNormalReason(ev.recordingSpeed)}, so real-world milliseconds stay withheld.`
+      : '';
     return {
-      headline: 'Tossing hand found — knees couldn’t be verified',
-      sentence: `In this clip, the tossing hand peaked around ${tossTime}, but knee straightening couldn’t be verified because ${reason}. No timing difference was estimated.`,
+      headline: 'I found your tossing hand, but your knees aren’t visible enough to compare.',
+      sentence: `${tossActor}, but knee straightening couldn’t be verified because ${reason}. No timing difference was estimated.${speedTail}`,
     };
   }
 
-  if (!toss.detected && leg.detected && leg.timestampSec !== null) {
+  if (ev.stage === 'missing_toss') {
     const legTime = formatMomentTimestamp(leg.timestampSec, precision);
+    const legActor = ev.legManual
+      ? `You marked your knees starting to straighten at ${legTime}`
+      : `In this clip, your knees began to straighten around ${legTime}`;
     const reason = normalizeReasonFragment(
       toss.reasonIfUnavailable,
-      'the tossing wrist was not clearly visible through a full rise and peak',
+      'your tossing wrist was not clearly visible through a full rise and peak',
+    );
+    const speedTail = !ev.realTimeAllowed
+      ? ` Recording speed is also ${describeSingleNonNormalReason(ev.recordingSpeed)}, so real-world milliseconds stay withheld.`
+      : '';
+    return {
+      headline: 'I found your knees, but your tossing hand isn’t visible enough to compare.',
+      sentence: `${legActor}, but the tossing-hand peak couldn’t be verified because ${reason}. No timing difference was estimated.${speedTail}`,
+    };
+  }
+
+  if (ev.stage === 'missing_both') {
+    const tossReason = normalizeReasonFragment(
+      toss.reasonIfUnavailable,
+      'the tossing wrist peak was unclear',
+    );
+    const legReason = normalizeReasonFragment(
+      leg.reasonIfUnavailable,
+      'knee straightening was unclear',
     );
     return {
-      headline: 'Knees found — tossing hand couldn’t be verified',
-      sentence: `In this clip, the knees began to straighten around ${legTime}, but the tossing-hand peak couldn’t be verified because ${reason}. No timing difference was estimated.`,
+      headline: 'Neither moment could be verified cleanly',
+      sentence: `Replay 360 couldn’t verify either event in this clip (${tossReason}; ${legReason}), so no timing difference was estimated.`,
+    };
+  }
+
+  // 3. Both checkpoints visible, but separated by less than available frame resolution
+  if (ev.stage === 'both_too_close') {
+    const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+    const legTime = formatMomentTimestamp(leg.timestampSec, precision);
+    if (!ev.realTimeAllowed) {
+      const speedPhrase = describeSingleNonNormalReason(ev.recordingSpeed);
+      return {
+        headline: TOO_CLOSE_TO_TELL_HEADLINE,
+        sentence: `Both checkpoints are visible in the frames below, but they fall within the clip’s frame spacing so the order can’t be separated. Real-world milliseconds are also withheld because this clip is ${speedPhrase}.`,
+      };
+    }
+    return {
+      headline: TOO_CLOSE_TO_TELL_HEADLINE,
+      sentence: `Both checkpoints are visible (tossing wrist ${tossTime}, knees ${legTime}), but they fall within the clip’s local frame spacing, so Replay 360 can’t confirm which came first.`,
+    };
+  }
+
+  // 4. Both checkpoints visible and order is distinguishable — apply recording-speed rule to real-world intervals
+  if (!ev.realTimeAllowed) {
+    const speedPhrase = describeSingleNonNormalReason(ev.recordingSpeed);
+    const orderHeadline =
+      analysis.timing.category === 'leg_after_toss_peak'
+        ? 'Tossing hand peaked before knees started to straighten'
+        : 'Knees started straightening before tossing hand peaked';
+    return {
+      headline: orderHeadline,
+      sentence: `Both checkpoints are visible in the frames below—tap either image to inspect it. Real-world milliseconds are withheld because this clip is ${speedPhrase}.`,
     };
   }
 
   if (
-    !toss.detected &&
-    !leg.detected &&
-    (toss.unavailableCode === 'device_skipped_frames' ||
-      leg.unavailableCode === 'device_skipped_frames')
+    playerDisplayName &&
+    toss.timestampSec !== null &&
+    leg.timestampSec !== null
   ) {
-    const gapText =
-      analysis.cadence.maxIntervalMs !== null
-        ? ` (gaps up to ${Math.round(analysis.cadence.maxIntervalMs)} ms across ${analysis.cadence.uniqueDecodedFrameCount} decoded frames)`
-        : '';
+    const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+    const legTime = formatMomentTimestamp(leg.timestampSec, precision);
+    const possessive = playerDisplayName.endsWith('s')
+      ? `${playerDisplayName}’`
+      : `${playerDisplayName}’s`;
+    const absSec =
+      analysis.timing.deltaMs !== null ? (Math.abs(analysis.timing.deltaMs) / 1000).toFixed(2) : null;
+
+    let headline = analysis.timing.headline;
+    if (analysis.timing.category === 'leg_after_toss_peak' && absSec !== null) {
+      headline = `${possessive} knees began to straighten ${absSec}s after the tossing hand peaked.`;
+    } else if (analysis.timing.category === 'leg_before_toss_peak' && absSec !== null) {
+      headline = `${possessive} knees began to straighten ${absSec}s before the tossing hand peaked.`;
+    }
+
     return {
-      headline: 'This device skipped part of the video',
-      sentence: `Frame decoding skipped stretches of the clip${gapText}, so Replay 360 couldn’t verify either moment. Your video may be completely fine—try analyzing again or closing heavy browser tabs instead of refilming.`,
+      headline,
+      sentence: `In this clip, the tossing wrist peaked around ${tossTime} and visible knee opening began around ${legTime}. Every server has their own rhythm—one serve isn’t an ideal target for everyone.`,
     };
   }
 
-  const tossReason = normalizeReasonFragment(
-    toss.reasonIfUnavailable,
-    'the tossing wrist peak was unclear',
-  );
-  const legReason = normalizeReasonFragment(
-    leg.reasonIfUnavailable,
-    'knee straightening was unclear',
-  );
   return {
-    headline: 'Neither moment could be verified cleanly',
-    sentence: `Replay 360 couldn’t verify either event in this clip (${tossReason}; ${legReason}), so no timing difference was estimated.`,
+    headline: analysis.timing.headline,
+    sentence: analysis.timing.neutralExplanation,
   };
 }
 
@@ -253,17 +355,17 @@ export function buildServeCoachingGuidance(
   analysis: ServeTimingAnalysis,
   resultTag?: ServeResultTag | null,
 ): ServeCoachingGuidance {
+  const ev = describeServeEvidence(analysis);
   const toss = analysis.tossWristPeak;
   const leg = analysis.legExtensionOnset;
   const precision = analysis.cadence.timestampPrecision;
-  const recSpeed = getRecordingSpeed(analysis);
-  const { evidenceLayerTitle, manualCorrectionNote } = buildManualSeparation(analysis);
 
   const athleteReportedNote = resultTag
     ? `You marked this serve: ${formatServeResultTag(resultTag)}. Replay 360 does not detect ball flight or assume your timing caused that outcome.`
     : null;
 
-  if (isDeviceSkippedAnalysis(analysis)) {
+  // 1. Device skipped frames / analysis failures
+  if (ev.stage === 'device_skipped') {
     const gapText =
       analysis.cadence.maxIntervalMs !== null
         ? `gaps up to ${Math.round(analysis.cadence.maxIntervalMs)} ms`
@@ -284,127 +386,12 @@ export function buildServeCoachingGuidance(
     };
   }
 
-  if (!isRealTimeTimingAllowed(recSpeed)) {
-    const speedCaveat =
-      recSpeed === 'slow_motion'
-        ? 'Real-world milliseconds are withheld because this clip is already slowed down.'
-        : 'Real-world milliseconds are withheld because original recording speed was left as Not sure (tap Adjust clip to confirm Normal speed).';
-
-    const visualObs =
-      toss.detected && leg.detected && analysis.timing.available
-        ? analysis.timing.category === 'leg_after_toss_peak'
-          ? 'In this clip, your tossing hand reached its highest point before your knees began straightening. Tap either frame below or press Show me to watch the transition.'
-          : analysis.timing.category === 'leg_before_toss_peak'
-            ? 'In this clip, your knees began straightening before your tossing hand reached its highest point. Tap either frame below or press Show me to watch the transition.'
-            : 'In this clip, your tossing hand peak and knee straightening occur very close together. Tap either frame below or press Show me to inspect the frames.'
-        : 'Use the video player and checkpoints to inspect your motion visually.';
-
-    return {
-      kind: 'supported',
-      kicker: 'What should I look at on my next serve?',
-      evidenceLayerTitle,
-      observation: visualObs,
-      manualCorrectionNote,
-      speedCaveat,
-      athleteReportedNote,
-      showMeTarget:
-        toss.detected && leg.detected
-          ? { mode: 'replay_both', label: 'Show me' }
-          : toss.detected && toss.timestampSec !== null
-            ? {
-                mode: 'moment',
-                target: 'toss_peak',
-                timestampSec: toss.timestampSec,
-                label: 'Show me',
-              }
-            : leg.detected && leg.timestampSec !== null
-              ? {
-                  mode: 'moment',
-                  target: 'leg_extension',
-                  timestampSec: leg.timestampSec,
-                  label: 'Show me',
-                }
-              : null,
-      experimentLabel: 'What to try (optional practice experiment)',
-      exerciseTitle:
-        recSpeed === 'unknown'
-          ? 'Confirm normal speed or film 3 normal-speed serves'
-          : 'Record 3 normal-speed serves from this same side angle',
-      exerciseSteps:
-        recSpeed === 'unknown'
-          ? 'If this clip was recorded at normal phone speed, tap Adjust clip and pick Normal speed to unlock exact seconds—or keep reviewing visually.'
-          : 'Use your phone’s normal-speed camera (30 or 60 fps) so Replay 360 can measure real-world timing across three serves.',
-      nextRecordingCheck:
-        'Use Check two more serves to see whether this visual sequence repeats.',
-    };
-  }
-
-  if (analysis.timing.available && analysis.timing.deltaMs !== null) {
+  // 2. Missing or unreliable body checkpoints — ALWAYS prioritized ahead of recording speed!
+  if (ev.stage === 'missing_knees' && toss.timestampSec !== null) {
     const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
-    const legTime = formatMomentTimestamp(leg.timestampSec, precision);
-    const absSec = (Math.abs(analysis.timing.deltaMs) / 1000).toFixed(2);
-    const minKneeText =
-      analysis.kneeFlexionSummary.minKneeAngleDeg !== null
-        ? ` (deepest visible 2D knee angle ~${Math.round(analysis.kneeFlexionSummary.minKneeAngleDeg)}°)`
-        : '';
-
-    if (analysis.timing.category === 'leg_before_toss_peak') {
-      return {
-        kind: 'supported',
-        kicker: 'What should I look at on my next serve?',
-        evidenceLayerTitle,
-        observation: `In this single serve, your knees began straightening at ${legTime}—about ${absSec}s before your tossing hand reached its highest point at ${tossTime}${minKneeText}. Neither order is automatically right or wrong.`,
-        manualCorrectionNote,
-        athleteReportedNote,
-        showMeTarget: { mode: 'replay_both', label: 'Show me' },
-        experimentLabel: 'What to try (optional practice experiment)',
-        exerciseTitle: 'Notice how your toss lift and leg drive feel together',
-        exerciseSteps:
-          'Hit three relaxed serves at your natural rhythm and pay attention to whether starting leg drive while the tossing arm is still lifting feels balanced or rushed—you can also test pausing your knees slightly longer on one rep to compare the feel.',
-        nextRecordingCheck:
-          'One recording does not establish a habit. Use Check two more serves from this same side angle to see whether this order repeats.',
-      };
-    }
-
-    if (analysis.timing.category === 'too_close_to_tell') {
-      return {
-        kind: 'supported',
-        kicker: 'What should I look at on my next serve?',
-        evidenceLayerTitle,
-        observation: `In this single serve, your tossing hand peak (${tossTime}) and knee straightening (${legTime}) occurred too close together to separate at this clip’s frame resolution${minKneeText}.`,
-        manualCorrectionNote,
-        athleteReportedNote,
-        showMeTarget: { mode: 'replay_both', label: 'Show me' },
-        experimentLabel: 'What to try (optional practice experiment)',
-        exerciseTitle: 'Check rhythm repeatability across three relaxed serves',
-        exerciseSteps:
-          'Hit a short set of three relaxed serves focusing on repeating a smooth toss lift and knee load rather than chasing extra pace, and note how your balance feels into contact.',
-        nextRecordingCheck:
-          'One recording does not establish a pattern. Film 3 serves at 60 fps from this same side angle and open Check two more serves to see whether these moments stay tightly paired.',
-      };
-    }
-
-    // leg_after_toss_peak — neutral, zero unvalidated ms cutoffs or ideal-order assumptions
-    return {
-      kind: 'supported',
-      kicker: 'What should I look at on my next serve?',
-      evidenceLayerTitle,
-      observation: `In this single serve, your tossing hand reached its highest point at ${tossTime} and visible knee straightening began about ${absSec}s later at ${legTime}${minKneeText}. Neither order is automatically ideal.`,
-      manualCorrectionNote,
-      athleteReportedNote,
-      showMeTarget: { mode: 'replay_both', label: 'Show me' },
-      experimentLabel: 'What to try (optional practice experiment)',
-      exerciseTitle: 'Check balance from toss lift into leg drive',
-      exerciseSteps:
-        'Hit three relaxed serves paying attention to how your knee bend transitions into upward leg drive after your tossing hand reaches its peak—notice whether the motion feels smooth and repeatable.',
-      nextRecordingCheck:
-        'One serve cannot tell you how consistent your timing is. Use Check two more serves from this same side angle to see whether this timing repeats.',
-    };
-  }
-
-  // Partial detection: show what WAS verified with a working "Show me" target, plus specific filming fix for the missing half
-  if (toss.detected && toss.timestampSec !== null && !leg.detected) {
-    const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+    const tossPhrase = ev.tossManual
+      ? `You marked your tossing hand at ${tossTime}`
+      : `Your tossing hand peak was visible around ${tossTime}`;
     const reason = normalizeReasonFragment(
       leg.reasonIfUnavailable,
       'your knees were not clearly visible through bend and extension',
@@ -412,9 +399,11 @@ export function buildServeCoachingGuidance(
     return {
       kind: 'needs_better_footage',
       kicker: 'Better angle needed',
-      evidenceLayerTitle,
-      observation: `Your tossing hand peak was clear around ${tossTime}, but knee straightening couldn’t be verified because ${reason}.`,
-      manualCorrectionNote,
+      evidenceLayerTitle: ev.evidenceLayerTitle,
+      observation: `${tossPhrase}, but knee straightening couldn’t be verified because ${reason}.`,
+      manualCorrectionNote: ev.manualCorrectionNote,
+      speedCaveat: ev.speedCaveat,
+      athleteReportedNote,
       showMeTarget: {
         mode: 'moment',
         target: 'toss_peak',
@@ -422,16 +411,18 @@ export function buildServeCoachingGuidance(
         label: 'Show me',
       },
       experimentLabel: 'What to try (filming adjustment)',
-      exerciseTitle: 'Reframe to keep both shoes and knees in view',
-      exerciseSteps:
-        'Move the camera 2–3 steps back (about 6–8 m to the side) and tilt slightly down so your shoes, knees, and hips stay completely inside the frame from start to landing.',
+      exerciseTitle: 'Adjust the crop or film again with your lower body in view',
+      exerciseSteps: `${UNIFIED_FRAMING_INSTRUCTION} If your knees are visible in the original clip, widen the crop or trim; otherwise film from a steady side view with shoes and knees inside the frame.`,
       nextRecordingCheck:
-        'Upload one side-view serve with full lower-body visibility and verify that both moments show as Estimated.',
+        'Upload one side-view serve with full lower-body visibility so both checkpoints can be compared.',
     };
   }
 
-  if (!toss.detected && leg.detected && leg.timestampSec !== null) {
+  if (ev.stage === 'missing_toss' && leg.timestampSec !== null) {
     const legTime = formatMomentTimestamp(leg.timestampSec, precision);
+    const legPhrase = ev.legManual
+      ? `You marked your knees starting to straighten at ${legTime}`
+      : `Your knees began straightening around ${legTime}`;
     const reason = normalizeReasonFragment(
       toss.reasonIfUnavailable,
       'your tossing wrist was obscured or cut off at the top of the frame',
@@ -443,9 +434,11 @@ export function buildServeCoachingGuidance(
     return {
       kind: 'needs_better_footage',
       kicker: 'Better angle needed',
-      evidenceLayerTitle,
-      observation: `Your knees began straightening around ${legTime}, but the highest point of your tossing hand couldn’t be verified because ${reason}.`,
-      manualCorrectionNote,
+      evidenceLayerTitle: ev.evidenceLayerTitle,
+      observation: `${legPhrase}, but the highest point of your tossing hand couldn’t be verified because ${reason}.`,
+      manualCorrectionNote: ev.manualCorrectionNote,
+      speedCaveat: ev.speedCaveat,
+      athleteReportedNote,
       showMeTarget: {
         mode: 'moment',
         target: 'leg_extension',
@@ -455,36 +448,140 @@ export function buildServeCoachingGuidance(
       experimentLabel: 'What to try (filming adjustment)',
       exerciseTitle: isTrimProblem
         ? 'Trim cleanly around one full serve'
-        : 'Leave headroom above your tossing hand',
+        : 'Adjust the crop or film again with headroom above your tossing hand',
       exerciseSteps: isTrimProblem
         ? 'Adjust the clip handles to start just before your tossing arm lifts and end after your knees open, covering only one serve.'
-        : 'Film from a steady side view with extra space above your raised hand and good contrast between your arm and the background.',
+        : `${UNIFIED_FRAMING_INSTRUCTION} Make sure your raised tossing wrist never leaves the top edge of the video.`,
       nextRecordingCheck:
-        'Re-analyze the adjusted or refilmed clip and verify that the highest point of your tossing hand stays clearly visible inside the frame.',
+        'Re-analyze the adjusted or refilmed clip so both checkpoints are visible inside the frame.',
     };
   }
 
-  // Neither moment verified (unsuitable clip / no person / severe occlusion)
-  const tossReason = normalizeReasonFragment(
-    toss.reasonIfUnavailable,
-    'the tossing wrist could not be tracked',
-  );
-  const legReason = normalizeReasonFragment(
-    leg.reasonIfUnavailable,
-    'knee opening could not be tracked',
-  );
+  if (ev.stage === 'missing_both' || ev.stage === 'no_person') {
+    const tossReason = normalizeReasonFragment(
+      toss.reasonIfUnavailable,
+      'the tossing wrist could not be tracked',
+    );
+    const legReason = normalizeReasonFragment(
+      leg.reasonIfUnavailable,
+      'knee opening could not be tracked',
+    );
+    return {
+      kind: 'needs_better_footage',
+      kicker: 'How to film a clearer attempt',
+      evidenceLayerTitle: 'What the camera saw',
+      observation: `This clip was too unclear to give serve timing feedback (${tossReason}; ${legReason}).`,
+      speedCaveat: ev.speedCaveat,
+      athleteReportedNote,
+      showMeTarget: null,
+      experimentLabel: 'What to try (filming adjustment)',
+      exerciseTitle: 'Set up a clear side-view recording',
+      exerciseSteps: `${UNIFIED_FRAMING_INSTRUCTION} Keep the phone steady to your side in even light with one server visible from start through landing.`,
+      nextRecordingCheck:
+        'Trim to a single serve from preparation through landing and run analysis again.',
+    };
+  }
+
+  // 3. Both checkpoints visible, but order cannot be distinguished at available frame rate
+  if (ev.stage === 'both_too_close') {
+    const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+    const legTime = formatMomentTimestamp(leg.timestampSec, precision);
+    const minKneeText =
+      analysis.kneeFlexionSummary.minKneeAngleDeg !== null && !ev.legManual
+        ? ` (deepest visible 2D knee angle ~${Math.round(analysis.kneeFlexionSummary.minKneeAngleDeg)}°)`
+        : '';
+    return {
+      kind: 'supported',
+      kicker: 'What should I look at on my next serve?',
+      evidenceLayerTitle: ev.evidenceLayerTitle,
+      observation: ev.realTimeAllowed
+        ? `${TOO_CLOSE_TO_TELL_HEADLINE} Both frames are visible (tossing hand ${tossTime}, knees ${legTime})${minKneeText}.`
+        : `${TOO_CLOSE_TO_TELL_HEADLINE} Tap either frame below or press Show me to inspect both moments visually.`,
+      manualCorrectionNote: ev.manualCorrectionNote,
+      speedCaveat: ev.speedCaveat,
+      athleteReportedNote,
+      showMeTarget: { mode: 'replay_both', label: 'Show me' },
+      experimentLabel: 'What to try (optional practice experiment)',
+      exerciseTitle: 'Check rhythm repeatability across three relaxed serves',
+      exerciseSteps:
+        'Film three serves at 60 fps if your phone supports it, keeping your toss lift and knee load smooth and relaxed so finer timing differences stay visible.',
+      nextRecordingCheck:
+        'Use Check two more serves from this same side angle to see whether these moments stay tightly paired.',
+    };
+  }
+
+  // 4. Both checkpoints visible and order is clearly distinguishable — apply recording-speed rule
+  if (!ev.realTimeAllowed) {
+    const visualObs =
+      analysis.timing.category === 'leg_after_toss_peak'
+        ? 'In this clip, your tossing hand reached its highest point before your knees began straightening. Tap either frame below or press Show me to watch the transition.'
+        : 'In this clip, your knees began straightening before your tossing hand reached its highest point. Tap either frame below or press Show me to watch the transition.';
+
+    return {
+      kind: 'supported',
+      kicker: 'What should I look at on my next serve?',
+      evidenceLayerTitle: ev.evidenceLayerTitle,
+      observation: visualObs,
+      manualCorrectionNote: ev.manualCorrectionNote,
+      speedCaveat: ev.speedCaveat,
+      athleteReportedNote,
+      showMeTarget: { mode: 'replay_both', label: 'Show me' },
+      experimentLabel: 'What to try (optional practice experiment)',
+      exerciseTitle:
+        ev.recordingSpeed === 'unknown'
+          ? 'Confirm normal speed or film 3 normal-speed serves'
+          : 'Record 3 normal-speed serves from this same side angle',
+      exerciseSteps:
+        ev.recordingSpeed === 'unknown'
+          ? 'If this clip was recorded at normal phone speed, tap Adjust clip and pick Normal speed to unlock exact seconds—or keep reviewing visually.'
+          : 'Use your phone’s normal-speed camera (30 or 60 fps) so Replay 360 can measure real-world timing across three serves.',
+      nextRecordingCheck:
+        'Use Check two more serves to see whether this visual sequence repeats.',
+    };
+  }
+
+  const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+  const legTime = formatMomentTimestamp(leg.timestampSec, precision);
+  const absSec =
+    analysis.timing.deltaMs !== null ? (Math.abs(analysis.timing.deltaMs) / 1000).toFixed(2) : '0.00';
+  const minKneeText =
+    analysis.kneeFlexionSummary.minKneeAngleDeg !== null && !ev.legManual
+      ? ` (deepest visible 2D knee angle ~${Math.round(analysis.kneeFlexionSummary.minKneeAngleDeg)}°)`
+      : '';
+
+  if (analysis.timing.category === 'leg_before_toss_peak') {
+    return {
+      kind: 'supported',
+      kicker: 'What should I look at on my next serve?',
+      evidenceLayerTitle: ev.evidenceLayerTitle,
+      observation: `In this single serve, your knees began straightening at ${legTime}—about ${absSec}s before your tossing hand reached its highest point at ${tossTime}${minKneeText}. Neither order is automatically right or wrong.`,
+      manualCorrectionNote: ev.manualCorrectionNote,
+      athleteReportedNote,
+      showMeTarget: { mode: 'replay_both', label: 'Show me' },
+      experimentLabel: 'What to try (optional practice experiment)',
+      exerciseTitle: 'Notice how your toss lift and leg drive feel together',
+      exerciseSteps:
+        'Hit three relaxed serves at your natural rhythm and pay attention to whether starting leg drive while the tossing arm is still lifting feels balanced or rushed—you can also test pausing your knees slightly longer on one rep to compare the feel.',
+      nextRecordingCheck:
+        'One recording does not establish a habit. Use Check two more serves from this same side angle to see whether this order repeats.',
+    };
+  }
+
+  // leg_after_toss_peak — neutral, zero unvalidated ms cutoffs or ideal-order assumptions
   return {
-    kind: 'needs_better_footage',
-    kicker: 'How to film a clearer attempt',
-    evidenceLayerTitle: 'What the camera saw',
-    observation: `This clip was too unclear to give serve timing feedback (${tossReason}; ${legReason}).`,
-    showMeTarget: null,
-    experimentLabel: 'What to try (filming adjustment)',
-    exerciseTitle: 'Set up a clear side-view recording',
+    kind: 'supported',
+    kicker: 'What should I look at on my next serve?',
+    evidenceLayerTitle: ev.evidenceLayerTitle,
+    observation: `In this single serve, your tossing hand reached its highest point at ${tossTime} and visible knee straightening began about ${absSec}s later at ${legTime}${minKneeText}. Neither order is automatically ideal.`,
+    manualCorrectionNote: ev.manualCorrectionNote,
+    athleteReportedNote,
+    showMeTarget: { mode: 'replay_both', label: 'Show me' },
+    experimentLabel: 'What to try (optional practice experiment)',
+    exerciseTitle: 'Check balance from toss lift into leg drive',
     exerciseSteps:
-      'Place your phone steady 6–8 meters to your side (waist height, portrait or wide landscape) with even lighting, showing one server from shoes to above the raised tossing hand.',
+      'Hit three relaxed serves paying attention to how your knee bend transitions into upward leg drive after your tossing hand reaches its peak—notice whether the motion feels smooth and repeatable.',
     nextRecordingCheck:
-      'Trim to a single serve from preparation through landing and run analysis again.',
+      'One serve cannot tell you how consistent your timing is. Use Check two more serves from this same side angle to see whether this timing repeats.',
   };
 }
 

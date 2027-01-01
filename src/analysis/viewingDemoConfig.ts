@@ -5,8 +5,13 @@ export type DemoPlaybackSource = 'native' | 'youtube';
 
 export type LessonCheckpointId = 'tossing_hand' | 'knees';
 
+export type LessonReviewedOrder = 'tossing_hand_first' | 'knees_first' | 'too_close';
+
+export const APPROVED_ZVEREV_LESSON_ID = 'zverev-first-serve-guided-demo';
+export const APPROVED_ZVEREV_ATHLETE = 'Alexander Zverev';
+
 export const DEMO_CARRYOVER_QUESTION =
-  'What moves first: the tossing hand reaching its highest point or the knees starting to straighten?';
+  'Which happens first in this serve: the tossing hand reaching its highest point or the knees starting to straighten?';
 
 export interface ViewingDemoPrompt {
   id: LessonCheckpointId | string;
@@ -17,6 +22,15 @@ export interface ViewingDemoPrompt {
   marker?: { x: number; y: number; color: 'lime' | 'cyan' } | null;
 }
 
+export interface SourceAttribution {
+  creatorName: string;
+  creatorUrl?: string;
+  title: string;
+  eventLabel: string;
+  isSlowMotion: boolean;
+  posterUrl?: string;
+}
+
 export interface VerifiedViewingSegment {
   /**
    * Exact media source identifier this segment was visually verified against,
@@ -25,18 +39,24 @@ export interface VerifiedViewingSegment {
   sourceKey: string;
   /** Stable lesson identity linking verified metadata to this exact approved delivery */
   lessonId?: string;
+  /** Verified athlete name (must equal "Alexander Zverev" for the public Zverev guided lesson) */
+  athleteName?: string;
   /** Stable delivery identity confirming two sources show the exact same serve delivery */
   deliveryId?: string;
-  /** Optional stable asset ID matching ViewingDemoClip.nativeAssetId or youtubeVideoId */
+  /** Stable asset ID matching ViewingDemoClip.nativeAssetId or youtubeVideoId */
   assetId?: string;
-  /** Optional revision tag so replacing an MP4 under the same URL invalidates old annotations */
+  /** Revision tag so replacing an MP4 under the same URL invalidates old annotations */
   revision?: string;
   /** Verified serve classification (never inferred from speed or edit order) */
-  serveType?: 'first_serve';
+  serveType?: 'first_serve' | string;
   /** Documented evidence establishing that this delivery is a first serve */
   firstServeEvidence?: string;
   /** Original recording speed status of this verified clip */
   recordingSpeed?: RecordingSpeedScale;
+  /** Reviewed order of tossing hand vs. knee straightening for this specific delivery */
+  reviewedOrder?: LessonReviewedOrder;
+  /** Source-specific credit/event/poster so native clips never inherit unrelated YouTube metadata */
+  sourceAttribution?: SourceAttribution;
   /** Known native frame rate (fps) ONLY when verified from the media itself */
   frameRateFps?: number;
   /** Exact start of the verified first-serve motion in seconds (just before preparation) */
@@ -92,6 +112,19 @@ export interface ExternalDestinationResult {
   resolvedTimestampSec: number | null;
 }
 
+export interface GuidedLessonValidationContext {
+  expectedSourceKey: string;
+  expectedLessonId?: string;
+  expectedAthleteName?: string;
+  expectedAssetId?: string;
+  expectedRevision?: string;
+  mediaDurationSec?: number | null;
+}
+
+function isNonEmptyString(val: unknown, minLen = 1): val is string {
+  return typeof val === 'string' && val.trim().length >= minLen;
+}
+
 export function getClipSourceKey(clip: ViewingDemoClip, source: DemoPlaybackSource): string {
   if (source === 'native') {
     if (clip.isTemporaryLocalPreview) return 'local:temp-preview';
@@ -105,12 +138,20 @@ export function getClipSourceKey(clip: ViewingDemoClip, source: DemoPlaybackSour
   return `youtube:${clip.youtubeVideoId}`;
 }
 
+export function getExpectedAssetId(clip: ViewingDemoClip, source: DemoPlaybackSource): string | undefined {
+  if (source === 'native') {
+    if (clip.isTemporaryLocalPreview) return undefined;
+    return clip.nativeAssetId?.trim() || undefined;
+  }
+  return clip.youtubeVideoId ? `youtube:${clip.youtubeVideoId}` : undefined;
+}
+
 /**
- * Validates that a verified video segment belongs to the exact active video source + revision,
+ * Validates that a video segment belongs to the exact active video source + revision,
  * has valid finite bounds agreeing with media duration (when known), and contains well-formed,
  * non-duplicated prompts inside [startSec, endSec].
- * Note: This checks video-segment validity only. Use `validateGuidedLesson` to verify that a
- * complete two-checkpoint guided demo exists.
+ * Note: This checks local/video segment validity ONLY. Use `validateGuidedLesson` to verify
+ * that a complete, production-cleared Alexander Zverev first-serve lesson exists.
  */
 export function validateVerifiedSegment(
   segment: VerifiedViewingSegment | null | undefined,
@@ -118,13 +159,12 @@ export function validateVerifiedSegment(
   mediaDurationSec?: number | null,
   expectedRevision?: string,
 ): VerifiedViewingSegment | null {
-  if (!segment) return null;
+  if (!segment || typeof segment !== 'object') return null;
   if (typeof segment.sourceKey !== 'string' || segment.sourceKey !== expectedSourceKey) {
     return null;
   }
   if (expectedRevision) {
-    // When an explicit revision is configured on the clip, segment revision MUST match it
-    if (segment.revision && segment.revision !== expectedRevision) {
+    if (typeof segment.revision !== 'string' || segment.revision !== expectedRevision) {
       return null;
     }
   }
@@ -152,23 +192,37 @@ export function validateVerifiedSegment(
   for (const prompt of segment.prompts) {
     if (
       !prompt ||
-      typeof prompt.id !== 'string' ||
-      !prompt.id.trim() ||
-      !prompt.label?.trim() ||
-      !prompt.explanation?.trim() ||
+      typeof prompt !== 'object' ||
+      !isNonEmptyString(prompt.id) ||
+      !isNonEmptyString(prompt.label) ||
+      !isNonEmptyString(prompt.explanation) ||
       !Number.isFinite(prompt.timestampSec) ||
       prompt.timestampSec < segment.startSec ||
       prompt.timestampSec > segment.endSec
     ) {
       return null;
     }
+    if (prompt.marker !== undefined && prompt.marker !== null) {
+      if (
+        typeof prompt.marker !== 'object' ||
+        !Number.isFinite(prompt.marker.x) ||
+        !Number.isFinite(prompt.marker.y) ||
+        prompt.marker.x < 0 ||
+        prompt.marker.x > 1 ||
+        prompt.marker.y < 0 ||
+        prompt.marker.y > 1 ||
+        (prompt.marker.color !== 'lime' && prompt.marker.color !== 'cyan')
+      ) {
+        return null;
+      }
+    }
     const normId = prompt.id.trim().toLowerCase();
     if (seenIds.has(normId)) {
-      return null; // Reject duplicate checkpoint IDs
+      return null;
     }
     seenIds.add(normId);
     if (seenTimestamps.some((t) => Math.abs(t - prompt.timestampSec) < 0.02)) {
-      return null; // Reject duplicate/indistinguishable checkpoint timestamps
+      return null;
     }
     seenTimestamps.push(prompt.timestampSec);
   }
@@ -176,33 +230,176 @@ export function validateVerifiedSegment(
 }
 
 /**
- * Strictly validates that a COMPLETE guided demo lesson exists for the exact source + revision:
- * - Passes all video-segment bounds, duration, and revision checks
- * - Has EXACTLY TWO distinct, usable, verified coaching checkpoints with distinct IDs,
- *   non-empty labels & explanations, and distinct finite timestamps strictly inside [startSec, endSec].
- * Never accepts a 0-prompt or 1-prompt segment as a complete guided lesson.
+ * Performs strict RUNTIME validation of a public Alexander Zverev first-serve guided lesson,
+ * returning an array of human-readable failure reasons (empty array = valid).
+ * Never relies on TypeScript compile-time types because JSON / env configs can violate them.
+ */
+export function getGuidedLessonValidationErrors(
+  segment: unknown,
+  ctx: GuidedLessonValidationContext,
+): string[] {
+  const errors: string[] = [];
+  if (!segment || typeof segment !== 'object') {
+    return ['Lesson configuration is missing.'];
+  }
+  const seg = segment as Record<string, unknown>;
+
+  const expectedLessonId = ctx.expectedLessonId ?? APPROVED_ZVEREV_LESSON_ID;
+  const expectedAthlete = ctx.expectedAthleteName ?? APPROVED_ZVEREV_ATHLETE;
+
+  if (typeof seg.sourceKey !== 'string' || seg.sourceKey !== ctx.expectedSourceKey) {
+    errors.push(`Source key does not match active media (${ctx.expectedSourceKey}).`);
+  }
+  if (typeof seg.lessonId !== 'string' || seg.lessonId.trim() !== expectedLessonId) {
+    errors.push(`Lesson ID must match "${expectedLessonId}".`);
+  }
+  if (typeof seg.athleteName !== 'string' || seg.athleteName.trim() !== expectedAthlete) {
+    errors.push(`Athlete name must be verified as "${expectedAthlete}".`);
+  }
+  if (seg.serveType !== 'first_serve') {
+    errors.push('Serve classification must explicitly be "first_serve".');
+  }
+  if (!isNonEmptyString(seg.deliveryId, 3)) {
+    errors.push('Delivery ID is required to lock annotations to one specific serve.');
+  }
+  if (!isNonEmptyString(seg.firstServeEvidence, 10)) {
+    errors.push('Documented first-serve evidence (at least 10 characters) is required.');
+  }
+  if (!isNonEmptyString(seg.assetId, 2)) {
+    errors.push('Asset ID is required.');
+  } else if (ctx.expectedAssetId && seg.assetId.trim() !== ctx.expectedAssetId) {
+    errors.push(`Asset ID "${seg.assetId}" does not match configured asset "${ctx.expectedAssetId}".`);
+  }
+  if (!isNonEmptyString(seg.revision, 1)) {
+    errors.push('Asset revision is required so media updates invalidate stale annotations.');
+  } else if (ctx.expectedRevision && seg.revision.trim() !== ctx.expectedRevision) {
+    errors.push(`Revision "${seg.revision}" does not match active revision "${ctx.expectedRevision}".`);
+  }
+  if (seg.recordingSpeed !== 'normal' && seg.recordingSpeed !== 'slow_motion') {
+    errors.push('Original recording speed must be classified as "normal" or "slow_motion".');
+  }
+  if (
+    seg.reviewedOrder !== undefined &&
+    seg.reviewedOrder !== 'tossing_hand_first' &&
+    seg.reviewedOrder !== 'knees_first' &&
+    seg.reviewedOrder !== 'too_close'
+  ) {
+    errors.push('Reviewed order must be "tossing_hand_first", "knees_first", or "too_close".');
+  }
+
+  const startSec = seg.startSec;
+  const endSec = seg.endSec;
+  if (typeof startSec !== 'number' || !Number.isFinite(startSec) || startSec < 0) {
+    errors.push('Start time must be a finite number >= 0.');
+  }
+  if (
+    typeof endSec !== 'number' ||
+    !Number.isFinite(endSec) ||
+    (typeof startSec === 'number' && endSec <= startSec + 0.25)
+  ) {
+    errors.push('End time must be finite and at least 0.25s after start time.');
+  }
+  if (
+    typeof ctx.mediaDurationSec === 'number' &&
+    Number.isFinite(ctx.mediaDurationSec) &&
+    ctx.mediaDurationSec > 0 &&
+    typeof startSec === 'number' &&
+    typeof endSec === 'number'
+  ) {
+    if (startSec >= ctx.mediaDurationSec - 0.1 || endSec > ctx.mediaDurationSec + 0.25) {
+      errors.push('Start/end bounds exceed actual media duration.');
+    }
+  }
+
+  if (!Array.isArray(seg.prompts) || seg.prompts.length !== 2) {
+    errors.push('Guided lesson requires exactly two checkpoints: tossing_hand and knees.');
+  } else {
+    const ids = new Set<string>();
+    const times: number[] = [];
+    for (const rawPrompt of seg.prompts) {
+      if (!rawPrompt || typeof rawPrompt !== 'object') {
+        errors.push('Each checkpoint must be a valid object.');
+        continue;
+      }
+      const p = rawPrompt as Record<string, unknown>;
+      const id = typeof p.id === 'string' ? p.id.trim() : '';
+      if (id !== 'tossing_hand' && id !== 'knees') {
+        errors.push(`Invalid checkpoint ID "${id}" — only "tossing_hand" and "knees" are allowed.`);
+      } else if (ids.has(id)) {
+        errors.push(`Duplicate checkpoint ID "${id}".`);
+      } else {
+        ids.add(id);
+      }
+      if (!isNonEmptyString(p.label, 2)) {
+        errors.push(`Checkpoint "${id || 'unknown'}" requires a non-empty label.`);
+      }
+      if (!isNonEmptyString(p.explanation, 10)) {
+        errors.push(`Checkpoint "${id || 'unknown'}" requires a meaningful frame-specific explanation.`);
+      }
+      const ts = p.timestampSec;
+      if (
+        typeof ts !== 'number' ||
+        !Number.isFinite(ts) ||
+        (typeof startSec === 'number' && ts < startSec) ||
+        (typeof endSec === 'number' && ts > endSec)
+      ) {
+        errors.push(`Checkpoint "${id || 'unknown'}" timestamp must be finite and inside [startSec, endSec].`);
+      } else {
+        if (times.some((t) => Math.abs(t - ts) < 0.02)) {
+          errors.push('The two checkpoints must have distinct timestamps (>= 0.02s apart).');
+        }
+        times.push(ts);
+      }
+      if (p.marker !== undefined && p.marker !== null) {
+        const m = p.marker as Record<string, unknown>;
+        if (
+          typeof m !== 'object' ||
+          typeof m.x !== 'number' ||
+          typeof m.y !== 'number' ||
+          !Number.isFinite(m.x) ||
+          !Number.isFinite(m.y) ||
+          m.x < 0 ||
+          m.x > 1 ||
+          m.y < 0 ||
+          m.y > 1 ||
+          (m.color !== 'lime' && m.color !== 'cyan')
+        ) {
+          errors.push(`Checkpoint "${id || 'unknown'}" has invalid marker coordinates.`);
+        }
+      }
+    }
+    if (!ids.has('tossing_hand') || !ids.has('knees')) {
+      errors.push('Both "tossing_hand" and "knees" checkpoints are required.');
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * Strictly validates that a COMPLETE, production-cleared Alexander Zverev first-serve guided lesson
+ * exists for the exact active source, asset, revision, lesson identity, and first-serve evidence.
  */
 export function validateGuidedLesson(
   segment: VerifiedViewingSegment | null | undefined,
   expectedSourceKey: string,
   mediaDurationSec?: number | null,
   expectedRevision?: string,
+  extra?: Partial<Omit<GuidedLessonValidationContext, 'expectedSourceKey' | 'mediaDurationSec' | 'expectedRevision'>>,
 ): VerifiedViewingSegment | null {
-  const validSeg = validateVerifiedSegment(
-    segment,
+  const errors = getGuidedLessonValidationErrors(segment, {
     expectedSourceKey,
-    mediaDurationSec,
     expectedRevision,
-  );
-  if (!validSeg) return null;
-  if (validSeg.prompts.length !== 2) {
-    return null;
-  }
-  return validSeg;
+    mediaDurationSec,
+    expectedLessonId: extra?.expectedLessonId ?? APPROVED_ZVEREV_LESSON_ID,
+    expectedAthleteName: extra?.expectedAthleteName ?? APPROVED_ZVEREV_ATHLETE,
+    expectedAssetId: extra?.expectedAssetId,
+  });
+  return errors.length === 0 ? (segment as VerifiedViewingSegment) : null;
 }
 
 /**
- * Resolves a valid verified video segment for the requested playback source.
+ * Resolves a valid video segment for local preview or playback bounds.
  * Never reuses YouTube compilation timestamps on a native MP4 or vice versa.
  */
 export function getVerifiedSegmentForSource(
@@ -220,8 +417,9 @@ export function getVerifiedSegmentForSource(
 }
 
 /**
- * Resolves a COMPLETE two-checkpoint guided lesson for the requested playback source.
- * Returns null if the source has 0 or 1 prompts, mismatched revision, or unverified timestamps.
+ * Resolves a COMPLETE, production-validated Alexander Zverev first-serve guided lesson
+ * for the requested playback source. Used uniformly across homepage, player, backup checks,
+ * and lesson-to-personal-review handoff.
  */
 export function getGuidedLessonForSource(
   clip: ViewingDemoClip,
@@ -230,17 +428,70 @@ export function getGuidedLessonForSource(
 ): VerifiedViewingSegment | null {
   const expectedKey = getClipSourceKey(clip, source);
   const expectedRev = source === 'native' ? clip.nativeRevision : undefined;
-  const fromMap = clip.segmentsBySource?.[expectedKey];
-  if (fromMap) {
-    return validateGuidedLesson(fromMap, expectedKey, mediaDurationSec, expectedRev);
+  const expectedAssetId = getExpectedAssetId(clip, source);
+  const candidate = clip.segmentsBySource?.[expectedKey] ?? clip.verifiedSegment;
+
+  // Temporary local preview / dev fixture uses relaxed athlete/evidence preview check ONLY when explicitly flagged
+  if (clip.isTemporaryLocalPreview || clip.isDevTestFixture) {
+    const validLocal = validateVerifiedSegment(candidate, expectedKey, mediaDurationSec, expectedRev);
+    if (!validLocal || validLocal.prompts.length !== 2) return null;
+    const ids = new Set(validLocal.prompts.map((p) => p.id));
+    return ids.has('tossing_hand') && ids.has('knees') ? validLocal : null;
   }
-  return validateGuidedLesson(clip.verifiedSegment, expectedKey, mediaDurationSec, expectedRev);
+
+  return validateGuidedLesson(candidate, expectedKey, mediaDurationSec, expectedRev, {
+    expectedLessonId: clip.lessonId ?? APPROVED_ZVEREV_LESSON_ID,
+    expectedAthleteName: APPROVED_ZVEREV_ATHLETE,
+    expectedAssetId,
+  });
 }
 
 /**
- * Returns true ONLY when two sources both have valid verified lessons AND explicitly share
- * the same verified `deliveryId` (confirming they show the exact same serve delivery, not
- * merely the same athlete). Prevents silently switching between unrelated edits during a lesson.
+ * Resolves attribution, event label, slow-motion status, and poster strictly for the active source
+ * so a newly authorized native clip NEVER inherits unrelated Cincinnati / YouTube / slow-motion metadata.
+ */
+export function resolveActiveSourceAttribution(
+  clip: ViewingDemoClip,
+  source: DemoPlaybackSource,
+): SourceAttribution & { recordingSpeed: RecordingSpeedScale } {
+  const seg = getVerifiedSegmentForSource(clip, source);
+  if (seg?.sourceAttribution) {
+    return {
+      creatorName: seg.sourceAttribution.creatorName,
+      creatorUrl: seg.sourceAttribution.creatorUrl ?? '',
+      title: seg.sourceAttribution.title,
+      eventLabel: seg.sourceAttribution.eventLabel,
+      isSlowMotion: seg.sourceAttribution.isSlowMotion,
+      posterUrl: seg.sourceAttribution.posterUrl,
+      recordingSpeed: seg.recordingSpeed ?? (seg.sourceAttribution.isSlowMotion ? 'slow_motion' : 'normal'),
+    };
+  }
+  if (source === 'native' && !clip.isTemporaryLocalPreview && !clip.isDevTestFixture) {
+    const recSpeed = seg?.recordingSpeed ?? clip.recordingSpeed ?? 'unknown';
+    return {
+      creatorName: clip.creatorName,
+      creatorUrl: clip.creatorUrl,
+      title: clip.title,
+      eventLabel: recSpeed === 'slow_motion' ? 'Verified source · Slow motion' : 'Verified source',
+      isSlowMotion: recSpeed === 'slow_motion',
+      posterUrl: clip.posterUrl,
+      recordingSpeed: recSpeed,
+    };
+  }
+  return {
+    creatorName: clip.creatorName,
+    creatorUrl: clip.creatorUrl,
+    title: clip.title,
+    eventLabel: clip.eventLabel,
+    isSlowMotion: clip.isSlowMotion,
+    posterUrl: source === 'native' ? clip.posterUrl : undefined,
+    recordingSpeed: seg?.recordingSpeed ?? clip.recordingSpeed ?? (clip.isSlowMotion ? 'slow_motion' : 'normal'),
+  };
+}
+
+/**
+ * Returns true ONLY when two sources both pass full guided-lesson validation AND share
+ * the exact same verified `deliveryId`.
  */
 export function canSwitchLessonSources(
   clip: ViewingDemoClip,
@@ -256,8 +507,6 @@ export function canSwitchLessonSources(
 
 /**
  * Determines the ordered delivery sources for a viewing demo clip.
- * - Preferred: approved native video URL (works even when YouTube is blocked)
- * - Secondary: official YouTube IFrame Player API (skipped for temporary local / dev fixture previews)
  */
 export function resolveDemoSourceOrder(clip: ViewingDemoClip): DemoPlaybackSource[] {
   const hasNative = Boolean(clip.nativeVideoUrl && clip.nativeVideoUrl.trim().length > 0);
@@ -274,7 +523,7 @@ export function resolveDemoSourceOrder(clip: ViewingDemoClip): DemoPlaybackSourc
 }
 
 /**
- * Returns true ONLY when the primary configured source has a complete two-checkpoint guided lesson.
+ * Returns true ONLY when the primary configured source passes full runtime guided-lesson validation.
  */
 export function isGuidedLessonReady(
   clip: ViewingDemoClip,
@@ -327,8 +576,8 @@ const persistedSegmentsMap = readPersistedSegmentsMap();
 
 const defaultBaseClip: ViewingDemoClip = {
   id: 'zverev-cincinnati-2014-demo',
-  lessonId: 'zverev-first-serve-guided-demo',
-  playerName: 'Alexander Zverev',
+  lessonId: APPROVED_ZVEREV_LESSON_ID,
+  playerName: APPROVED_ZVEREV_ATHLETE,
   lessonQuestion: DEMO_CARRYOVER_QUESTION,
   youtubeVideoId: 'FxLdbzwcbDQ',
   watchUrl: 'https://www.youtube.com/watch?v=FxLdbzwcbDQ',
@@ -347,20 +596,10 @@ const defaultBaseClip: ViewingDemoClip = {
 };
 
 const defaultPrimarySource = resolveDemoSourceOrder(defaultBaseClip)[0];
-defaultBaseClip.verifiedSegment = getVerifiedSegmentForSource(defaultBaseClip, defaultPrimarySource);
+defaultBaseClip.verifiedSegment = getGuidedLessonForSource(defaultBaseClip, defaultPrimarySource);
 
-/**
- * Approved guided-demo configuration for Alexander Zverev's first serve.
- * Remains honestly unverified (`verifiedSegment: null`, `isGuidedLessonReady: false`) until
- * an authorized single-delivery first-serve clip is visually reviewed and configured.
- */
 export const ZVEREV_VIEWING_DEMO: ViewingDemoClip = defaultBaseClip;
 
-/**
- * Returns the honest public CTA label:
- * - "Try the demo" ONLY when a complete two-checkpoint guided lesson is verified for the primary source
- * - "Demo unavailable (awaiting clip)" while blocked
- */
 export function getViewingDemoCtaLabel(clip: ViewingDemoClip): string {
   return isGuidedLessonReady(clip)
     ? 'Try the demo'
@@ -370,9 +609,6 @@ export function getViewingDemoCtaLabel(clip: ViewingDemoClip): string {
 /**
  * Resolves an external YouTube watch URL strictly from YouTube's OWN verified segment + matching
  * moment ID. NEVER inherits or transfers a timestamp from a native MP4 or another media source!
- * - If YouTube has a verified segment AND `activeMomentId` matches a prompt on YouTube -> links to YouTube's own timestamp (`mappedToLesson: true`).
- * - If YouTube has a verified segment AND no `activeMomentId` is specified -> links to YouTube's own `startSec` (`mappedToLesson: true`).
- * - If `activeMomentId` has NO verified match on YouTube (or YouTube has NO verified segment at all) -> returns bare `clip.watchUrl` with NO `&t=` (`mappedToLesson: false`).
  */
 export function resolveYouTubeDestinationUrl(
   clip: ViewingDemoClip,
@@ -398,25 +634,20 @@ export function resolveYouTubeDestinationUrl(
     }
     const targetSec = Math.floor(matchedPrompt.timestampSec);
     return {
-      url: targetSec > 0 ? `${clip.watchUrl}&t=${targetSec}s` : clip.watchUrl,
+      url: `${clip.watchUrl}&t=${Math.max(0, targetSec)}s`,
       mappedToLesson: true,
       resolvedTimestampSec: matchedPrompt.timestampSec,
     };
   }
 
-  const startTarget = Math.floor(validYtSeg.startSec);
+  const startFloor = Math.floor(validYtSeg.startSec);
   return {
-    url: startTarget > 0 ? `${clip.watchUrl}&t=${startTarget}s` : clip.watchUrl,
+    url: `${clip.watchUrl}&t=${Math.max(0, startFloor)}s`,
     mappedToLesson: true,
     resolvedTimestampSec: validYtSeg.startSec,
   };
 }
 
-/**
- * Safe wrapper returning only the URL string from `resolveYouTubeDestinationUrl`.
- * Accepts a logical `activeMomentId` (e.g. 'tossing_hand' | 'knees'), NEVER a raw numeric
- * timestamp from another player.
- */
 export function buildYouTubeWatchUrl(
   clip: ViewingDemoClip,
   activeMomentId?: string | null,
@@ -424,36 +655,39 @@ export function buildYouTubeWatchUrl(
   return resolveYouTubeDestinationUrl(clip, activeMomentId).url;
 }
 
-/**
- * Checks whether private development-only tools (`Mark this serve`, dev lesson fixture) are permitted.
- * Strictly requires a loopback/local host AND an explicit dev/owner enable flag,
- * so a remotely served dev build or public query parameter alone can NEVER expose them.
- */
-export function isLocalMarkServeAllowed(options?: {
+export function isLocalMarkServeAllowed(env?: {
   hostname?: string;
   isDev?: boolean;
   explicitlyEnabled?: boolean;
 }): boolean {
-  const host =
-    options?.hostname ??
-    (typeof window !== 'undefined' ? window.location.hostname : '');
-  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
-  if (!isLocalHost) return false;
-
-  const isDev = options?.isDev ?? Boolean(import.meta.env.DEV);
+  const hostname =
+    env?.hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '');
+  const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  if (!isLoopback) return false;
+  const isDev = env?.isDev ?? Boolean(import.meta.env.DEV);
   const explicitlyEnabled =
-    options?.explicitlyEnabled ?? import.meta.env.VITE_ENABLE_MARK_SERVE === 'true';
+    env?.explicitlyEnabled ??
+    (import.meta.env.VITE_ENABLE_MARK_SERVE === 'true' ||
+      import.meta.env.VITE_ENABLE_MARK_SERVE === '1');
   return isDev || explicitlyEnabled;
 }
 
 export function isMarkServeRouteRequested(): boolean {
   if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  return params.get('markServe') === '1' || window.location.hash === '#mark-serve';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('markServe') === '1' || window.location.hash === '#mark-serve';
+  } catch {
+    return false;
+  }
 }
 
 export function isDevLessonFixtureRouteRequested(): boolean {
   if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  return params.get('devLessonFixture') === '1' || window.location.hash === '#dev-lesson-fixture';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('devLessonFixture') === '1';
+  } catch {
+    return false;
+  }
 }

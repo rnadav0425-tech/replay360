@@ -14,10 +14,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type {
-  VerifiedViewingSegment,
-  ViewingDemoClip,
-  ViewingDemoPrompt,
+import {
+  APPROVED_ZVEREV_ATHLETE,
+  APPROVED_ZVEREV_LESSON_ID,
+  getGuidedLessonValidationErrors,
+  type LessonReviewedOrder,
+  type VerifiedViewingSegment,
+  type ViewingDemoClip,
+  type ViewingDemoPrompt,
 } from '../analysis/viewingDemoConfig';
 import {
   createOfficialYouTubePlayer,
@@ -80,16 +84,27 @@ export function MarkServeDevTool({
   const [startSec, setStartSec] = useState<number | null>(null);
   const [endSec, setEndSec] = useState<number | null>(null);
 
+  const [assetId, setAssetId] = useState<string>(clip.nativeAssetId ?? 'zverev-first-serve-mp4');
+  const [revision, setRevision] = useState<string>(clip.nativeRevision ?? 'v1');
+  const [deliveryId, setDeliveryId] = useState<string>('zverev-first-serve-delivery-1');
+  const [creatorName, setCreatorName] = useState<string>(clip.creatorName);
+  const [eventLabel, setEventLabel] = useState<string>(clip.eventLabel);
+  const [sourceTitle, setSourceTitle] = useState<string>(clip.title);
+  const [firstServeEvidence, setFirstServeEvidence] = useState<string>(
+    'Creator log & point context confirm 1st serve delivery.',
+  );
+  const [reviewedOrder, setReviewedOrder] = useState<LessonReviewedOrder>('tossing_hand_first');
+
   const [includeMoment1, setIncludeMoment1] = useState(true);
   const [moment1Sec, setMoment1Sec] = useState<number | null>(null);
-  const [moment1Label, setMoment1Label] = useState('Tossing hand');
+  const [moment1Label, setMoment1Label] = useState('Tossing hand highest');
   const [moment1Note, setMoment1Note] = useState(
     'Notice the tossing arm extending smoothly upward before racket drop.',
   );
 
   const [includeMoment2, setIncludeMoment2] = useState(true);
   const [moment2Sec, setMoment2Sec] = useState<number | null>(null);
-  const [moment2Label, setMoment2Label] = useState('Knee drive');
+  const [moment2Label, setMoment2Label] = useState('Knees start to straighten');
   const [moment2Note, setMoment2Note] = useState(
     'Notice both knees loading deeply and then driving upward into the swing.',
   );
@@ -392,13 +407,25 @@ export function MarkServeDevTool({
   const activeSourceKey =
     sourceMode === 'local_file' ? 'local:temp-preview' : `youtube:${clip.youtubeVideoId}`;
 
-  const buildVerifiedSegment = (): VerifiedViewingSegment | null => {
+  const cleanAssetId = assetId.trim();
+  const cleanRevision = revision.trim();
+  const exportSourceKey =
+    sourceMode === 'local_file'
+      ? `native:${cleanAssetId || 'zverev-first-serve-mp4'}${cleanRevision ? `@${cleanRevision}` : ''}`
+      : `youtube:${clip.youtubeVideoId}`;
+
+  const effectiveSlowMotion = sourceMode === 'local_file' ? localIsSlowMotion : clip.isSlowMotion;
+  const effectiveRecordingSpeed: 'normal' | 'slow_motion' = effectiveSlowMotion
+    ? 'slow_motion'
+    : 'normal';
+
+  const buildSegmentForKey = (sourceKey: string): VerifiedViewingSegment | null => {
     if (!validRange || startSec === null || endSec === null) return null;
     const prompts: ViewingDemoPrompt[] = [];
     if (includeMoment1 && moment1Sec !== null && moment1Sec >= startSec && moment1Sec <= endSec) {
       prompts.push({
         id: 'tossing_hand',
-        label: moment1Label.trim() || 'Tossing hand',
+        label: moment1Label.trim() || 'Tossing hand highest',
         timestampSec: moment1Sec,
         explanation: moment1Note.trim(),
       });
@@ -406,39 +433,69 @@ export function MarkServeDevTool({
     if (includeMoment2 && moment2Sec !== null && moment2Sec >= startSec && moment2Sec <= endSec) {
       prompts.push({
         id: 'knees',
-        label: moment2Label.trim() || 'Knee drive',
+        label: moment2Label.trim() || 'Knees start to straighten',
         timestampSec: moment2Sec,
         explanation: moment2Note.trim(),
       });
     }
     return {
-      sourceKey: activeSourceKey,
+      sourceKey,
+      lessonId: clip.lessonId ?? APPROVED_ZVEREV_LESSON_ID,
+      athleteName: APPROVED_ZVEREV_ATHLETE,
+      serveType: 'first_serve',
+      deliveryId: deliveryId.trim(),
+      firstServeEvidence: firstServeEvidence.trim(),
+      assetId: sourceMode === 'local_file' ? cleanAssetId : `youtube:${clip.youtubeVideoId}`,
+      revision: cleanRevision,
+      recordingSpeed: effectiveRecordingSpeed,
+      reviewedOrder,
+      sourceAttribution: {
+        creatorName: creatorName.trim() || clip.creatorName,
+        creatorUrl: clip.creatorUrl,
+        title: sourceTitle.trim() || clip.title,
+        eventLabel: eventLabel.trim() || clip.eventLabel,
+        isSlowMotion: effectiveSlowMotion,
+      },
       startSec,
       endSec,
       prompts,
     };
   };
 
-  const builtSegment = buildVerifiedSegment();
+  const builtSegment = buildSegmentForKey(activeSourceKey);
+  const exportSegment = buildSegmentForKey(exportSourceKey);
 
-  // Sanitized export config: NEVER includes local filenames, file paths, or browser blob: URLs
-  const configJson = builtSegment
-    ? JSON.stringify(
-        {
-          verifiedSegment: {
-            sourceKey:
-              sourceMode === 'local_file'
-                ? 'native:<REPLACE_WITH_APPROVED_MEDIA_URL>'
-                : builtSegment.sourceKey,
-            startSec: builtSegment.startSec,
-            endSec: builtSegment.endSec,
-            prompts: builtSegment.prompts,
+  const validationErrors = exportSegment
+    ? getGuidedLessonValidationErrors(exportSegment, {
+        expectedSourceKey: exportSourceKey,
+        expectedLessonId: clip.lessonId ?? APPROVED_ZVEREV_LESSON_ID,
+        expectedAthleteName: APPROVED_ZVEREV_ATHLETE,
+        expectedAssetId:
+          sourceMode === 'local_file' ? cleanAssetId || undefined : `youtube:${clip.youtubeVideoId}`,
+        expectedRevision: cleanRevision || undefined,
+        mediaDurationSec: sourceMode === 'local_file' ? localDurationSec : undefined,
+      })
+    : ['Mark both start and end timestamps first.'];
+
+  const isProductionExportValid = Boolean(exportSegment && validationErrors.length === 0);
+
+  // Sanitized production-compatible export: NEVER includes local filenames, file paths, credentials, or blob: URLs
+  const configJson =
+    isProductionExportValid && exportSegment
+      ? JSON.stringify(
+          {
+            lessonId: exportSegment.lessonId,
+            athleteName: exportSegment.athleteName,
+            serveType: 'first_serve',
+            segmentsBySource: {
+              [exportSourceKey]: exportSegment,
+            },
+            verifiedSegment: exportSegment,
           },
-        },
-        null,
-        2,
-      )
-    : null;
+          null,
+          2,
+        )
+      : null;
 
   const handlePreviewSelection = () => {
     if (!ready || !validRange || startSec === null || endSec === null) return;
@@ -700,7 +757,96 @@ export function MarkServeDevTool({
               </label>
             )}
 
-            {/* Optional Moment 1 */}
+            {/* Production source & verification metadata */}
+            <div className="mark-moment-box">
+              <div className="mark-moment-head">
+                <strong style={{ fontSize: 12.5 }}>Production identity &amp; attribution</strong>
+              </div>
+              {sourceMode === 'local_file' && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 6 }}>
+                  <input
+                    id="input-mark-asset-id"
+                    type="text"
+                    className="mark-text-input"
+                    value={assetId}
+                    onChange={(e) => setAssetId(e.target.value)}
+                    placeholder="Asset ID (e.g. zverev-first-serve-mp4)"
+                    aria-label="Asset ID"
+                  />
+                  <input
+                    id="input-mark-revision"
+                    type="text"
+                    className="mark-text-input"
+                    value={revision}
+                    onChange={(e) => setRevision(e.target.value)}
+                    placeholder="Rev (v1)"
+                    aria-label="Revision"
+                  />
+                </div>
+              )}
+              <input
+                id="input-mark-delivery-id"
+                type="text"
+                className="mark-text-input"
+                value={deliveryId}
+                onChange={(e) => setDeliveryId(e.target.value)}
+                placeholder="Delivery ID (unique serve ID)"
+                aria-label="Delivery ID"
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <input
+                  id="input-mark-creator"
+                  type="text"
+                  className="mark-text-input"
+                  value={creatorName}
+                  onChange={(e) => setCreatorName(e.target.value)}
+                  placeholder="Source creator"
+                  aria-label="Source creator"
+                />
+                <input
+                  id="input-mark-event"
+                  type="text"
+                  className="mark-text-input"
+                  value={eventLabel}
+                  onChange={(e) => setEventLabel(e.target.value)}
+                  placeholder="Event / speed label"
+                  aria-label="Event label"
+                />
+              </div>
+              <input
+                id="input-mark-title"
+                type="text"
+                className="mark-text-input"
+                value={sourceTitle}
+                onChange={(e) => setSourceTitle(e.target.value)}
+                placeholder="Clip title"
+                aria-label="Clip title"
+              />
+              <textarea
+                id="input-mark-evidence"
+                className="mark-text-input"
+                rows={2}
+                value={firstServeEvidence}
+                onChange={(e) => setFirstServeEvidence(e.target.value)}
+                placeholder="Documented first-serve evidence (source/scoreboard proof)"
+                aria-label="First-serve evidence"
+              />
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Reviewed order on this serve</span>
+                <select
+                  id="select-mark-reviewed-order"
+                  className="mark-text-input"
+                  value={reviewedOrder}
+                  onChange={(e) => setReviewedOrder(e.target.value as LessonReviewedOrder)}
+                >
+                  <option value="tossing_hand_first">Hand peaks first</option>
+                  <option value="knees_first">Knees start to straighten first</option>
+                  <option value="too_close">Too close to tell</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Required Moment 1: tossing_hand */}
             <div className="mark-moment-box">
               <div className="mark-moment-head">
                 <label className="mark-moment-toggle">
@@ -709,7 +855,7 @@ export function MarkServeDevTool({
                     checked={includeMoment1}
                     onChange={(e) => setIncludeMoment1(e.target.checked)}
                   />
-                  <span>Moment 1</span>
+                  <span>Moment 1 (Tossing hand)</span>
                 </label>
                 <button
                   id="btn-mark-moment-1"
@@ -729,7 +875,7 @@ export function MarkServeDevTool({
                     className="mark-text-input"
                     value={moment1Label}
                     onChange={(e) => setMoment1Label(e.target.value)}
-                    placeholder="Short label (e.g. Tossing hand)"
+                    placeholder="Short label (Tossing hand highest)"
                   />
                   <textarea
                     id="input-moment-1-note"
@@ -743,7 +889,7 @@ export function MarkServeDevTool({
               )}
             </div>
 
-            {/* Optional Moment 2 */}
+            {/* Required Moment 2: knees */}
             <div className="mark-moment-box">
               <div className="mark-moment-head">
                 <label className="mark-moment-toggle">
@@ -752,7 +898,7 @@ export function MarkServeDevTool({
                     checked={includeMoment2}
                     onChange={(e) => setIncludeMoment2(e.target.checked)}
                   />
-                  <span>Moment 2</span>
+                  <span>Moment 2 (Knees)</span>
                 </label>
                 <button
                   id="btn-mark-moment-2"
@@ -772,7 +918,7 @@ export function MarkServeDevTool({
                     className="mark-text-input"
                     value={moment2Label}
                     onChange={(e) => setMoment2Label(e.target.value)}
-                    placeholder="Short label (e.g. Knee drive)"
+                    placeholder="Short label (Knees start to straighten)"
                   />
                   <textarea
                     id="input-moment-2-note"
@@ -785,6 +931,22 @@ export function MarkServeDevTool({
                 </>
               )}
             </div>
+
+            {validationErrors.length > 0 && (
+              <div
+                id="mark-serve-validation-errors"
+                className="alert-box alert-box-warn"
+                role="status"
+                style={{ flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}
+              >
+                <strong>Required before production export:</strong>
+                <ul style={{ margin: '2px 0 0 16px', padding: 0, fontSize: 12 }}>
+                  {validationErrors.map((err) => (
+                    <li key={err}>{err}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {configJson && (
               <pre id="mark-serve-config-output" className="mark-config-pre mono">

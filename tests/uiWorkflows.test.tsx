@@ -181,7 +181,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     expect(document.getElementById('zverev-demo-unavailable-card')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Try the demo/i })).toBeNull();
 
-    // Once a COMPLETE 2-checkpoint guided lesson exists, "Try the demo" unlocks cleanly
+    // Once a COMPLETE verified Zverev 1st-serve 2-checkpoint guided lesson exists, "Try the demo" unlocks cleanly
     rerender(
       <StartScreen
         isLoadingVideo={false}
@@ -190,6 +190,15 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
           ...ZVEREV_VIEWING_DEMO,
           verifiedSegment: {
             sourceKey: 'youtube:FxLdbzwcbDQ',
+            lessonId: 'zverev-first-serve-guided-demo',
+            athleteName: 'Alexander Zverev',
+            serveType: 'first_serve',
+            deliveryId: 'cincy-2014-first-serve-1',
+            firstServeEvidence: 'Creator description & scoreboard confirm 1st serve.',
+            assetId: 'youtube:FxLdbzwcbDQ',
+            revision: 'yt-v1',
+            recordingSpeed: 'slow_motion',
+            reviewedOrder: 'tossing_hand_first',
             startSec: 4,
             endSec: 18,
             prompts: [
@@ -285,6 +294,15 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
           ...ZVEREV_VIEWING_DEMO,
           verifiedSegment: {
             sourceKey: 'youtube:FxLdbzwcbDQ',
+            lessonId: 'zverev-first-serve-guided-demo',
+            athleteName: 'Alexander Zverev',
+            serveType: 'first_serve',
+            deliveryId: 'cincy-2014-first-serve-1',
+            firstServeEvidence: 'Creator description & scoreboard confirm 1st serve.',
+            assetId: 'youtube:FxLdbzwcbDQ',
+            revision: 'yt-v1',
+            recordingSpeed: 'slow_motion',
+            reviewedOrder: 'tossing_hand_first',
             startSec: 4,
             endSec: 18,
             prompts: [

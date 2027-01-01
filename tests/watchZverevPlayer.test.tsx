@@ -121,6 +121,15 @@ const SAMPLE_VERIFIED_YT_CLIP: ViewingDemoClip = {
   ...ZVEREV_VIEWING_DEMO,
   verifiedSegment: {
     sourceKey: 'youtube:FxLdbzwcbDQ',
+    lessonId: 'zverev-first-serve-guided-demo',
+    athleteName: 'Alexander Zverev',
+    serveType: 'first_serve',
+    deliveryId: 'cincy-2014-first-serve-1',
+    firstServeEvidence: 'Creator description & match context confirm first serve.',
+    assetId: 'youtube:FxLdbzwcbDQ',
+    revision: 'yt-v1',
+    recordingSpeed: 'slow_motion',
+    reviewedOrder: 'tossing_hand_first',
     startSec: 4,
     endSec: 16,
     prompts: [
@@ -143,8 +152,26 @@ const SAMPLE_VERIFIED_YT_CLIP: ViewingDemoClip = {
 const SAMPLE_VERIFIED_NATIVE_CLIP: ViewingDemoClip = {
   ...ZVEREV_VIEWING_DEMO,
   nativeVideoUrl: 'https://media.example.com/zverev-first-serve.mp4',
+  nativeAssetId: 'zverev-first-serve-mp4',
+  nativeRevision: 'rev-1',
   verifiedSegment: {
-    sourceKey: 'native:https://media.example.com/zverev-first-serve.mp4',
+    sourceKey: 'native:zverev-first-serve-mp4@rev-1',
+    lessonId: 'zverev-first-serve-guided-demo',
+    athleteName: 'Alexander Zverev',
+    serveType: 'first_serve',
+    deliveryId: 'cincy-2014-first-serve-1',
+    firstServeEvidence: 'Match scoreboard & creator log confirm 1st serve deuce court.',
+    assetId: 'zverev-first-serve-mp4',
+    revision: 'rev-1',
+    recordingSpeed: 'normal',
+    reviewedOrder: 'tossing_hand_first',
+    sourceAttribution: {
+      creatorName: 'Authorized Studio Partner',
+      creatorUrl: 'https://studio.example.com',
+      title: 'Alexander Zverev Side-View 1st Serve',
+      eventLabel: 'Practice Court · Normal speed',
+      isSlowMotion: false,
+    },
     startSec: 1.0,
     endSec: 4.5,
     prompts: [
@@ -158,7 +185,7 @@ const SAMPLE_VERIFIED_NATIVE_CLIP: ViewingDemoClip = {
         id: 'knees',
         label: 'Knee drive',
         timestampSec: 2.6,
-        explanation: 'Both knees load and drive upward.',
+        explanation: 'Both knees load and drive upward into the swing.',
       },
     ],
   },
@@ -598,7 +625,31 @@ describe('MarkServeDevTool — local authorized MP4 & YouTube private calibratio
     expect(playSpy).toHaveBeenCalled();
     expect(video.currentTime).toBeCloseTo(1.2, 2);
 
-    // Copy verified settings MUST NOT leak blob URL or personal filename
+    // Clearing first-serve evidence MUST show validation errors and block production export
+    fireEvent.change(document.getElementById('input-mark-evidence')!, { target: { value: '' } });
+    expect(document.getElementById('mark-serve-validation-errors')).toBeInTheDocument();
+    expect(document.getElementById('btn-copy-marked-config')).toBeDisabled();
+
+    // Populate complete production identity & attribution -> export becomes valid
+    fireEvent.change(document.getElementById('input-mark-asset-id')!, {
+      target: { value: 'zverev-cincy-custom' },
+    });
+    fireEvent.change(document.getElementById('input-mark-revision')!, {
+      target: { value: 'rev-3' },
+    });
+    fireEvent.change(document.getElementById('input-mark-delivery-id')!, {
+      target: { value: 'zverev-first-serve-03' },
+    });
+    fireEvent.change(document.getElementById('input-mark-creator')!, {
+      target: { value: 'Authorized Partner' },
+    });
+    fireEvent.change(document.getElementById('input-mark-evidence')!, {
+      target: { value: 'Scoreboard and match log verify 1st serve deuce court.' },
+    });
+    expect(document.getElementById('mark-serve-validation-errors')).toBeNull();
+    expect(document.getElementById('btn-copy-marked-config')).not.toBeDisabled();
+
+    // Copy verified settings MUST NOT leak blob URL or personal filename and MUST produce valid production segmentsBySource
     await act(async () => {
       fireEvent.click(document.getElementById('btn-copy-marked-config')!);
     });
@@ -606,9 +657,25 @@ describe('MarkServeDevTool — local authorized MP4 & YouTube private calibratio
     expect(copiedRaw).not.toContain('blob:');
     expect(copiedRaw).not.toContain('private-founder-folder');
     const copiedJson = JSON.parse(copiedRaw);
-    expect(copiedJson.verifiedSegment.startSec).toBe(1.2);
-    expect(copiedJson.verifiedSegment.endSec).toBe(4.6);
-    expect(copiedJson.verifiedSegment.prompts).toHaveLength(2);
+    expect(copiedJson.lessonId).toBe('zverev-first-serve-guided-demo');
+    expect(copiedJson.serveType).toBe('first_serve');
+    const exportedKey = 'native:zverev-cincy-custom@rev-3';
+    expect(copiedJson.segmentsBySource[exportedKey].startSec).toBe(1.2);
+    expect(copiedJson.segmentsBySource[exportedKey].endSec).toBe(4.6);
+    expect(copiedJson.segmentsBySource[exportedKey].prompts).toHaveLength(2);
+    expect(copiedJson.segmentsBySource[exportedKey].sourceAttribution.creatorName).toBe(
+      'Authorized Partner',
+    );
+    expect(
+      isGuidedLessonReady({
+        ...ZVEREV_VIEWING_DEMO,
+        nativeVideoUrl: 'https://media.example.com/zverev.mp4',
+        nativeAssetId: 'zverev-cincy-custom',
+        nativeRevision: 'rev-3',
+        segmentsBySource: copiedJson.segmentsBySource,
+        verifiedSegment: null,
+      }),
+    ).toBe(true);
 
     // Use for this preview hands off localObjectUrl cleanly
     fireEvent.click(document.getElementById('btn-apply-marked-session')!);
@@ -674,7 +741,7 @@ describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWI
     expect(getVerifiedSegmentForSource(matchingClip, 'native', 8)?.startSec).toBe(0.5);
   });
 
-  it('refuses silent downgrade from a verified native first-serve clip into an unverified YouTube compilation', () => {
+  it('refuses switching or opening an unverified multi-stroke YouTube compilation inside a verified guided lesson on error', () => {
     const harness = createYouTubeHarness();
     render(
       <WatchZverevScreen
@@ -692,15 +759,11 @@ describe('Per-source revisioned segments, honest fallback & default ZVEREV_VIEWI
       vi.advanceTimersByTime(2100);
     });
 
-    // Must NOT silently switch to unverified YouTube compilation
+    // Must NOT switch to or offer an unverified YouTube compilation inside the guided lesson
     expect(harness.createdCount()).toBe(0);
     expect(document.getElementById('watch-demo-fallback-card')).toBeInTheDocument();
-    // Offers explicit opt-in to open general YouTube footage instead
-    const backupBtn = document.getElementById('btn-open-unverified-backup');
-    expect(backupBtn).toBeInTheDocument();
-    fireEvent.click(backupBtn!);
-    expect(harness.createdCount()).toBe(1);
-    expect(document.getElementById('watch-demo-source-badge')!.dataset.source).toBe('youtube');
+    expect(document.getElementById('btn-open-unverified-backup')).toBeNull();
+    expect(document.getElementById('btn-fallback-analyze-own')).toBeInTheDocument();
   });
 
   it('REGRESSION 4: default production ZVEREV_VIEWING_DEMO config uses youtube-only order, null verifiedSegment, is NOT guided-lesson-ready, and handles error 150 honestly', () => {
@@ -796,9 +859,22 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
   it('REGRESSION: never transfers a native MP4 timestamp (2.6s) into a YouTube URL across all 3 destination cases', () => {
     const baseNativeSegment = {
       sourceKey: 'native:zverev-mp4@rev-1',
+      lessonId: 'zverev-first-serve-guided-demo',
+      athleteName: 'Alexander Zverev',
+      serveType: 'first_serve' as const,
       assetId: 'zverev-mp4',
       revision: 'rev-1',
       deliveryId: 'cincy-2014-first-serve-1',
+      firstServeEvidence: 'Match scoreboard & creator log confirm 1st serve deuce court.',
+      recordingSpeed: 'normal' as const,
+      reviewedOrder: 'tossing_hand_first' as const,
+      sourceAttribution: {
+        creatorName: 'Authorized Studio Partner',
+        creatorUrl: 'https://studio.example.com',
+        title: 'Alexander Zverev Side-View 1st Serve',
+        eventLabel: 'Practice Court · Normal speed',
+        isSlowMotion: false,
+      },
       startSec: 1.0,
       endSec: 4.5,
       prompts: [
@@ -806,13 +882,13 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
           id: 'tossing_hand',
           label: 'Tossing hand',
           timestampSec: 2.1,
-          explanation: 'Tossing hand reaches its highest point.',
+          explanation: 'Tossing hand reaches its highest point above the shoulder.',
         },
         {
           id: 'knees',
           label: 'Knee drive',
           timestampSec: 2.6,
-          explanation: 'Knees begin to straighten.',
+          explanation: 'Both knees begin straightening upward out of the load.',
         },
       ],
     };
@@ -828,9 +904,14 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
         'native:zverev-mp4@rev-1': baseNativeSegment,
         'youtube:FxLdbzwcbDQ': {
           sourceKey: 'youtube:FxLdbzwcbDQ',
+          lessonId: 'zverev-first-serve-guided-demo',
+          athleteName: 'Alexander Zverev',
+          serveType: 'first_serve',
           assetId: 'youtube:FxLdbzwcbDQ',
           revision: 'yt-rev-1',
           deliveryId: 'cincy-2014-first-serve-1',
+          firstServeEvidence: 'Creator description & match context confirm first serve.',
+          recordingSpeed: 'slow_motion',
           startSec: 9.0,
           endSec: 20.0,
           prompts: [
@@ -838,13 +919,13 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
               id: 'tossing_hand',
               label: 'Tossing hand',
               timestampSec: 12.0,
-              explanation: 'YouTube tossing hand.',
+              explanation: 'YouTube tossing hand peaks above the shoulder.',
             },
             {
               id: 'knees',
               label: 'Knee drive',
               timestampSec: 14.0,
-              explanation: 'YouTube knees.',
+              explanation: 'YouTube knees begin straightening upward.',
             },
           ],
         },
@@ -898,7 +979,10 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     expect(dest3.url).toBe(ZVEREV_VIEWING_DEMO.watchUrl);
     expect(dest3.url).not.toMatch(/[?&]t=/);
 
-    // Also verify in rendered WatchZverevScreen UI: clicking native knee cue (2.6s) in Case 2 NEVER puts &t=2s on the link or fallback link
+    // Also verify in rendered WatchZverevScreen UI:
+    // 1. Clicking native knee cue (2.6s) in Case 2 NEVER puts &t=2s on the YouTube link
+    // 2. Source-specific attribution shows Authorized Studio Partner / Practice Court (NEVER inheriting Cincinnati / TennisUnleashed / Slow motion)
+    // 3. Interactive "Which happens first in this serve?" quiz reveals reviewed answer and replays the sequence
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     render(
       <WatchZverevScreen
@@ -911,8 +995,25 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     const video = document.getElementById('zverev-native-video') as HTMLVideoElement;
     Object.defineProperty(video, 'duration', { value: 6, configurable: true });
     fireEvent(video, new Event('loadedmetadata'));
-    fireEvent.click(document.getElementById('btn-demo-prompt-knees')!);
 
+    // Source-specific attribution check (never leaks Cincinnati / TennisUnleashed / Slow motion)
+    expect(document.body.textContent).toContain('Authorized Studio Partner');
+    expect(document.body.textContent).toContain('Practice Court');
+    expect(document.body.textContent).not.toContain('Cincinnati 2014');
+    expect(document.body.textContent).not.toContain('TennisUnleashed');
+
+    // Interactive learning question check
+    expect(document.getElementById('lesson-guiding-question')!.textContent).toMatch(
+      /Which happens first in this serve/i,
+    );
+    fireEvent.click(document.getElementById('btn-quiz-hand-peaks')!);
+    expect(document.getElementById('lesson-quiz-answer')!.textContent).toMatch(
+      /tossing hand peaks first/i,
+    );
+    fireEvent.click(document.getElementById('btn-lesson-replay-interval')!);
+    expect(video.currentTime).toBeCloseTo(1.85, 2);
+
+    fireEvent.click(document.getElementById('btn-demo-prompt-knees')!);
     const link = document.getElementById('link-watch-on-youtube') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe(ZVEREV_VIEWING_DEMO.watchUrl);
     expect(link.getAttribute('href')).not.toContain('t=2');
@@ -923,9 +1024,14 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
   it('separates a valid video segment from a complete 2-checkpoint guided lesson and requires matching deliveryId to switch sources', () => {
     const validBase = {
       sourceKey: 'native:zverev-mp4@rev-1',
+      lessonId: 'zverev-first-serve-guided-demo',
+      athleteName: 'Alexander Zverev',
+      serveType: 'first_serve' as const,
       assetId: 'zverev-mp4',
       revision: 'rev-1',
       deliveryId: 'delivery-A',
+      firstServeEvidence: 'Scoreboard & creator log confirm 1st serve delivery.',
+      recordingSpeed: 'normal' as const,
       startSec: 1.0,
       endSec: 4.5,
     };
@@ -938,7 +1044,14 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     // 1 prompt -> rejected by validateGuidedLesson
     const onePrompt = {
       ...validBase,
-      prompts: [{ id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.0, explanation: 'Peak.' }],
+      prompts: [
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand',
+          timestampSec: 2.0,
+          explanation: 'Tossing wrist reaches its highest visible point.',
+        },
+      ],
     };
     expect(validateGuidedLesson(onePrompt, validBase.sourceKey, 6)).toBeNull();
 
@@ -946,8 +1059,18 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     const dupIds = {
       ...validBase,
       prompts: [
-        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.0, explanation: 'Peak.' },
-        { id: 'tossing_hand', label: 'Duplicate', timestampSec: 2.6, explanation: 'Dup.' },
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand',
+          timestampSec: 2.0,
+          explanation: 'Tossing wrist reaches its highest visible point.',
+        },
+        {
+          id: 'tossing_hand',
+          label: 'Duplicate',
+          timestampSec: 2.6,
+          explanation: 'Duplicate checkpoint explanation text.',
+        },
       ],
     };
     expect(validateGuidedLesson(dupIds, validBase.sourceKey, 6)).toBeNull();
@@ -956,8 +1079,18 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     const dupTimes = {
       ...validBase,
       prompts: [
-        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.5, explanation: 'Peak.' },
-        { id: 'knees', label: 'Knees', timestampSec: 2.5, explanation: 'Knees.' },
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand',
+          timestampSec: 2.5,
+          explanation: 'Tossing wrist reaches its highest visible point.',
+        },
+        {
+          id: 'knees',
+          label: 'Knees',
+          timestampSec: 2.5,
+          explanation: 'Knees begin driving upward out of bend.',
+        },
       ],
     };
     expect(validateGuidedLesson(dupTimes, validBase.sourceKey, 6)).toBeNull();
@@ -966,8 +1099,18 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     const nanTime = {
       ...validBase,
       prompts: [
-        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: Number.NaN, explanation: 'Peak.' },
-        { id: 'knees', label: 'Knees', timestampSec: 2.6, explanation: 'Knees.' },
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand',
+          timestampSec: Number.NaN,
+          explanation: 'Tossing wrist reaches its highest visible point.',
+        },
+        {
+          id: 'knees',
+          label: 'Knees',
+          timestampSec: 2.6,
+          explanation: 'Knees begin driving upward out of bend.',
+        },
       ],
     };
     expect(validateGuidedLesson(nanTime, validBase.sourceKey, 6)).toBeNull();
@@ -976,8 +1119,18 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     const twoGood = {
       ...validBase,
       prompts: [
-        { id: 'tossing_hand', label: 'Tossing hand', timestampSec: 2.1, explanation: 'Peak.' },
-        { id: 'knees', label: 'Knees', timestampSec: 2.6, explanation: 'Knees.' },
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand',
+          timestampSec: 2.1,
+          explanation: 'Tossing wrist reaches its highest visible point.',
+        },
+        {
+          id: 'knees',
+          label: 'Knees',
+          timestampSec: 2.6,
+          explanation: 'Knees begin driving upward out of bend.',
+        },
       ],
     };
     expect(validateGuidedLesson(twoGood, validBase.sourceKey, 6)).not.toBeNull();
@@ -1104,6 +1257,121 @@ describe('Guided lesson integrity — cross-source timestamp isolation, 2-checkp
     playSpy.mockRestore();
     pauseSpy.mockRestore();
   });
+
+  it('REGRESSION: rejects all 4 invalid public Zverev lessons (second_serve, wrong prompt IDs, missing delivery/evidence, mismatched lesson/asset identity) and accepts a complete positive control', () => {
+    const completeValidSegment = {
+      sourceKey: 'native:zverev-authorized-mp4@rev-1',
+      lessonId: 'zverev-first-serve-guided-demo',
+      athleteName: 'Alexander Zverev',
+      serveType: 'first_serve' as const,
+      deliveryId: 'atp-verified-first-serve-01',
+      firstServeEvidence: 'Match scoreboard & creator log confirm 1st serve deuce court, 0-0.',
+      assetId: 'zverev-authorized-mp4',
+      revision: 'rev-1',
+      recordingSpeed: 'normal' as const,
+      reviewedOrder: 'tossing_hand_first' as const,
+      sourceAttribution: {
+        creatorName: 'Approved Partner',
+        creatorUrl: 'https://partner.example.com',
+        title: 'Alexander Zverev Side-View First Serve',
+        eventLabel: 'Verified Practice Court · Normal speed',
+        isSlowMotion: false,
+      },
+      startSec: 1.0,
+      endSec: 4.5,
+      prompts: [
+        {
+          id: 'tossing_hand',
+          label: 'Tossing hand highest',
+          timestampSec: 2.1,
+          explanation: 'Tossing wrist reaches its peak above the shoulder before dropping.',
+        },
+        {
+          id: 'knees',
+          label: 'Knees start to straighten',
+          timestampSec: 2.55,
+          explanation: 'Both knees begin extending upward out of the trophy load.',
+        },
+      ],
+    };
+
+    const makeClipWithSegment = (seg: Record<string, unknown>): ViewingDemoClip => ({
+      ...ZVEREV_VIEWING_DEMO,
+      nativeVideoUrl: 'https://media.example.com/zverev-authorized.mp4',
+      nativeAssetId: 'zverev-authorized-mp4',
+      nativeRevision: 'rev-1',
+      verifiedSegment: null,
+      segmentsBySource: {
+        [String(seg.sourceKey)]: seg as unknown as NonNullable<ViewingDemoClip['verifiedSegment']>,
+      },
+    });
+
+    // Positive control: complete valid lesson IS ready
+    expect(isGuidedLessonReady(makeClipWithSegment(completeValidSegment))).toBe(true);
+
+    // Invalid Case 1: explicitly tagged second_serve MUST be rejected
+    expect(
+      isGuidedLessonReady(
+        makeClipWithSegment({
+          ...completeValidSegment,
+          serveType: 'second_serve',
+        }),
+      ),
+    ).toBe(false);
+
+    // Invalid Case 2: forehand & backhand prompts instead of tossing_hand & knees MUST be rejected
+    expect(
+      isGuidedLessonReady(
+        makeClipWithSegment({
+          ...completeValidSegment,
+          prompts: [
+            {
+              id: 'forehand',
+              label: 'Forehand unit turn',
+              timestampSec: 2.0,
+              explanation: 'Shoulders coil for forehand.',
+            },
+            {
+              id: 'backhand',
+              label: 'Backhand follow-through',
+              timestampSec: 2.8,
+              explanation: 'Racket finishes high on backhand.',
+            },
+          ],
+        }),
+      ),
+    ).toBe(false);
+
+    // Invalid Case 3: missing deliveryId and documented firstServeEvidence MUST be rejected
+    expect(
+      isGuidedLessonReady(
+        makeClipWithSegment({
+          ...completeValidSegment,
+          deliveryId: undefined,
+          firstServeEvidence: undefined,
+        }),
+      ),
+    ).toBe(false);
+
+    // Invalid Case 4: correct sourceKey but mismatched lessonId or assetId MUST be rejected
+    expect(
+      isGuidedLessonReady(
+        makeClipWithSegment({
+          ...completeValidSegment,
+          lessonId: 'other-player-lesson',
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isGuidedLessonReady(
+        makeClipWithSegment({
+          ...completeValidSegment,
+          assetId: 'different-asset-id',
+        }),
+      ),
+    ).toBe(false);
+  });
 });
+
 
 

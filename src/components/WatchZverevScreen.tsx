@@ -21,9 +21,11 @@ import {
   DEMO_CARRYOVER_QUESTION,
   getGuidedLessonForSource,
   getVerifiedSegmentForSource,
+  resolveActiveSourceAttribution,
   resolveDemoSourceOrder,
   resolveYouTubeDestinationUrl,
   type DemoPlaybackSource,
+  type LessonReviewedOrder,
   type ViewingDemoClip,
   type ViewingDemoPrompt,
 } from '../analysis/viewingDemoConfig';
@@ -164,6 +166,10 @@ export function WatchZverevScreen({
     () => getGuidedLessonForSource(clip, activeSource, mediaDurationSec),
     [clip, activeSource, mediaDurationSec],
   );
+  const activeAttribution = useMemo(
+    () => resolveActiveSourceAttribution(clip, activeSource),
+    [clip, activeSource],
+  );
   const verifiedSegmentRef = useRef(verifiedSegment);
   useEffect(() => {
     verifiedSegmentRef.current = verifiedSegment;
@@ -186,6 +192,7 @@ export function WatchZverevScreen({
   const [inspectedPromptIds, setInspectedPromptIds] = useState<string[]>(
     initialCheckpointId ? [initialCheckpointId] : [],
   );
+  const [quizChoice, setQuizChoice] = useState<LessonReviewedOrder | 'skipped' | null>(null);
   const [showOverlayMarker, setShowOverlayMarker] = useState<boolean>(true);
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
 
@@ -251,23 +258,21 @@ export function WatchZverevScreen({
       if (nextIdx < sourceOrder.length) {
         const nextSource = sourceOrder[nextIdx];
         const currentHadVerified = Boolean(getVerifiedSegmentForSource(clip, activeSource));
+        const currentHadGuidedLesson = Boolean(getGuidedLessonForSource(clip, activeSource));
         const nextHasVerified = Boolean(getVerifiedSegmentForSource(clip, nextSource));
 
-        // Never silently switch during a verified guided lesson unless both sources are independently
-        // verified for the exact same deliveryId!
-        if (currentHadVerified) {
+        // Never switch during a verified guided lesson unless both sources pass full validation
+        // AND share the exact same deliveryId. Prefer returning to personal analysis over opening
+        // an unverified multi-stroke compilation inside the guided lesson.
+        if (currentHadGuidedLesson || currentHadVerified) {
           const sameDeliveryVerified = canSwitchLessonSources(clip, activeSource, nextSource);
           if (!sameDeliveryVerified) {
-            if (!nextHasVerified) {
-              setUnverifiedBackupIdx(nextIdx);
-              setErrorReason(
-                `${reason} The backup YouTube source is an unverified multi-stroke compilation, so Replay 360 did not switch automatically.`,
-              );
-            } else {
-              setErrorReason(
-                `${reason} The secondary source does not have a matching verified delivery ID, so Replay 360 did not switch automatically.`,
-              );
-            }
+            setUnverifiedBackupIdx(null);
+            setErrorReason(
+              !nextHasVerified
+                ? `${reason} Replay 360 will not swap to an unverified compilation inside this guided lesson—you can retry or analyze your own serve directly.`
+                : `${reason} The secondary source does not match this verified delivery, so Replay 360 did not switch automatically.`,
+            );
             setPlayerState('unavailable');
             return;
           }
@@ -1298,7 +1303,7 @@ export function WatchZverevScreen({
                     id="zverev-native-video"
                     className="watch-demo-iframe watch-demo-native-fit"
                     src={clip.nativeVideoUrl}
-                    poster={clip.posterUrl}
+                    poster={activeAttribution.posterUrl}
                     controls={!guidedLesson}
                     playsInline
                     preload="metadata"
@@ -1492,23 +1497,23 @@ export function WatchZverevScreen({
             )}
           </div>
 
-          {/* Visible creator credit */}
+          {/* Visible creator credit (strictly derived from active source) */}
           <div className="watch-demo-credit-bar">
             <span>
               <strong>Source:</strong>{' '}
-              {clip.creatorUrl ? (
+              {activeAttribution.creatorUrl ? (
                 <a
-                  href={clip.creatorUrl}
+                  href={activeAttribution.creatorUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="watch-demo-credit-link"
                 >
-                  {clip.creatorName}
+                  {activeAttribution.creatorName}
                 </a>
               ) : (
-                clip.creatorName
+                activeAttribution.creatorName
               )}{' '}
-              — {clip.title}
+              — {activeAttribution.title}
               {!isNativeVideo ? ' · Plays via official YouTube player' : ''} · Reviewed &amp;
               annotated in advance · Not an endorsement.
             </span>
@@ -1520,10 +1525,12 @@ export function WatchZverevScreen({
           <section className="finding-card">
             <div className="finding-card-top">
               <span className="section-label" style={{ margin: 0 }}>
-                {clip.eventLabel}
+                {activeAttribution.eventLabel}
               </span>
               <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                {clip.isSlowMotion && <span className="badge badge-warn">Slow motion</span>}
+                {activeAttribution.isSlowMotion && (
+                  <span className="badge badge-warn">Slow motion</span>
+                )}
                 <span className="badge" data-source={activeSource} id="watch-demo-source-badge">
                   {isNativeVideo ? 'Pre-reviewed lesson' : 'Viewing only'}
                 </span>
@@ -1532,9 +1539,97 @@ export function WatchZverevScreen({
 
             {guidedLesson ? (
               <>
-                <p id="lesson-guiding-question" className="lesson-question-heading">
-                  {clip.lessonQuestion ?? DEMO_CARRYOVER_QUESTION}
-                </p>
+                <div id="lesson-quiz-card" className="lesson-quiz-box">
+                  <p id="lesson-guiding-question" className="lesson-question-heading">
+                    Which happens first in this serve?
+                  </p>
+                  {quizChoice === null ? (
+                    <div className="lesson-quiz-options">
+                      <button
+                        id="btn-quiz-hand-peaks"
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setQuizChoice('tossing_hand_first')}
+                      >
+                        Hand peaks
+                      </button>
+                      <button
+                        id="btn-quiz-knees-first"
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setQuizChoice('knees_first')}
+                      >
+                        Knees start to straighten
+                      </button>
+                      <button
+                        id="btn-quiz-too-close"
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setQuizChoice('too_close')}
+                      >
+                        Too close to tell
+                      </button>
+                      <button
+                        id="btn-quiz-skip"
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setQuizChoice('skipped')}
+                      >
+                        Skip to evidence
+                      </button>
+                    </div>
+                  ) : (
+                    (() => {
+                      const tossP = guidedLesson.prompts.find((p) => p.id === 'tossing_hand');
+                      const kneeP = guidedLesson.prompts.find((p) => p.id === 'knees');
+                      const resolvedOrder: LessonReviewedOrder =
+                        guidedLesson.reviewedOrder ??
+                        (tossP && kneeP
+                          ? Math.abs(kneeP.timestampSec - tossP.timestampSec) < 0.04
+                            ? 'too_close'
+                            : tossP.timestampSec < kneeP.timestampSec
+                              ? 'tossing_hand_first'
+                              : 'knees_first'
+                          : 'too_close');
+                      const answerCopy =
+                        resolvedOrder === 'tossing_hand_first'
+                          ? 'In this specific serve, the tossing hand peaks first and the knees begin straightening afterward.'
+                          : resolvedOrder === 'knees_first'
+                            ? 'In this specific serve, the knees begin straightening before the tossing hand reaches its highest point.'
+                            : 'In this specific serve, both checkpoints happen too close together in the footage to resolve a clear order.';
+                      const earliestTs =
+                        tossP && kneeP
+                          ? Math.min(tossP.timestampSec, kneeP.timestampSec)
+                          : guidedLesson.startSec;
+                      const latestTs =
+                        tossP && kneeP
+                          ? Math.max(tossP.timestampSec, kneeP.timestampSec)
+                          : guidedLesson.endSec;
+                      const intervalStart = Math.max(
+                        guidedLesson.startSec,
+                        Number((earliestTs - 0.25).toFixed(3)),
+                      );
+                      return (
+                        <div id="lesson-quiz-answer" className="lesson-quiz-answer">
+                          <p className="watch-demo-prompt-copy" style={{ margin: 0 }}>
+                            <strong>Reviewed on this serve:</strong> {answerCopy}
+                          </p>
+                          <button
+                            id="btn-lesson-replay-interval"
+                            type="button"
+                            className="btn btn-sm btn-secondary-lime"
+                            disabled={!isPlayerReady}
+                            onClick={() => playBoundedFrom(intervalStart, latestTs)}
+                          >
+                            <Play size={12} />
+                            <span>Replay this sequence</span>
+                          </button>
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+
                 <p className="finding-sub" style={{ marginTop: 0 }}>
                   Watch the full motion first, then tap either checkpoint to replay the lead-in and
                   pause right on the verified frame.
@@ -1629,9 +1724,9 @@ export function WatchZverevScreen({
               {detailsOpen && (
                 <div className="collapsible-body">
                   <p className="finding-sub" style={{ margin: 0 }}>
-                    {clip.isSlowMotion
+                    {activeAttribution.isSlowMotion
                       ? 'This lesson is reviewed and annotated in advance on slow-motion footage. Its playback clock is not compared numerically against your normal-speed serve, and one player’s timing is not a universal target.'
-                      : 'This lesson is reviewed and annotated in advance. Replay 360 analyzes your own uploaded serves separately on your device.'}
+                      : 'This lesson is reviewed and annotated in advance as one example—not a universal target, automated score, or endorsement. Replay 360 analyzes your own uploaded serves separately on your device.'}
                   </p>
                   <div className="watch-demo-privacy-box">
                     <Lock

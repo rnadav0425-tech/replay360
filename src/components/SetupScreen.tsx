@@ -15,6 +15,12 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import {
+  shouldOfferMultiServeSelection,
+  type MarkedServeWindow,
+} from '../analysis/multiServeSelection';
+import { UNIFIED_FRAMING_INSTRUCTION } from '../coaching/evidenceInterpreter';
+import { MultiServeSelector } from './MultiServeSelector';
 import type {
   AnalysisProgress,
   AthleteContext,
@@ -33,10 +39,12 @@ interface SetupScreenProps {
   athleteContext: AthleteContext;
   isAnalyzing: boolean;
   progress: AnalysisProgress | null;
+  batchStatusLabel?: string | null;
   analysisError: string | null;
   onChangeTrim: (next: TrimWindow) => void;
   onChangeContext: (next: AthleteContext) => void;
   onStartAnalysis: () => void;
+  onStartMultiServeAnalysis?: (windows: TrimWindow[]) => void;
   onCancelAnalysis: () => void;
   onRemoveVideo: () => void;
 }
@@ -54,10 +62,12 @@ export function SetupScreen({
   athleteContext,
   isAnalyzing,
   progress,
+  batchStatusLabel = null,
   analysisError,
   onChangeTrim,
   onChangeContext,
   onStartAnalysis,
+  onStartMultiServeAnalysis,
   onCancelAnalysis,
   onRemoveVideo,
 }: SetupScreenProps) {
@@ -66,6 +76,13 @@ export function SetupScreen({
   const isSecondarySetup = isServeB || isConsistencySlot;
   const activeSlotLabel = slotLabel ?? (isServeB ? 'Serve B' : 'Serve');
   const currentRecordingSpeed = athleteContext.recordingSpeed ?? 'unknown';
+  const canOfferMultiServe =
+    mode === 'primary' &&
+    Boolean(onStartMultiServeAnalysis) &&
+    shouldOfferMultiServeSelection(video.durationSec);
+
+  const [selectionMode, setSelectionMode] = useState<'single' | 'multi'>('single');
+  const [markedServes, setMarkedServes] = useState<MarkedServeWindow[]>([]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
 
@@ -247,17 +264,55 @@ export function SetupScreen({
             </button>
           </div>
 
-          <div className="preview-stage">
-            <video
-              ref={videoRef}
-              id="setup-preview-video"
-              className="preview-video"
-              src={video.objectUrl}
-              playsInline
-              muted
-              preload="auto"
+          {canOfferMultiServe && (
+            <div className="setup-mode-bar" role="tablist" aria-label="Serve selection mode">
+              <button
+                id="btn-mode-single-serve"
+                type="button"
+                role="tab"
+                aria-selected={selectionMode === 'single'}
+                className="setup-mode-tab"
+                data-active={selectionMode === 'single'}
+                disabled={isAnalyzing}
+                onClick={() => setSelectionMode('single')}
+              >
+                Single serve
+              </button>
+              <button
+                id="btn-mode-multi-serve"
+                type="button"
+                role="tab"
+                aria-selected={selectionMode === 'multi'}
+                className="setup-mode-tab"
+                data-active={selectionMode === 'multi'}
+                disabled={isAnalyzing}
+                onClick={() => setSelectionMode('multi')}
+              >
+                Review up to 3 serves from this video
+              </button>
+            </div>
+          )}
+
+          {canOfferMultiServe && selectionMode === 'multi' ? (
+            <MultiServeSelector
+              video={video}
+              serves={markedServes}
+              disabled={isAnalyzing}
+              onChangeServes={setMarkedServes}
             />
-          </div>
+          ) : (
+            <>
+              <div className="preview-stage">
+                <video
+                  ref={videoRef}
+                  id="setup-preview-video"
+                  className="preview-video"
+                  src={video.objectUrl}
+                  playsInline
+                  muted
+                  preload="auto"
+                />
+              </div>
 
           <div className="trim-bar-section">
             <div className="trim-row">
@@ -450,11 +505,14 @@ export function SetupScreen({
                 <AlertCircle size={15} />
                 <span>
                   Your selection is {trimmedDuration.toFixed(1)}s long. Narrowing to one serve
-                  (about 2–4 seconds from toss lift through contact) gives cleaner tracking.
+                  (about 2–4 seconds) gives cleaner tracking
+                  {canOfferMultiServe ? '—or switch to Review up to 3 serves from this video above.' : '.'}
                 </span>
               </div>
             )}
           </div>
+            </>
+          )}
         </section>
 
         {/* Right: Simple racket-hand selection & run button */}
@@ -593,6 +651,10 @@ export function SetupScreen({
               </label>
             )}
 
+            <p style={{ margin: 0, fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+              Framing check: {UNIFIED_FRAMING_INSTRUCTION}
+            </p>
+
             {isAnalyzing && progress && (
               <div
                 id="analysis-progress-card"
@@ -602,11 +664,13 @@ export function SetupScreen({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                    {isConsistencySlot
-                      ? `Reviewing ${activeSlotLabel.toLowerCase()} on your device`
-                      : isServeB
-                        ? 'Analyzing Serve B on your device'
-                        : 'Analyzing on your device'}
+                    {batchStatusLabel
+                      ? batchStatusLabel
+                      : isConsistencySlot
+                        ? `Reviewing ${activeSlotLabel.toLowerCase()} on your device`
+                        : isServeB
+                          ? 'Analyzing Serve B on your device'
+                          : 'Analyzing on your device'}
                   </span>
                   <span className="mono" style={{ fontSize: 12, color: 'var(--accent-lime)' }}>
                     {Math.round(progress.fraction * 100)}%
@@ -628,7 +692,7 @@ export function SetupScreen({
                   onClick={onCancelAnalysis}
                 >
                   <XCircle size={14} />
-                  <span>Cancel</span>
+                  <span>{batchStatusLabel ? 'Cancel (keep completed serves)' : 'Cancel'}</span>
                 </button>
               </div>
             )}
@@ -641,28 +705,55 @@ export function SetupScreen({
                     Analysis could not complete
                   </strong>
                   <span>{analysisError}</span>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    If a phone video uses HEVC or runs low on memory, trim to a shorter window or
+                    export as standard H.264 MP4 and try again.
+                  </div>
                 </div>
               </div>
             )}
 
-            {!isAnalyzing && (
-              <button
-                id="btn-run-analysis"
-                type="button"
-                className="btn btn-primary"
-                style={{ width: '100%', height: 46, fontSize: 14.5 }}
-                onClick={onStartAnalysis}
-              >
-                <span>
-                  {isConsistencySlot
-                    ? `Analyze ${activeSlotLabel}`
-                    : isServeB
-                      ? 'Analyze Serve B & compare'
-                      : 'Analyze serve'}
-                </span>
-                <ArrowRight size={16} />
-              </button>
-            )}
+            {!isAnalyzing &&
+              (canOfferMultiServe && selectionMode === 'multi' ? (
+                <button
+                  id="btn-run-multi-analysis"
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ width: '100%', height: 46, fontSize: 14.5 }}
+                  disabled={markedServes.length === 0}
+                  onClick={() =>
+                    onStartMultiServeAnalysis?.(
+                      markedServes.map((s) => ({ startSec: s.startSec, endSec: s.endSec })),
+                    )
+                  }
+                >
+                  <span>
+                    {markedServes.length === 0
+                      ? 'Mark at least 1 serve above'
+                      : markedServes.length === 1
+                        ? 'Review 1 serve'
+                        : `Review ${markedServes.length} serves`}
+                  </span>
+                  <ArrowRight size={16} />
+                </button>
+              ) : (
+                <button
+                  id="btn-run-analysis"
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ width: '100%', height: 46, fontSize: 14.5 }}
+                  onClick={onStartAnalysis}
+                >
+                  <span>
+                    {isConsistencySlot
+                      ? `Analyze ${activeSlotLabel}`
+                      : isServeB
+                        ? 'Analyze Serve B & compare'
+                        : 'Analyze serve'}
+                  </span>
+                  <ArrowRight size={16} />
+                </button>
+              ))}
           </div>
         </aside>
       </div>

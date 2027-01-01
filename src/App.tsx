@@ -144,6 +144,7 @@ export function App({
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
+  const [batchStatusLabel, setBatchStatusLabel] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   // Serve B (committed comparison target)
@@ -733,6 +734,7 @@ export function App({
 
   const handleStartAnalysis = useCallback(async () => {
     if (!video) return;
+    setBatchStatusLabel(null);
     await executeAnalysis(
       video,
       trimWindow,
@@ -741,13 +743,151 @@ export function App({
     );
   }, [video, trimWindow, athleteContext.dominantHand, athleteContext.recordingSpeed, executeAnalysis]);
 
+  /**
+   * Sequentially reviews 1–3 marked serve windows from the SAME continuous recording,
+   * reusing one source reference, dominant hand, and recording speed.
+   * - 1 window: opens fast single-serve Review directly.
+   * - 2–3 windows: runs sequentially with live "Reviewing serve X of N" status,
+   *   keeps any completed serves if the athlete cancels, isolates individual serve failures,
+   *   and opens the 3-serve Consistency view as soon as done.
+   */
+  const handleStartMultiServeAnalysis = useCallback(
+    async (windows: TrimWindow[]) => {
+      if (!video || windows.length === 0) return;
+
+      const dominantHand = athleteContext.dominantHand;
+      const recordingSpeed = athleteContext.recordingSpeed ?? 'unknown';
+
+      if (windows.length === 1) {
+        setTrimWindow(windows[0]);
+        setBatchStatusLabel(null);
+        await executeAnalysis(video, windows[0], dominantHand, recordingSpeed);
+        return;
+      }
+
+      const runId = ++activeRunIdRef.current;
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setIsAnalyzing(true);
+      setAnalysisError(null);
+      setAnalysis(null);
+      setActiveReviewSlotIndex(null);
+
+      const completedSlots: [
+        PracticeServeSlot | null,
+        PracticeServeSlot | null,
+        PracticeServeSlot | null,
+      ] = [null, null, null];
+      const failedNotes: string[] = [];
+
+      try {
+        for (let i = 0; i < Math.min(3, windows.length); i += 1) {
+          if (controller.signal.aborted || activeRunIdRef.current !== runId) {
+            break;
+          }
+          const win = windows[i];
+          const label = `Reviewing serve ${i + 1} of ${windows.length}`;
+          setBatchStatusLabel(label);
+          setProgress({
+            stage: 'loading_model',
+            fraction: i / windows.length,
+            currentFrame: 0,
+            totalFramesEstimate: 0,
+            message: 'Preparing on-device pose model...',
+          });
+
+          try {
+            const serveResult = await runServeAnalysisPipeline({
+              video,
+              trimWindow: win,
+              dominantHand,
+              recordingSpeed,
+              signal: controller.signal,
+              onProgress: (p) => {
+                if (!controller.signal.aborted && activeRunIdRef.current === runId) {
+                  setProgress({
+                    ...p,
+                    fraction: (i + p.fraction) / windows.length,
+                  });
+                }
+              },
+            });
+
+            if (controller.signal.aborted || activeRunIdRef.current !== runId) {
+              break;
+            }
+
+            completedSlots[i] = {
+              slotIndex: i as 0 | 1 | 2,
+              label: `Serve ${i + 1}`,
+              video: { ...video, displayLabel: `Serve ${i + 1}` },
+              trimWindow: win,
+              dominantHand,
+              recordingSpeed,
+              resultTag: null,
+              analysis: serveResult,
+            };
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              break;
+            }
+            const msg = err instanceof Error ? err.message : 'could not decode this serve window';
+            failedNotes.push(`Serve ${i + 1}: ${msg}`);
+          }
+        }
+
+        if (activeRunIdRef.current !== runId) return;
+
+        const firstDone = completedSlots.find((s): s is PracticeServeSlot => s !== null);
+        const doneCount = completedSlots.filter(Boolean).length;
+
+        if (doneCount >= 1 && firstDone) {
+          setPracticeSlots(completedSlots);
+          setTrimWindow(firstDone.trimWindow);
+          setAnalysis(firstDone.analysis);
+          if (failedNotes.length > 0) {
+            setAnalysisError(`Completed ${doneCount} of ${windows.length} serves (${failedNotes.join('; ')}).`);
+          }
+          setScreen(doneCount >= 2 ? 'consistency' : 'review');
+        } else if (controller.signal.aborted) {
+          setAnalysisError('Analysis cancelled before any serve completed. You can retry anytime.');
+        } else {
+          setAnalysisError(
+            failedNotes.length > 0
+              ? `Could not analyze the selected serves (${failedNotes.join('; ')}).`
+              : 'Could not analyze the selected serves.',
+          );
+        }
+      } finally {
+        if (activeRunIdRef.current === runId) {
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+          }
+          setIsAnalyzing(false);
+          setBatchStatusLabel(null);
+        }
+      }
+    },
+    [video, athleteContext.dominantHand, athleteContext.recordingSpeed, executeAnalysis],
+  );
+
   const handleCancelAnalysis = useCallback(() => {
+    // Abort current pipeline without bumping activeRunIdRef if a multi-serve batch already completed >= 1 serve,
+    // so completed serves are preserved cleanly; bump activeRunIdRef on single-serve cancel.
+    if (batchStatusLabel) {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      return;
+    }
     activeRunIdRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsAnalyzing(false);
+    setBatchStatusLabel(null);
     setAnalysisError('Analysis cancelled. Adjust your clip or tap Analyze serve to run again.');
-  }, []);
+  }, [batchStatusLabel]);
 
   const handleOverrideEvent = useCallback(
     async (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => {
@@ -1319,10 +1459,12 @@ export function App({
           athleteContext={athleteContext}
           isAnalyzing={isAnalyzing}
           progress={progress}
+          batchStatusLabel={batchStatusLabel}
           analysisError={analysisError}
           onChangeTrim={handleChangeTrim}
           onChangeContext={handleChangeContext}
           onStartAnalysis={handleStartAnalysis}
+          onStartMultiServeAnalysis={handleStartMultiServeAnalysis}
           onCancelAnalysis={handleCancelAnalysis}
           onRemoveVideo={() => clearCurrentSession(false)}
         />

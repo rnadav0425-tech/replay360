@@ -46,10 +46,10 @@ export async function runServeAnalysisPipeline(
 
   onProgress?.({
     stage: 'loading_model',
-    fraction: 0.05,
+    fraction: 0.06,
     currentFrame: 0,
     totalFramesEstimate: 0,
-    message: 'Loading pose model on your device...',
+    message: 'Preparing on-device pose model...',
   });
 
   const { createPoseEngine } = await import('../pose/poseEngine');
@@ -64,6 +64,14 @@ export async function runServeAnalysisPipeline(
   let savedPreviousAttempt: RawPoseObservation[] | null = null;
 
   try {
+    onProgress?.({
+      stage: 'extracting_frames',
+      fraction: 0.12,
+      currentFrame: 0,
+      totalFramesEstimate: 0,
+      message: 'Reading selected video window...',
+    });
+
     const extractionSummary = await extractVideoFrames({
       objectUrl: video.objectUrl,
       trimWindow,
@@ -95,13 +103,13 @@ export async function runServeAnalysisPipeline(
         });
 
         const fraction =
-          0.12 + 0.78 * Math.min(1, (sampleIndex + 1) / Math.max(1, estimatedTotalSamples));
+          0.14 + 0.72 * Math.min(1, (sampleIndex + 1) / Math.max(1, estimatedTotalSamples));
         onProgress?.({
           stage: 'extracting_frames',
           fraction,
           currentFrame: sampleIndex + 1,
           totalFramesEstimate: estimatedTotalSamples,
-          message: `Checking frame ${sampleIndex + 1} (${actualTimestampSec.toFixed(2)}s)...`,
+          message: `Measuring motion · frame ${sampleIndex + 1} (${actualTimestampSec.toFixed(2)}s)`,
         });
       },
     });
@@ -112,10 +120,10 @@ export async function runServeAnalysisPipeline(
 
     onProgress?.({
       stage: 'computing_timing',
-      fraction: 0.93,
+      fraction: 0.9,
       currentFrame: observations.length,
       totalFramesEstimate: observations.length,
-      message: 'Measuring toss peak and leg straightening...',
+      message: 'Measuring tossing hand and knee checkpoints...',
     });
 
     const result = analyzeServeTiming({
@@ -131,6 +139,13 @@ export async function runServeAnalysisPipeline(
 
     // Extract real local video thumbnails for detected moments (non-blocking if a browser rejects seek)
     if (!signal?.aborted) {
+      onProgress?.({
+        stage: 'computing_timing',
+        fraction: 0.95,
+        currentFrame: observations.length,
+        totalFramesEstimate: observations.length,
+        message: 'Preparing evidence frames...',
+      });
       const [tossThumb, legThumb] = await Promise.all([
         result.tossWristPeak.detected && result.tossWristPeak.timestampSec !== null
           ? captureLocalFrameThumbnail(video.objectUrl, result.tossWristPeak.timestampSec)

@@ -922,3 +922,78 @@ export async function captureLocalFrameThumbnail(
     canvas.height = 0;
   }
 }
+
+export interface FilmstripThumb {
+  timestampSec: number;
+  dataUrl: string;
+}
+
+/**
+ * Samples a compact strip of navigation thumbnails across `[0, durationSec]` using a single
+ * hidden video element. Strictly capped (`maxCount <= 12`) so long phone recordings stay fast
+ * and low-memory without decoding the full clip.
+ */
+export async function sampleVideoFilmstrip(options: {
+  objectUrl: string;
+  durationSec: number;
+  count?: number;
+  maxWidth?: number;
+  signal?: AbortSignal;
+  onProgress?: (sampled: number, total: number, latest: FilmstripThumb) => void;
+}): Promise<FilmstripThumb[]> {
+  const { objectUrl, durationSec, count = 10, maxWidth = 144, signal, onProgress } = options;
+  const safeCount = Math.max(4, Math.min(12, Math.round(count)));
+  const safeDuration = Math.max(0.2, durationSec);
+  const thumbs: FilmstripThumb[] = [];
+
+  if (signal?.aborted) return thumbs;
+
+  const video = document.createElement('video') as VideoWithRVFC;
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objectUrl;
+
+  const canvas = document.createElement('canvas');
+
+  try {
+    await waitForLoadedData(video, signal);
+    const scale = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
+    canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(2, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return thumbs;
+
+    for (let i = 0; i < safeCount; i += 1) {
+      if (signal?.aborted) break;
+      const frac = safeCount === 1 ? 0.5 : i / (safeCount - 1);
+      const targetSec = Math.max(
+        0,
+        Math.min(Math.max(0, safeDuration - 0.04), frac * Math.max(0.05, safeDuration - 0.06)),
+      );
+      try {
+        await seekPausedWithExactPTS(video, targetSec, signal);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const item: FilmstripThumb = {
+          timestampSec: Number(targetSec.toFixed(2)),
+          dataUrl: canvas.toDataURL('image/jpeg', 0.68),
+        };
+        thumbs.push(item);
+        onProgress?.(thumbs.length, safeCount, item);
+      } catch {
+        // Skip single unreadable sample without aborting the strip
+      }
+      await yieldToMainThread();
+    }
+    return thumbs;
+  } catch {
+    return thumbs;
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+

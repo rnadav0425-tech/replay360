@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { analyzeServeTiming, applyUserEventOverride } from '../src/analysis/serveTimingDetector';
 import { buildValidationReportMarkdown } from '../src/coaching/evidenceInterpreter';
+import { CompareScreen } from '../src/components/CompareScreen';
 import { ReviewScreen } from '../src/components/ReviewScreen';
 import { StartScreen } from '../src/components/StartScreen';
 import { LANDMARK } from '../src/pose/landmarks';
@@ -472,4 +473,155 @@ describe('Athlete Review UI & Show-Me-A-Real-Serve workflows', () => {
     const inGap = selectSynchronizedFrame(gappedFrames, 0.44, 40);
     expect(inGap.synchronizedFrame).toBeNull();
   });
+
+  it('shows one prominent Compare with Zarina Diyas button on user serve reviews and hides it on the bundled demo itself', () => {
+    const full = makeFullServeAnalysis();
+    const onCompare = vi.fn();
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    const { unmount } = render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={full}
+        onOverrideEvent={vi.fn()}
+        onCompareWithPro={onCompare}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+
+    const compareBtn = screen.getByRole('button', { name: /Compare with Zarina Diyas/i });
+    expect(compareBtn).toBeInTheDocument();
+    fireEvent.click(compareBtn);
+    expect(onCompare).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Bundled Zarina Diyas demo itself should NOT show "Compare with Zarina Diyas"
+    render(
+      <ReviewScreen
+        video={{ ...mockVideo, isBundledSample: true, samplePlayerName: 'Zarina Diyas' }}
+        analysis={full}
+        onOverrideEvent={vi.fn()}
+        onCompareWithPro={onCompare}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /Compare with Zarina Diyas/i })).not.toBeInTheDocument();
+
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
+  });
+
+  it('CompareScreen renders Your serve and Zarina Diyas with shared playback controls, sync modes, clickable insight, and grounded next step', () => {
+    const userServe = makeFullServeAnalysis(); // ~0.34s leg after toss
+    // Build a slower-rhythm reference serve (~0.62s leg after toss) so there is a clear measurable difference
+    const refServe = applyUserEventOverride(
+      applyUserEventOverride(makeFullServeAnalysis(), 'toss_peak', 0.9),
+      'leg_extension',
+      1.52,
+    );
+    // Keep reference events as auto for this test
+    refServe.tossWristPeak.origin = 'auto';
+    refServe.legExtensionOnset.origin = 'auto';
+
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    render(
+      <CompareScreen
+        userVideo={mockVideo}
+        userAnalysis={userServe}
+        referenceVideo={{
+          ...mockVideo,
+          objectUrl: 'blob:http://localhost/ref-video',
+          isBundledSample: true,
+          samplePlayerName: 'Zarina Diyas',
+        }}
+        referenceAnalysis={refServe}
+        referencePlayerName="Zarina Diyas"
+        onOverrideUserEvent={vi.fn()}
+        onBackToReview={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Your serve')).toBeInTheDocument();
+    expect(screen.getByText('Zarina Diyas')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sync at tossing hand/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sync at knees/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^1x$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^0\.5x$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^0\.25x$/i })).toBeInTheDocument();
+
+    // Clickable measurable difference sentence + grounded next step (not calling difference a mistake)
+    const insightBtn = document.getElementById('btn-compare-insight')!;
+    expect(insightBtn).toBeInTheDocument();
+    expect(insightBtn.textContent).toMatch(/sooner than in this example/i);
+    expect(screen.getByText(/Record three more serves/i)).toBeInTheDocument();
+    expect(screen.getByText(/not a mistake/i)).toBeInTheDocument();
+
+    // Clicking the difference sentence sets both videos to 0.25x slow motion
+    fireEvent.click(insightBtn);
+    const uVideo = document.getElementById('compare-video-user') as HTMLVideoElement;
+    const rVideo = document.getElementById('compare-video-ref') as HTMLVideoElement;
+    expect(uVideo.playbackRate).toBe(0.25);
+    expect(rVideo.playbackRate).toBe(0.25);
+
+    // Switching speed updates both videos identically (never stretching one video relative to the other)
+    fireEvent.click(screen.getByRole('button', { name: /^1x$/i }));
+    expect(uVideo.playbackRate).toBe(1);
+    expect(rVideo.playbackRate).toBe(1);
+
+    // Switching to Sync at knees updates active anchor
+    fireEvent.click(screen.getByRole('button', { name: /Sync at knees/i }));
+    expect(screen.getByRole('button', { name: /Sync at knees/i })).toHaveAttribute('data-active', 'true');
+
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
+  });
+
+  it('CompareScreen refuses to invent a comparison on missing user events and lets the athlete mark manually', () => {
+    const partialUser = makePartialServeAnalysis(); // toss detected, knees missing
+    const fullRef = makeFullServeAnalysis();
+    const onOverride = vi.fn();
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    render(
+      <CompareScreen
+        userVideo={mockVideo}
+        userAnalysis={partialUser}
+        referenceVideo={{
+          ...mockVideo,
+          objectUrl: 'blob:http://localhost/ref-video',
+          isBundledSample: true,
+          samplePlayerName: 'Zarina Diyas',
+        }}
+        referenceAnalysis={fullRef}
+        referencePlayerName="Zarina Diyas"
+        onOverrideUserEvent={onOverride}
+        onBackToReview={vi.fn()}
+      />,
+    );
+
+    expect(document.getElementById('btn-compare-insight')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/No timing difference was calculated because your knee straightening/i),
+    ).toBeInTheDocument();
+    // Sync at knees is disabled until user marks knees manually
+    expect(screen.getByRole('button', { name: /Sync at knees/i })).toBeDisabled();
+
+    // Manual marking controls are immediately accessible
+    const markKneesBtn = document.getElementById('btn-compare-mark-knees')!;
+    expect(markKneesBtn).toBeInTheDocument();
+    fireEvent.click(markKneesBtn);
+    expect(onOverride).toHaveBeenCalledWith('leg_extension', expect.any(Number));
+
+    playSpy.mockRestore();
+    pauseSpy.mockRestore();
+  });
 });
+

@@ -2,7 +2,9 @@ export type DominantHand = 'right' | 'left';
 
 export type SupportedMovement = 'tennis_serve';
 
-export type AppScreen = 'start' | 'setup' | 'review' | 'method';
+export type AppScreen = 'start' | 'setup' | 'review' | 'compare' | 'method';
+
+export type ComparisonSyncAnchor = 'toss_peak' | 'leg_extension';
 
 export type ObservationFocus = 'timing' | 'toss_peak' | 'leg_extension';
 

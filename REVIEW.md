@@ -1,4 +1,4 @@
-# Replay 360 — Independent Review Guide (Milestone 1.7: Repeatability & Verified Pro Serve Demo)
+# Replay 360 — Independent Review Guide (Milestone 1.8: Synchronized Comparison With Zarina Diyas)
 
 > **Repository visibility:** **PUBLIC** (`https://github.com/rnadav0425-tech/replay360`)  
 > **Active review branch:** `review/m1-serve-timing`  
@@ -7,132 +7,130 @@
 
 ---
 
-## 1. Milestone Summary & Root-Cause Fix
+## 1. Milestone Summary
 
-Milestone 1.7 addressed two priorities in strict order without starting over, merging into `main`, deploying publicly, or adding coaching prescriptions, technique scores, accounts, dashboards, or other sports:
+Milestone 1.8 lets an athlete upload a serve, click one prominent **Compare with Zarina Diyas** button on their review, and watch both serves move continuously in synchronized motion—without starting over, merging into `main`, deploying publicly, or adding accounts, dashboards, technique scores, more sports, or a coaching chatbot.
 
-### Priority #1 — Device-Independent Frame Decoding & Repeatability
-**Root cause of the independent reviewer's M1.6 failure:**
-In Milestone 1.6, the primary decoder (`extractFramesViaRVFC`) played the `<video>` element at `playbackRate = 1` and ran synchronous MediaPipe WASM pose inference inside `requestVideoFrameCallback`. On slower devices or CPU-bound Chrome runs, the browser's media clock kept advancing during inference, skipping 360–480 ms stretches of video (`20/63` and `12/63` frames in the reviewer's two Chrome runs). Meanwhile, the old completion check only verified whether `lastMediaTime` reached `>= 72%` of clip duration — so reaching the end of the clip with massive interior gaps still counted as "complete" and caused the wrist/knee detectors to fail with misleading visibility/gap messages.
-
-**What changed:**
-1. **Paused Deterministic Stepping with Exact Media PTS (`src/video/frameExtractor.ts` — `extractFramesViaPausedSeek`):**
-   - Keeps a hidden DOM-attached `<video>` **100% paused** while running MediaPipe inference, completely decoupling frame selection from CPU/WASM speed.
-   - Steps deterministically at `<= 1/62s` (`~16.1 ms`) across `[trimStart, trimEnd]`, reading genuine presentation timestamps (`metadata.mediaTime`) via `requestVideoFrameCallback` on each paused seek (`extractionMethod: 'paused_seek_pts'`, `timestampPrecision: 'exact_media_time'`).
-   - Deduplicates strictly by exact `mediaTime` when available (preventing duplicate inflation without losing frames on static-background 30/60 fps fixtures), falling back to 16×16 Rec.601 luma-signature dedup (`approximate_seek`) on browsers without paused-seek `rVFC`.
-2. **Interior-Gap Coverage Rejection & Automatic Fallback (`evaluateExtractionCoverage`, `extractFramesViaDecoupledRVFC`, `orchestrateFrameExtraction`):**
-   - Rejects any decoding pass with interior gaps `> 160 ms`, `< 10 fps` effective coverage, or `< 72%` trim span coverage — even if the final frame reached the end of the clip.
-   - Automatically retries using a decoupled two-phase `rVFC` pass (`decoupled_rvfc`: Phase 1 captures frames at `0.5×` with zero pose inference; Phase 2 runs pose detection on captured frames) while preserving atomic attempt isolation (`onReset` + `onRestorePreviousAttempt`).
-3. **Honest Device-Skipped Attribution (`src/analysis/serveTimingDetector.ts`, `src/coaching/evidenceInterpreter.ts`, `src/components/ReviewScreen.tsx`):**
-   - Distinguishes consecutive-frame decoding gaps (`rightStartIdx === leftEndIdx + 1 && gapMs > 160`) and sparse decoding from genuine landmark invisibility, emitting `unavailableCode: 'device_skipped_frames'`.
-   - Renders `#device-skipped-card` (*"This device skipped part of the video"*) with **Analyze again** instead of telling the athlete to refilm a good clip.
-4. **Stale Body Highlight Guard (`src/visualization/overlayRenderer.ts` — `selectSynchronizedFrame`, `src/components/VideoStage.tsx`):**
-   - Automatically hides body highlights whenever the nearest analyzed frame is `> min(90 ms, max(55 ms, 1.5 × medianIntervalMs))` from the video frame currently on screen.
-5. **Post-Serve Landing Rebound Fix (`src/analysis/serveTimingDetector.ts` — `detectSingleLegExtension`):**
-   - Discovered during live Wimbledon validation: an extreme post-serve landing knee tuck (`> 1.15s` after toss peak, e.g., `143°` rebound at `2.29s`) outscored a genuine `45°` serve-drive knee extension inside the serve window (`[-0.65s, +1.15s]`). Capping `extensionRange` score contribution at `65°` and prioritizing candidates inside the physiological serve window fixed this cleanly without special-casing any clip.
-
-### Priority #2 — Featured Real Professional Tour Player Demo
-- Replaced the Start-screen featured clip with a verified former WTA tour player: **Zarina Diyas** (former WTA World No. 31, 2017 Japan Women's Open singles champion, 2× Wimbledon 4th round), filmed court-level at **2017 Wimbledon Championships (Court 4)** (`public/samples/pro-serve-zarina-diyas-wimbledon.mp4`, 287 KB, 2.54s, 61 frames @ 23.976 fps, 640×360).
-- **Retained** the exact M1.6 `2.52s`, `25 fps` (`63`-frame) clip (`public/samples/sample-serve-side-view.mp4`) untouched as a permanent repeatability regression asset.
-- Updated `StartScreen.tsx` & `theme.css` into a balanced desktop two-column showcase (stacking cleanly on mobile with `0px` overflow): prominent `16:9` playable video of Zarina Diyas, easy-to-find **Choose video** + **Record**, athlete-friendly **`Watch Zarina Diyas serve`** CTA (zero internal detector jargon), neutral non-prescriptive review wording (*"Every server has their own rhythm—one tour player’s timing isn’t an ideal target for everyone."*), and explicit **CC BY-SA 4.0** + non-endorsement attribution in [`public/samples/ATTRIBUTION.md`](public/samples/ATTRIBUTION.md).
+### What Was Built
+1. **Pure Time-Shift Synchronization Engine (`src/analysis/comparisonSync.ts`):**
+   - `computeComparisonSyncPlan`: aligns **`Your serve`** and **`Zarina Diyas`** using a constant time shift (`userAnchorSec - refAnchorSec`) at either **`Sync at tossing hand`** (default) or **`Sync at knees`**. **Never stretches or warps** either athlete's playback speed.
+   - Restricts playback strictly to the **shared time overlap** `[sharedMinRelSec, sharedMaxRelSec]` inside both clips' trim windows so unequal clip lengths play cleanly without frozen frames.
+   - `computeComparisonResolutionThresholdMs`: combines both clips' real frame spacing (handling differing frame rates such as 60 fps vs 24 fps) so small timing differences below the combined frame-rate floor are honestly labeled *"too close to distinguish at these frame rates."*
+   - `buildComparisonInsight`: writes ONE clickable plain-English sentence grounded strictly in the observed numbers from both clips, plus ONE grounded next step (*"Record three more serves from this same angle and check whether the same timing repeats."*), explicitly noting that a difference from one tour player on one serve is not a mistake. Refuses to invent a comparison when an event is missing.
+2. **Dedicated Synchronized Comparison Screen (`src/components/CompareScreen.tsx`, `src/App.tsx`, `src/components/ReviewScreen.tsx`, `src/components/TopNav.tsx`):**
+   - Added one prominent **Compare with Zarina Diyas** button to user serve reviews (`!video.isBundledSample`). Clicking it runs `pro-serve-zarina-diyas-wimbledon.mp4` through the exact same on-device MediaPipe `runServeAnalysisPipeline` (zero hardcoded timestamps) with real progress and Cancel support, caching the reference result in memory for the current tab session.
+   - **Layout:** Side-by-side on desktop (`1280×800`, `0px` overflow) and stacked on mobile (`375×812`, `0px` overflow) with **both videos and shared playback controls simultaneously visible in the mobile viewport**.
+   - **Continuous motion & shared controls:** Both `<video>` elements play continuously at identical `playbackRate` (`1x`, `0.5x`, `0.25x`) with gentle rAF drift locking, one shared **Play / Pause** button (`Space`), shared scrubber with `Sync` / `You` / `Pro` markers, **Sync at tossing hand** / **Sync at knees** toggle, and optional **Hide highlights** / **Show highlights** (`H`) that follow the active wrist or knee and vanish via `selectSynchronizedFrame` whenever tracking is unreliable or stale.
+   - **Clickable difference sentence & inline manual marking:** Clicking the difference sentence jumps to and replays the exact shared sequence in `0.25x` slow motion. When a moment couldn't be verified automatically, inline manual marking lets the athlete scrub their clip, mark the moment by eye, label it **`Manually marked`**, and compare without claiming automatic verification.
+3. **Deterministic Per-Clip Tracker Reset (`src/analysis/pipeline.ts`):**
+   - During live comparison testing, analyzing Zarina Diyas immediately after another clip on a reused `PoseLandmarker` shifted her tossing-hand peak by 1 frame (`0.96s` vs `0.92s`) due to internal MediaPipe `VIDEO`-mode temporal smoothing. Passing `forceFreshInstance: true` per clip eliminated cross-clip drift completely (`0.92s` / `1.46s` every time).
 
 ---
 
-## 2. Automated Verification Results
+## 2. Pre-Comparison Independent Repeatability Rerun (Production Build, Actual Browser UI)
+
+Before adding any comparison code, both bundled clips were rerun independently against the production bundle served on `http://localhost:4173` in real Google Chrome — including uploading the original 63-frame clip through the actual **Choose video** file input (`#input-video-file` -> Setup -> **Analyze serve**), 3× normally (`1×` CPU) and 3× deliberately slowed (`4×` and `6×` CDP CPU throttling):
+
+### A. Original 63-Frame Clip (`sample-serve-side-view.mp4`, `2.52s`, `25 fps`) via **Choose video**
+
+| Run | Mode (CPU Throttle) | Unique Frames | Dup Skipped | Largest Gap (Med / Min–Max) | Timestamp Mode | Processing Time | Toss Peak (ref `1.52s`) | Knees Straighten (ref `1.84s`) | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Normal 1 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `10,987 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
+| Normal 2 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `10,267 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
+| Normal 3 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `9,794 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
+| Slow 1 | `4×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `21,004 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
+| Slow 2 | `4×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `20,424 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
+| Slow 3 | `6×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `26,703 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
+
+### B. Featured Pro Clip (`pro-serve-zarina-diyas-wimbledon.mp4`, `2.54s`, `23.976 fps`, 61 frames) via **Watch Zarina Diyas serve**
+
+| Run | Mode (CPU Throttle) | Unique Frames | Dup Skipped | Largest Gap (Med / Min–Max) | Timestamp Mode | Processing Time | Toss Peak (ref `0.92s`) | Knees Straighten (ref `1.42s–1.50s`) | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Normal 1 | `1×` | **61 / 61** | 98 | **42 ms** (`42 / 42–42`) | `Media PTS` | `10,097 ms` | **`0.92s`** (`+0 ms`) | **`1.46s`** (≤1 frame) | PASS |
+| Normal 2 | `1×` | **61 / 61** | 98 | **42 ms** (`42 / 42–42`) | `Media PTS` | `10,593 ms` | **`0.92s`** (`+0 ms`) | **`1.46s`** (≤1 frame) | PASS |
+| Normal 3 | `1×` | **61 / 61** | 98 | **42 ms** (`42 / 42–42`) | `Media PTS` | `10,393 ms` | **`0.92s`** (`+0 ms`) | **`1.46s`** (≤1 frame) | PASS |
+| Slow 1 | `4×` | **61 / 61** | 98 | **42 ms** (`42 / 42–42`) | `Media PTS` | `21,026 ms` | **`0.92s`** (`+0 ms`) | **`1.46s`** (≤1 frame) | PASS |
+| Slow 2 | `4×` | **61 / 61** | 98 | **42 ms** (`42 / 42–42`) | `Media PTS` | `20,701 ms` | **`0.92s`** (`+0 ms`) | **`1.46s`** (≤1 frame) | PASS |
+| Slow 3 | `6×` | **61 / 61** | 98 | **42 ms** (`42 / 42–42`) | `Media PTS` | `27,462 ms` | **`0.92s`** (`+0 ms`) | **`1.46s`** (≤1 frame) | PASS |
+
+**Result:** **12 / 12 runs** decoded 100% of unique source frames with `0 ms` spread across normal and `4×`/`6×` throttled CPU runs and `0` JS/HTTP errors.
+
+---
+
+## 3. Automated Test & Build Results
 
 All checks ran cleanly on the final tree with the SHA-256 model checksum check untouched (`4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad`):
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Lint | `npm run lint` | **PASS** — 0 warnings, 0 errors (33 files) |
-| Unit & Regression Tests | `npm run test:run` | **PASS** — **56 / 56** tests across 7 suites (`serveTimingDetector` 23, `uiWorkflows` 11, `frameExtractor` 9, `filtering` 4, `videoLoader` 4, `geometry` 3, `poseEngine` 2) |
-| Production Build + Checksum | `npm run build` | **PASS** — `sync-assets.mjs` verified `pose_landmarker_full.task` SHA-256; `dist/samples/` bundles both `pro-serve-zarina-diyas-wimbledon.mp4` (287 KB) and retained regression clip `sample-serve-side-view.mp4` (231 KB) |
+| Lint | `npm run lint` | **PASS** — 0 warnings, 0 errors (36 files) |
+| Unit, Sync & UI Tests | `npm run test:run` | **PASS** — **63 / 63** tests across 8 suites (`serveTimingDetector` 23, `uiWorkflows` 14, `frameExtractor` 9, `comparisonSync` 4, `filtering` 4, `videoLoader` 4, `geometry` 3, `poseEngine` 2) |
+| Production Build + Checksum | `npm run build` | **PASS** — `sync-assets.mjs` verified `pose_landmarker_full.task` SHA-256; clean `tsc -b && vite build` |
+
+New Milestone 1.8 automated tests cover:
+- Constant time-shift synchronization at tossing hand and knees (verifying 1:1 rhythm with zero stretching)
+- Unequal clip lengths and trim windows (playing strictly the shared time overlap)
+- Missing user events (refusing to fabricate a comparison, disabling unavailable sync anchor, exposing inline manual marking)
+- Manual corrections (labeling user overrides `Manually marked` / `using your manual marker` and unlocking comparison)
+- Differing frame rates (60 fps vs 24 fps combined resolution floor flagging near-ties as too close to distinguish while detecting clear differences)
+- Review CTA presence (`Compare with Zarina Diyas` shown on user serves, hidden on Zarina Diyas's bundled demo itself) and shared speed/playback controls
 
 ---
 
-## 3. Repeatability Benchmark — Retained M1.6 Sample (`2.52s`, `25 fps`, 63 Source Frames)
+## 4. Live Comparison Demonstration (Public Cleared Clips — Desktop & Mobile)
 
-Tested in real Google Chrome against the production build on `http://localhost:4173` using the exact retained `public/samples/sample-serve-side-view.mp4` clip (blind visual reference: Toss **`1.52s`**, Knees **`1.84s`**, `+320 ms` delta; 0 HTTP errors across all 10 runs):
+Demonstrated end-to-end in real Chrome against `http://localhost:4173` by uploading `public/samples/sample-serve-side-view.mp4` (`Your serve`: toss `1.52s`, knees `1.84s`, `+0.32s`) through **Choose video** and comparing against `public/samples/pro-serve-zarina-diyas-wimbledon.mp4` (`Zarina Diyas`: toss `0.92s`, knees `1.46s`, `+0.54s`, analyzed live on-device in `10.2s`):
 
-### A. 5× Normal Chrome Runs (`1×` CPU)
-
-| Run | CPU Throttle | Unique Frames | Dup Skipped | Largest Gap (Med / Min–Max) | Timestamp Mode | Processing Time | Toss Peak (vs. `1.52s`) | Knees Straighten (vs. `1.84s`) | Status |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Normal 1 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `9,815 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Normal 2 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `9,631 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Normal 3 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `10,210 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Normal 4 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `9,658 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Normal 5 | `1×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `9,667 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-
-### B. 5× Deliberately Slowed Chrome Runs (`4×` and `6×` CDP CPU Throttling)
-
-| Run | CPU Throttle | Unique Frames | Dup Skipped | Largest Gap (Med / Min–Max) | Timestamp Mode | Processing Time | Toss Peak (vs. `1.52s`) | Knees Straighten (vs. `1.84s`) | Status |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Slow 1 | `4×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `22,729 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Slow 2 | `4×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `21,975 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Slow 3 | `4×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `22,469 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Slow 4 | `6×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `30,529 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-| Slow 5 | `6×` | **63 / 63** | 94 | **40 ms** (`40 / 40–40`) | `Media PTS` | `30,082 ms` | **`1.52s`** (`+0 ms`) | **`1.84s`** (`+0 ms`) | PASS |
-
-**Summary:** 10 / 10 runs decoded all `63 / 63` unique frames (`40 ms` max gap, zero dropped frames) and matched the independently marked reference (`1.52s` / `1.84s`) to **`+0 ms`** even under `6×` CPU throttling.
+- **Synchronized motion verified:** Both `<video>` elements played continuously (`uPaused: false`, `rPaused: false`) at identical playback rates (`0.5x`, `0.25x`, `1x`) maintaining constant time-shift `uTime - rTime ≈ 0.60s` across the `1.92s` shared overlap window.
+- **Sync at tossing hand (`0.00s`):** `Your serve` at `1.52s` aligned frame-for-frame with `Zarina Diyas` at `0.92s`.
+- **Sync at knees (`0.00s`):** `Your serve` at `1.84s` aligned frame-for-frame with `Zarina Diyas` at `1.46s`.
+- **Observed difference sentence (clickable):** *"After your tossing hand reached its highest point, your knees started straightening about 0.22 seconds sooner than in this example."* Clicking it jumped to the shared toss-to-knee sequence at `0.25x` slow motion.
+- **Grounded next step:** *"Record three more serves from this same angle and check whether the same timing repeats."* + *"A difference from one tour player on one serve is not a mistake—every server has their own rhythm."*
+- **Mobile viewport (`375×812`):** `overflowPx: 0`, `bothVideosAndControlsInViewport: true` (`Your serve` bottom `415px`, `Zarina Diyas` bottom `641px`, shared playback deck `649px–750px` inside `812px` viewport height).
+- **Continuous recordings (cleared open-license footage only):**
+  - **Desktop (`1280×800`, 2.02 MB H.264 MP4):** [`docs/recordings/m18-compare-desktop.mp4`](docs/recordings/m18-compare-desktop.mp4)
+  - **Mobile walkthrough (`375×812`, 732 KB H.264 MP4):** [`docs/recordings/m18-compare-mobile.mp4`](docs/recordings/m18-compare-mobile.mp4)
+- **Screenshots (`docs/screenshots/`):**
+  - `m18-desktop-compare-toss.png` (side-by-side toss peak sync `1.52s` vs `0.92s`)
+  - `m18-desktop-compare-knees.png` (side-by-side knee straightening sync `1.84s` vs `1.46s`)
+  - `m18-mobile-compare.png` (`375×812` stacked view showing both players + shared controls together)
+  - `m18-mobile-compare-insight.png` (mobile clickable difference sentence + grounded next step)
 
 ---
 
-## 4. Multi-FPS & Variable-Frame-Rate Chrome Checks
+## 5. Honest Limitations & What Remains Untested
 
-Tested in real Google Chrome against controlled `ffprobe`-verified clips served from `http://localhost:4173`:
-
-| Clip | Source Frames / Cadence | M1.6 Result | M1.7 Result (Unique / Dup Skipped) | Reported Spacing (Med / Min–Max) | Timestamp Mode | Processing Time |
-| --- | --- | --- | --- | --- | --- | --- |
-| `fps30.mp4` | 30 frames @ 30 fps (1.00s) | 29 / 30 | **30 / 30** (33 dup skipped) | `33 ms med (33–33)` | `Media PTS` | `2,910 ms` |
-| `fps60.mp4` | 48 frames @ 60 fps (0.80s) | 24 / 48 (50% skipped) | **48 / 48** (3 dup skipped) | `17 ms med (17–17)` | `Media PTS` | `3,386 ms` |
-| `vfr.webm` | 21 frames alternating 40/80 ms VFR (1.00s) | 21 / 21 | **21 / 21** (44 dup skipped) | `40 ms med (40–80)` | `Media PTS` | `2,875 ms` |
-| Physical phone clip (iOS/Android) | Not available on remote Linux VM | Untested | **Still untested** (see Section 7) | — | — | — |
+1. **No physical phone footage tested yet:** There is no real iPhone/Android phone recording available on this remote Linux VM, so real iOS Safari (`.MOV`/`.MP4`, 60/120 fps VFR, dual-`<video>` playback sync on iOS Safari) and Android Chrome have **not** been tested on physical mobile hardware yet. Use the local test procedure in Section 6 to test your own phone serve without uploading or committing private footage.
+2. **MediaPipe SDK initialization ping (`odml.pa.googleapis.com/v1/log`):** During Chrome network auditing after switching to `forceFreshInstance: true`, MediaPipe's `@mediapipe/tasks-vision` WASM runtime emitted an internal SDK init request to `https://odml.pa.googleapis.com/v1/log`. **Zero video bytes, frames, landmarks, or athlete data are ever sent** (all video decoding and pose inference stay 100% on-device and work offline when blocked), and Replay 360 itself makes zero external requests.
+3. **Dual-video iOS Safari quirk to watch for on physical phones:** Both `<video>` elements use `playsInline` and `muted` (which satisfies iOS Safari inline playback rules), plus a clear **Play comparison** fallback if autoplay is blocked. Real-device iOS Safari testing is still needed to verify dual-video rAF drift lock latency on iPhones.
+4. **Prior M1.6/M1.7 caveats still apply:** Semi-transparent net-mesh visibility overconfidence remains open; paused deterministic decoding takes ~10s normal / ~21–27s under `4×–6×` CPU throttling for a 2.5s clip; single-camera 2D landmarks only (no ball apex, racket contact, 3D reconstruction, or coaching prescriptions).
 
 ---
 
-## 5. Featured Pro Serve Demo Validation (`Zarina Diyas`, Wimbledon 2017)
+## 6. Local Phone-Testing Procedure (Keep Personal Video 100% Off GitHub)
 
-### Identity, Source & Redistribution Permission
-- **Player:** **Zarina Diyas** (former WTA World No. 31, 2017 Japan Women's Open WTA singles champion, 2× Wimbledon fourth-round player).
-- **Source:** [Wikimedia Commons `File:Zarina Diyas.webm`](https://commons.wikimedia.org/wiki/File:Zarina_Diyas.webm) — original court-level spectator footage filmed July 4, 2017 on Court 4 at The Championships, Wimbledon (`source={{own}}`, not broadcast television).
-- **Author:** John Lees Edmondson (`User:John Lees Edmondson`).
-- **License:** [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) — explicitly documented with ShareAlike and non-endorsement notice in [`public/samples/ATTRIBUTION.md`](public/samples/ATTRIBUTION.md).
+Run locally on your own computer to compare your own phone serve with Zarina Diyas without sending any video anywhere:
 
-### Live Chrome Runs (Before & After Landing-Rebound Fix)
+```bash
+git fetch origin
+git checkout review/m1-serve-timing
+git pull
+npm install
+npm run setup:assets
+npm run build
+npm run preview -- --host
+```
 
-| Run | Mode | Unique Frames | Spacing | Toss Peak (Visual `0.92s`) | Knees Straighten (Visual `1.42s–1.50s`) | Processing Time | Honest Outcome |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Initial pre-fix probe | `1×` CPU | 61 / 61 | `42 ms (42–42)` | `0.92s` (`+0 ms`) | **`2.29s` (FAILED — picked post-serve landing tuck)** | — | **Caught real bug:** deep `143°` landing tuck outscored the `45°` serve drive. Fixed in `detectSingleLegExtension` + permanent unit regression test added. |
-| Final Run 1 (Normal) | `1×` CPU | **61 / 61** (98 dup skipped) | `42 ms (42–42)` | **`0.92s`** (`+0 ms`) | **`1.46s`** (within 1 frame / `±42 ms`, `both` legs) | `15,591 ms` | **PASS** — 0 JS/HTTP errors, 0 external network requests. |
-| Final Run 2 (Slowed) | `4×` CPU | **61 / 61** (98 dup skipped) | `42 ms (42–42)` | **`0.92s`** (`+0 ms`) | **`1.46s`** (within 1 frame / `±42 ms`, `both` legs) | `23,960 ms` | **PASS** — exact millisecond match under `4×` CPU throttling. |
-
----
-
-## 6. Visual Evidence & Continuous Screen Recording (Cleared Footage Only)
-
-- **Continuous screen recording (H.264 MP4, 1.35 MB, 1280×800):** [`docs/recordings/m17-pro-serve-journey.mp4`](docs/recordings/m17-pro-serve-journey.mp4) — shows opening Replay 360, previewing Zarina Diyas's serve on the Start screen, clicking **`Watch Zarina Diyas serve`**, live on-device MediaPipe analysis, uninterrupted normal-speed (`1x`) serve replay, clicking **Tossing hand at its highest** (`0.92s`, slow-mo + lime highlight), clicking **Knees begin to straighten** (`1.46s`, slow-mo + cyan highlight), toggling **Hide highlight** / **Show highlight**, and **Replay both in slow motion**.
-- **Desktop & Mobile Screenshots (`docs/screenshots/`):**
-  - `m17-desktop-start.png` (`1280×800`, `0px` overflow — two-column above-the-fold layout with `Choose video` + `Record` left, `583×327` playable Wimbledon video + `Watch Zarina Diyas serve` right)
-  - `m17-mobile-start.png` (`375×812`, `0px` overflow — `Choose video` at top, full-width `345×193` playable video + `Watch Zarina Diyas serve` cleanly stacked below)
-  - `m17-diyas-toss.png` (`0.92s`, `Sample 23/61`, lime wrist trajectory & marker aligned on tossing wrist)
-  - `m17-diyas-knees.png` (`1.46s`, `Sample 36/61`, cyan `KNEE 120°` angle aligned cleanly on leg, clear of face)
+1. Open the local network URL printed in your terminal on your computer or phone (same local Wi-Fi).
+2. Keep your personal serve recording outside this repository (or inside `.gitignore`'d `local-test-videos/` — **never** run `git add` on personal videos).
+3. Tap **Choose video**, trim to one serve, choose your racket hand, and tap **Analyze serve**.
+4. Inspect your own serve first, then tap **Compare with Zarina Diyas** to watch both serves move continuously in sync at tossing hand and knees, test `1x` / `0.5x` / `0.25x`, tap the difference sentence to replay the sequence, and test manual marking if a moment couldn't be verified automatically.
 
 ---
 
-## 7. Known Limitations & What Remains Untested
+## 7. Questions for Independent Review (ChatGPT)
 
-1. **Physical phone recordings & mobile Safari:** Real iPhone (iOS Safari `.MOV`/`.MP4`, native camera capture, 60/120 fps VFR) and physical Android Chrome have not been tested on real mobile hardware yet. On browsers where paused-seek `requestVideoFrameCallback` does not fire, the decoder falls back to luma-deduplicated seeking (`approximate_seek`) and `decoupled_rvfc` fallback, which should be verified on real iOS Safari.
-2. **Processing time trade-off:** Prioritizing zero dropped frames via paused stepping (`paused_seek_pts`) takes ~9.6–15.6s on normal desktop CPU and ~22–30.5s under `4×–6×` throttling for a 2.5s clip. Users can cancel at any time, and future optimization (e.g., Web Worker / WebCodecs) can speed this up without sacrificing frame coverage.
-3. **Semi-transparent occlusions (net mesh / fences):** Documented in M1.6 (`Difficult Clip 3a`): MediaPipe can still emit high landmark visibility scores through a translucent tennis net mesh, so visibility gating alone cannot guarantee rejection of net-occluded legs.
-4. **General accuracy not yet proven across diverse players/angles:** Both bundled clips (`Zarina Diyas` and `Dardo 86 7`) are side/angled views with clear backgrounds; thresholds remain uncalibrated across diverse court lighting, loose clothing, left-handed servers, and real phone footage.
-5. **Scope boundaries preserved:** Single-camera 2D landmarks only — no ball apex, racket contact, 3D reconstruction, technique scores, accounts, dashboards, coaching drills, or additional sports.
-
----
-
-## 8. Questions for Independent Review (ChatGPT)
-
-1. Does `extractFramesViaPausedSeek` + `evaluateExtractionCoverage` + `extractFramesViaDecoupledRVFC` in `src/video/frameExtractor.ts` cleanly handle browsers where `requestVideoFrameCallback` is missing or fires late on paused seeks without silently returning incomplete or mismatched observations?
-2. Is `selectSynchronizedFrame` (`min(90 ms, max(55 ms, 1.5 × medianIntervalMs))`) in `src/visualization/overlayRenderer.ts` strict enough to suppress stale highlights on sparse/VFR clips while remaining smooth during `0.25x` slow-motion playback on 24–30 fps clips?
-3. Does the landing-tuck scoring fix in `detectSingleLegExtension` (`src/analysis/serveTimingDetector.ts`, capping `extensionRange` contribution at `65°` and prioritizing `[-0.65s, +1.15s]` around toss peak) introduce any risk of missing legitimate serve drives for players with unusually delayed leg drives?
-4. Do `public/samples/ATTRIBUTION.md`, `StartScreen.tsx`, and `ReviewScreen.tsx` properly satisfy CC BY-SA 4.0 attribution/ShareAlike requirements and non-endorsement standards for `pro-serve-zarina-diyas-wimbledon.mp4`?
+1. Does `computeComparisonSyncPlan` / `mapRelativeToClipTimes` in `src/analysis/comparisonSync.ts` guarantee pure constant time-shift alignment (zero time-stretching) and strict shared-overlap clamping across unequal trim windows, inverted timing orders, and missing events?
+2. Is `computeComparisonResolutionThresholdMs` (`max(50, round((userFrameMs + refFrameMs) * 0.85))`) appropriately conservative for differing frame rates (e.g., 60 fps vs 24 fps, or 15 fps vs 24 fps)?
+3. In `CompareScreen.tsx`, does the rAF drift guard (`|rEl.currentTime - clampedRefTime| > 0.055`) keep dual continuous playback smooth across `1x`, `0.5x`, and `0.25x`, and are there any edge cases when switching anchors or manually marking a missing event mid-playback?
+4. Does `pipeline.ts` (`forceFreshInstance: true`) cleanly resolve cross-clip temporal state leakage without introducing memory leaks across repeated comparisons in the same tab?

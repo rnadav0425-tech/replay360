@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { runServeAnalysisPipeline } from './analysis/pipeline';
 import { applyUserEventOverride } from './analysis/serveTimingDetector';
+import { CompareScreen } from './components/CompareScreen';
 import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
 import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
@@ -46,16 +47,33 @@ export function App() {
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
+  // On-device analyzed reference serve (Zarina Diyas) cached in memory for the current tab session
+  const [referenceComparison, setReferenceComparison] = useState<{
+    video: VideoMetadata;
+    analysis: ServeTimingAnalysis;
+  } | null>(null);
+  const [isPreparingComparison, setIsPreparingComparison] = useState(false);
+  const [comparisonProgressText, setComparisonProgressText] = useState<string | null>(null);
+  const [comparisonError, setComparisonError] = useState<string | null>(null);
+
   const abortControllerRef = useRef<AbortController | null>(null);
+  const compareAbortRef = useRef<AbortController | null>(null);
   const currentObjectUrlRef = useRef<string | null>(null);
+  const refObjectUrlRef = useRef<string | null>(null);
   // Monotonic run guard preventing stale async results or rapid re-runs from leaking across sessions
   const activeRunIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [screen]);
 
   useEffect(() => {
     return () => {
       activeRunIdRef.current += 1;
       abortControllerRef.current?.abort();
+      compareAbortRef.current?.abort();
       releaseVideoObjectUrl(currentObjectUrlRef.current);
+      releaseVideoObjectUrl(refObjectUrlRef.current);
     };
   }, []);
 
@@ -63,6 +81,8 @@ export function App() {
     activeRunIdRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
     releaseVideoObjectUrl(currentObjectUrlRef.current);
     currentObjectUrlRef.current = null;
     setVideo(null);
@@ -73,6 +93,9 @@ export function App() {
     setProgress(null);
     setAnalysisError(null);
     setUploadError(null);
+    setIsPreparingComparison(false);
+    setComparisonProgressText(null);
+    setComparisonError(null);
     setIsLoadingSample(false);
     setStartGuideOpen(openGuide);
     setScreen('start');
@@ -303,6 +326,99 @@ export function App() {
     [video],
   );
 
+  const handleCancelComparison = useCallback(() => {
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
+    setIsPreparingComparison(false);
+    setComparisonProgressText(null);
+  }, []);
+
+  const handleCompareWithPro = useCallback(async () => {
+    if (!video || !analysis || video.isBundledSample) return;
+
+    // If Zarina Diyas was already analyzed on-device in this tab session, jump straight to Compare
+    if (referenceComparison) {
+      setComparisonError(null);
+      setScreen('compare');
+      return;
+    }
+
+    const sessionRunId = activeRunIdRef.current;
+    compareAbortRef.current?.abort();
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
+
+    setIsPreparingComparison(true);
+    setComparisonError(null);
+    setComparisonProgressText(`Analyzing ${FEATURED_PLAYER_NAME}’ serve on your device...`);
+
+    try {
+      const response = await fetch(SAMPLE_SERVE_URL, { signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`Could not load ${FEATURED_PLAYER_NAME}’ serve (HTTP ${response.status}).`);
+      }
+      const blob = await response.blob();
+      const refFile = new File([blob], 'pro-serve-zarina-diyas-wimbledon.mp4', {
+        type: blob.type || 'video/mp4',
+      });
+
+      const baseMeta = await loadLocalVideoMetadata(refFile);
+      if (controller.signal.aborted || activeRunIdRef.current !== sessionRunId) {
+        releaseVideoObjectUrl(baseMeta.objectUrl);
+        return;
+      }
+
+      const refMeta: VideoMetadata = {
+        ...baseMeta,
+        isBundledSample: true,
+        samplePlayerName: FEATURED_PLAYER_NAME,
+        sampleAttribution: SAMPLE_SERVE_ATTRIBUTION,
+      };
+      const refTrim: TrimWindow = { startSec: 0, endSec: refMeta.durationSec };
+
+      const refResult = await runServeAnalysisPipeline({
+        video: refMeta,
+        trimWindow: refTrim,
+        dominantHand: 'right',
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (!controller.signal.aborted && activeRunIdRef.current === sessionRunId) {
+            setComparisonProgressText(
+              p.currentFrame > 0
+                ? `Analyzing ${FEATURED_PLAYER_NAME}’ serve (${p.currentFrame} frames)...`
+                : p.message,
+            );
+          }
+        },
+      });
+
+      if (controller.signal.aborted || activeRunIdRef.current !== sessionRunId) {
+        releaseVideoObjectUrl(refMeta.objectUrl);
+        return;
+      }
+
+      releaseVideoObjectUrl(refObjectUrlRef.current);
+      refObjectUrlRef.current = refMeta.objectUrl;
+      setReferenceComparison({ video: refMeta, analysis: refResult });
+      setScreen('compare');
+    } catch (err) {
+      if (controller.signal.aborted || activeRunIdRef.current !== sessionRunId) return;
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Could not prepare ${FEATURED_PLAYER_NAME}’ serve for comparison.`;
+      setComparisonError(msg);
+    } finally {
+      if (compareAbortRef.current === controller) {
+        compareAbortRef.current = null;
+      }
+      if (activeRunIdRef.current === sessionRunId) {
+        setIsPreparingComparison(false);
+        setComparisonProgressText(null);
+      }
+    }
+  }, [video, analysis, referenceComparison]);
+
   const handleNavigate = useCallback(
     (nextScreen: AppScreen) => {
       if (isAnalyzing && nextScreen !== 'setup') {
@@ -311,15 +427,26 @@ export function App() {
         abortControllerRef.current = null;
         setIsAnalyzing(false);
       }
+      if (isPreparingComparison && nextScreen !== 'review') {
+        compareAbortRef.current?.abort();
+        compareAbortRef.current = null;
+        setIsPreparingComparison(false);
+        setComparisonProgressText(null);
+      }
 
       if (nextScreen === 'review' && !analysis) return;
+      if (nextScreen === 'compare' && (!analysis || !video || !referenceComparison)) return;
       if (nextScreen === 'setup' && !video) {
         setScreen('start');
         return;
       }
       setScreen(nextScreen);
     },
-    [analysis, video, isAnalyzing],
+    [analysis, video, referenceComparison, isAnalyzing, isPreparingComparison],
+  );
+
+  const hasComparisonReady = Boolean(
+    video && !video.isBundledSample && analysis && referenceComparison,
   );
 
   return (
@@ -328,6 +455,7 @@ export function App() {
         currentScreen={screen}
         hasVideo={Boolean(video)}
         hasAnalysis={Boolean(analysis)}
+        hasComparison={hasComparisonReady}
         onNavigate={handleNavigate}
       />
 
@@ -367,6 +495,11 @@ export function App() {
           analysis={analysis}
           blindValidationInitial={Boolean(athleteContext.blindValidationMode)}
           onOverrideEvent={handleOverrideEvent}
+          onCompareWithPro={video.isBundledSample ? undefined : handleCompareWithPro}
+          isPreparingComparison={isPreparingComparison}
+          comparisonProgressText={comparisonProgressText}
+          comparisonError={comparisonError}
+          onCancelComparison={handleCancelComparison}
           onRetryAnalysis={() => {
             setScreen('setup');
             void handleStartAnalysis();
@@ -377,6 +510,18 @@ export function App() {
             setScreen('start');
           }}
           onNewVideo={() => clearCurrentSession(false)}
+        />
+      )}
+
+      {screen === 'compare' && video && analysis && referenceComparison && (
+        <CompareScreen
+          userVideo={video}
+          userAnalysis={analysis}
+          referenceVideo={referenceComparison.video}
+          referenceAnalysis={referenceComparison.analysis}
+          referencePlayerName={FEATURED_PLAYER_NAME}
+          onOverrideUserEvent={handleOverrideEvent}
+          onBackToReview={() => setScreen('review')}
         />
       )}
 

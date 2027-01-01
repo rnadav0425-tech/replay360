@@ -2,6 +2,20 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.5.0-m1.8] — Milestone 1.8: Synchronized Serve Comparison With Zarina Diyas (Pending Founder Approval)
+
+### Added
+- **Pure Time-Shift Comparison Engine (`src/analysis/comparisonSync.ts`):** Aligns an athlete's serve and Zarina Diyas's serve via constant time shift at **Sync at tossing hand** or **Sync at knees** without ever stretching playback speed, plays strictly the shared time overlap across unequal clip lengths, accounts for differing frame rates via combined resolution thresholding, generates one clickable plain-English difference sentence + one grounded next step, and refuses to invent comparisons when an event is missing.
+- **Dedicated Side-by-Side / Stacked Comparison Screen (`src/components/CompareScreen.tsx`, `src/components/ReviewScreen.tsx`, `src/App.tsx`, `src/components/TopNav.tsx`):** Added one prominent **Compare with Zarina Diyas** button on user serve reviews (hidden on Zarina Diyas's own demo), running Zarina Diyas through the live on-device MediaPipe pipeline. Displays **`Your serve`** and **`Zarina Diyas`** moving continuously side by side on desktop and stacked cleanly on mobile (`375×812`, both players + shared controls visible, `0px` overflow) with shared Play/Pause, scrubber with `Sync`/`You`/`Pro` markers, `1x` / `0.5x` / `0.25x`, sync anchor toggle, optional toggleable highlights (`selectSynchronizedFrame`), clickable difference sentence replaying the supporting sequence in slow motion, and inline manual marking labeled **`Manually marked`**.
+- **Pre-Comparison 12× Browser Repeatability Audit & Desktop/Mobile Recordings:** Independently reran both bundled clips on the production build (3× normal + 3× slowed each, including the original 63-frame clip through **Choose video**): 12/12 runs decoded 100% of unique frames with `0 ms` timestamp spread. Added continuous cleared comparison recordings (`docs/recordings/m18-compare-desktop.mp4`, `docs/recordings/m18-compare-mobile.mp4`) and desktop/mobile screenshots.
+- **7 New Automated Tests (`63 / 63` passing):** Added `tests/comparisonSync.test.ts` (4 suites covering pure time-shift sync, unequal clip lengths, missing events + manual corrections, and differing frame rates) and 3 UI workflow tests in `tests/uiWorkflows.test.tsx`.
+
+### Fixed
+- **Cross-Clip Tracker Determinism (`src/analysis/pipeline.ts`):** Passed `forceFreshInstance: true` per clip so sequential analyses in the same tab (such as user serve followed by Zarina Diyas comparison) never inherit prior MediaPipe `VIDEO`-mode temporal smoothing (`0.92s` / `1.46s` identically every time).
+- **Mobile Navigation & Screen Scroll Reset (`src/App.tsx`, `src/styles/theme.css`):** Reset scroll position to top on screen transitions so mobile Compare opens with both videos and shared controls immediately visible, and tightened mobile nav tab spacing for `375px` viewports.
+
+---
+
 ## [0.4.0-m1.7] — Milestone 1.7: Device-Independent Repeatability & Verified Pro Serve Demo (Pending Founder Approval)
 
 ### Fixed (Priority #1 — Repeatability on Slow Devices)

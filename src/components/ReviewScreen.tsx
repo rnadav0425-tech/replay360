@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Columns2,
   Copy,
   Crosshair,
   Eye,
@@ -41,6 +42,11 @@ interface ReviewScreenProps {
   analysis: ServeTimingAnalysis;
   blindValidationInitial?: boolean;
   onOverrideEvent: (target: 'toss_peak' | 'leg_extension', timestampSec: number | null) => void;
+  onCompareWithPro?: () => void;
+  isPreparingComparison?: boolean;
+  comparisonProgressText?: string | null;
+  comparisonError?: string | null;
+  onCancelComparison?: () => void;
   onRetryAnalysis?: () => void;
   onRetrim: () => void;
   onShowFilmingGuide: () => void;
@@ -58,6 +64,11 @@ export function ReviewScreen({
   analysis,
   blindValidationInitial = false,
   onOverrideEvent,
+  onCompareWithPro,
+  isPreparingComparison = false,
+  comparisonProgressText = null,
+  comparisonError = null,
+  onCancelComparison,
   onRetryAnalysis,
   onRetrim,
   onShowFilmingGuide,
@@ -423,6 +434,49 @@ export function ReviewScreen({
                     <Repeat size={15} />
                     <span>Replay both in slow motion</span>
                   </button>
+                )}
+
+                {!video.isBundledSample && onCompareWithPro && (
+                  <div className="compare-cta-stack">
+                    <button
+                      id="btn-compare-with-pro"
+                      type="button"
+                      className="btn btn-secondary-lime"
+                      style={{ width: '100%' }}
+                      disabled={isPreparingComparison}
+                      onClick={onCompareWithPro}
+                    >
+                      <Columns2 size={15} />
+                      <span>
+                        {isPreparingComparison
+                          ? 'Preparing Zarina Diyas comparison...'
+                          : 'Compare with Zarina Diyas'}
+                      </span>
+                    </button>
+
+                    {isPreparingComparison && comparisonProgressText && (
+                      <div className="compare-prep-row" role="status" aria-live="polite">
+                        <span>{comparisonProgressText}</span>
+                        {onCancelComparison && (
+                          <button
+                            id="btn-cancel-compare-prep"
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={onCancelComparison}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {comparisonError && (
+                      <div className="alert-box alert-box-error" role="alert">
+                        <AlertCircle size={15} />
+                        <span>{comparisonError}</span>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {video.sampleAttribution && (

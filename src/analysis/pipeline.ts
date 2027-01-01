@@ -46,7 +46,12 @@ export async function runServeAnalysisPipeline(
     message: 'Loading pose model on your device...',
   });
 
-  let poseEngine: PoseEngineInstance = await createPoseEngine(poseConfig);
+  // Always start each video analysis with a fresh MediaPipe temporal tracker so sequential clips
+  // in the same tab (e.g. user serve followed by Zarina Diyas comparison) stay 100% deterministic.
+  let poseEngine: PoseEngineInstance = await createPoseEngine({
+    ...poseConfig,
+    forceFreshInstance: true,
+  });
   const observations: RawPoseObservation[] = [];
   let savedPreviousAttempt: RawPoseObservation[] | null = null;
 

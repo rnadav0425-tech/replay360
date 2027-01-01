@@ -1,4 +1,4 @@
-import { Film, PlayCircle, ShieldCheck } from 'lucide-react';
+import { Columns2, Film, PlayCircle, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import type { AppScreen } from '../types/analysis';
 
@@ -6,6 +6,7 @@ interface TopNavProps {
   currentScreen: AppScreen;
   hasVideo: boolean;
   hasAnalysis: boolean;
+  hasComparison?: boolean;
   onNavigate: (screen: AppScreen) => void;
 }
 
@@ -13,6 +14,7 @@ export function TopNav({
   currentScreen,
   hasVideo,
   hasAnalysis,
+  hasComparison = false,
   onNavigate,
 }: TopNavProps) {
   return (
@@ -63,6 +65,19 @@ export function TopNav({
               <PlayCircle size={14} />
               <span>Review</span>
               <span className="nav-tab-dot" aria-hidden="true" />
+            </button>
+          )}
+
+          {hasComparison && (
+            <button
+              id="nav-tab-compare"
+              type="button"
+              className="nav-tab"
+              data-active={currentScreen === 'compare'}
+              onClick={() => onNavigate('compare')}
+            >
+              <Columns2 size={14} />
+              <span>Compare</span>
             </button>
           )}
 

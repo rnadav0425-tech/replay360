@@ -6,12 +6,12 @@ Replay 360 runs pose tracking directly inside your browser using self-hosted Med
 
 ---
 
-## Current Milestone: Watch Alexander Zverev’s First Serve (Viewing Demo + Independent Serve B Compare)
+## Current Milestone: Playable & Replayable Zverev First-Serve Demo (Official YouTube IFrame API + Private Dev Marker)
 
-- **Replay-Tool Start Screen & On-Demand Zverev Viewing Demo:** Open the home screen and tap **Analyze my serve** (local, private on-device analysis) or **Watch Zverev’s first serve** beside it on desktop / directly beneath on mobile. Tapping Watch opens a single-player viewing-only official YouTube embed (`TennisUnleashed`, Cincinnati 2014 slow motion, `FxLdbzwcbDQ` — loaded only on demand, never downloaded or rehosted, with source credit, slow-motion notice, replay, unavailable-video fallback, and direct **Analyze my serve** handoff). Exact first-serve jump timestamps remain unverified (`null`) until visually confirmed outside YouTube’s remote bot gate.
+- **Official YouTube IFrame Player API Viewing Demo:** Open the home screen and tap **Analyze my serve** (local, private on-device analysis) or **Watch Zverev’s serve footage** (upgrades automatically to **Watch Zverev’s first serve** once the founder locks in verified first-serve timestamps). Loads `https://www.youtube.com/iframe_api` strictly on demand (`0` YouTube requests on Home), tracks explicit player readiness/playback/error states, confirms real clock advancement, enforces bounded replay + moment-jump end times via `loadVideoById` + independent clock checks, handles blocked autoplay and errors cleanly, and supports optional native `<video playsInline>` playback.
+- **Private Dev-Only “Mark this serve” Tool (`localhost` / `DEV` only):** Open `http://localhost:4173/?markServe=1` (or `http://localhost:5173/?markServe=1`) to play the TennisUnleashed clip with normal controls, mark first-serve start/end and two visible moments, preview the bounded selection, test it in Replay 360, and copy the configuration JSON in one click.
 - **Independent Serve A vs Serve B Comparison:** From Review, tap **Compare with another serve** (or **Replace video** on Compare) to open **Prepare Serve B for comparison** with its own trim window, its own **Right-handed / Left-handed** selector, and safe **Cancel** preserving Serve A. Compares **Your serve** vs **Serve B** with pure time-shift alignment at **Highest point of the tossing hand** or **Knees begin to straighten**, dynamically updated **What to look for**, staggered timeline ticks (`Sync 0s`, `You`, `B`), and inline manual corrections.
-- **Credible Measured Observations:** Presents the measured single-serve observation first, a **Show me** (`0.25x`) slow-motion replay, a clearly labeled **Suggested practice experiment (not a diagnosed mistake)** without arbitrary millisecond cutoffs, and multi-recording comparison guidance to check repeatability.
-- **Device-Independent Frame Decoding & On-Device Privacy:** Paused deterministic stepping (`paused_seek_pts`), self-hosted `@fontsource` Latin `.woff2` fonts, self-hosted MediaPipe WASM runtime, and SHA-256 verified `pose_landmarker_full.task`. Verified synchronized pro comparison (`ACTIVE_VERIFIED_REFERENCE`) remains wired and hidden until an authorized normal-speed Zverev first-serve `.mp4` is supplied.
+- **Credible Measured Observations & On-Device Privacy:** Presents the measured single-serve observation first, a **Show me** (`0.25x`) slow-motion replay, a clearly labeled **Suggested practice experiment (not a diagnosed mistake)**, self-hosted `@fontsource` Latin `.woff2` fonts, self-hosted MediaPipe WASM runtime, and SHA-256 verified `pose_landmarker_full.task`.
 
 ---
 
@@ -37,16 +37,16 @@ npm run build && npm run preview
 
 ### Testing, Linting & Export
 ```bash
-npm run test:run         # Run all 77 Vitest unit, integration, synchronization, hygiene, and UI tests
+npm run test:run         # Run all 87 Vitest unit, integration, player, sync, hygiene, and UI tests
 npm run lint             # Run oxlint across src/, tests/, scripts/
 npm run build            # Verify assets (prebuild), TypeScript check, and Vite production bundle
 npm run export:sanitized # Build an archive from an explicit allowlist of source & doc paths
 ```
 
-### QA Failure-Mode Flag
-To verify explicit pose-model failure handling without fake fallback data:
-```
-http://localhost:5173/?simulateModelError=1
+### Local QA & Dev-Only Routes
+```bash
+http://localhost:4173/?markServe=1           # Private dev-only "Mark this serve" timestamp tool (localhost/DEV only)
+http://localhost:5173/?simulateModelError=1  # Verify explicit pose-model failure handling
 ```
 
 ---

@@ -129,9 +129,9 @@ import { ZVEREV_VIEWING_DEMO } from '../src/analysis/viewingDemoConfig';
 import { WatchZverevScreen } from '../src/components/WatchZverevScreen';
 
 describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () => {
-  it('StartScreen places Watch Zverev’s first serve alongside Analyze my serve without loading any YouTube iframe upfront or showing old players', () => {
+  it('StartScreen places honest Zverev footage CTA alongside Analyze my serve without loading any YouTube player upfront or showing old players', () => {
     const onOpenDemo = vi.fn();
-    render(
+    const { rerender } = render(
       <StartScreen
         isLoadingVideo={false}
         errorMessage={null}
@@ -143,8 +143,10 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     );
 
     expect(screen.getByRole('button', { name: /Analyze my serve/i })).toBeInTheDocument();
-    const watchBtn = screen.getByRole('button', { name: /Watch Zverev’s first serve/i });
+    // While verifiedSegment is null, CTA honestly says "Watch Zverev’s serve footage"
+    const watchBtn = screen.getByRole('button', { name: /Watch Zverev’s serve footage/i });
     expect(watchBtn).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Watch Zverev’s first serve/i })).toBeNull();
     expect(screen.getByRole('button', { name: /Record on this device/i })).toBeInTheDocument();
     // External YouTube player must NOT load until visitor taps Watch
     expect(document.querySelector('iframe')).toBeNull();
@@ -153,42 +155,76 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
 
     fireEvent.click(watchBtn);
     expect(onOpenDemo).toHaveBeenCalledTimes(1);
+
+    // Once verifiedSegment IS confirmed, CTA upgrades cleanly to "Watch Zverev’s first serve"
+    rerender(
+      <StartScreen
+        isLoadingVideo={false}
+        errorMessage={null}
+        viewingDemo={{
+          ...ZVEREV_VIEWING_DEMO,
+          verifiedSegment: {
+            startSec: 4,
+            endSec: 18,
+            prompts: [],
+          },
+        }}
+        onSelectFile={vi.fn()}
+        onOpenViewingDemo={onOpenDemo}
+        onDismissError={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: /Watch Zverev’s first serve/i })).toBeInTheDocument();
   });
 
-  it('WatchZverevScreen loads official YouTube embed on demand with source credit, slow-motion label, honest unverified notice, replay, and unavailable fallback', () => {
+  it('WatchZverevScreen initializes official YouTube IFrame API on demand, keeps clean public copy, and preserves Analyze my serve', () => {
     const onSelectOwnFile = vi.fn();
     const onBackHome = vi.fn();
+    const receivedOptions: Array<{
+      videoId: string;
+      playerVars?: Record<string, string | number>;
+    }> = [];
+
+    const mockFactory = (_el: HTMLElement, opts: import('../src/video/youtubeIframeApi').YTPlayerCreateOptions) => {
+      receivedOptions.push({ videoId: opts.videoId, playerVars: opts.playerVars });
+      const instance: import('../src/video/youtubeIframeApi').YTPlayerInstance = {
+        playVideo: vi.fn(),
+        pauseVideo: vi.fn(),
+        seekTo: vi.fn(),
+        loadVideoById: vi.fn(),
+        cueVideoById: vi.fn(),
+        getCurrentTime: () => 0,
+        getDuration: () => 90,
+        getPlayerState: () => 5,
+        destroy: vi.fn(),
+      };
+      opts.events?.onReady?.({ target: instance });
+      return instance;
+    };
 
     const { unmount } = render(
       <WatchZverevScreen
         clip={ZVEREV_VIEWING_DEMO}
+        playerFactory={mockFactory}
         onSelectOwnFile={onSelectOwnFile}
         onBackHome={onBackHome}
       />,
     );
 
-    const iframe = document.getElementById('zverev-youtube-iframe') as HTMLIFrameElement;
-    expect(iframe).toBeInTheDocument();
-    expect(iframe.src).toContain('https://www.youtube-nocookie.com/embed/FxLdbzwcbDQ');
-    expect(iframe.src).toContain('playsinline=1');
-    // Must NOT invent start/end query params when verifiedSegment is null
-    expect(iframe.src).not.toContain('start=');
+    expect(receivedOptions[0].videoId).toBe('FxLdbzwcbDQ');
+    expect(receivedOptions[0].playerVars?.playsinline).toBe(1);
+    // Must NOT invent start/end params when verifiedSegment is null
+    expect(receivedOptions[0].playerVars?.start).toBeUndefined();
+    expect(receivedOptions[0].playerVars?.end).toBeUndefined();
     expect(screen.getAllByText(/Slow motion/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText(/TennisUnleashed/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Not an endorsement/i)).toBeInTheDocument();
-    expect(document.getElementById('watch-demo-unverified-notice')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Watch on YouTube/i })).toHaveAttribute(
-      'href',
-      'https://www.youtube.com/watch?v=FxLdbzwcbDQ',
-    );
-
-    // Unavailable-video fallback shows clean fallback + Watch on YouTube link
-    fireEvent.click(document.getElementById('btn-demo-report-unavailable')!);
-    expect(document.getElementById('watch-demo-fallback-card')).toBeInTheDocument();
-    expect(document.getElementById('link-fallback-watch-youtube')).toHaveAttribute(
-      'href',
-      'https://www.youtube.com/watch?v=FxLdbzwcbDQ',
-    );
+    expect(document.getElementById('watch-demo-multistroke-note')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Replay first serve/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /Restart video/i })).toBeInTheDocument();
+    // No internal engineering jargon in public UI
+    expect(document.body.textContent).not.toMatch(/bot check/i);
+    expect(document.body.textContent).not.toMatch(/not locked in/i);
 
     // Analyze my serve remains available from the demo
     const ownFile = new File(['x'], 'my-serve.mp4', { type: 'video/mp4' });
@@ -222,6 +258,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
             ],
           },
         }}
+        playerFactory={mockFactory}
         onSelectOwnFile={vi.fn()}
         onBackHome={vi.fn()}
       />,

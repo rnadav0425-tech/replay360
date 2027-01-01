@@ -2,6 +2,20 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.9.0-m2.2] — Milestone: Playable & Replayable Zverev First-Serve Player (Official YouTube IFrame API + Private Mark-Serve Dev Tool — Pending Founder Confirmation)
+
+### Added
+- **Official YouTube IFrame Player API Engine (`src/video/youtubeIframeApi.ts`, `src/components/WatchZverevScreen.tsx`):** Replaced fire-and-forget `postMessage` iframe calls with the official `https://www.youtube.com/iframe_api` player lifecycle tracking explicit states (`loading`, `ready`, `playing`, `paused`, `ended`, `needs_tap`, `unavailable`). Disables Replay and moment controls until `onReady`, verifies real playback via BOTH `PLAYING` state and an advancing `getCurrentTime()` clock, surfaces a clear Play button on blocked autoplay (`needs_tap`) instead of spinning, and automatically transitions to a clean recovery card (`Try again`, `Watch on YouTube`, `Analyze my serve`) on `onError`, init timeout, or stalled clock—without waiting for a manual report click.
+- **Deterministic Bounded Replay & Native Video Support (`src/components/WatchZverevScreen.tsx`, `src/analysis/viewingDemoConfig.ts`):** Uses `player.loadVideoById({ videoId, startSeconds, endSeconds })` on replay and moment jumps paired with independent `getCurrentTime()` polling (`>= endSec - 0.05` → `pauseVideo()` + `ended`) and a seek-reset guard so repeated replays and moment jumps never drop `endSeconds` or bleed into the next stroke. Also supports optional `nativeVideoUrl` inline `<video playsInline controls>` playback when an authorized clip is supplied.
+- **Private Development-Only “Mark this serve” Tool (`src/components/MarkServeDevTool.tsx`, `src/App.tsx`):** Added a localhost/DEV-only route (`/?markServe=1` or `#mark-serve`, hidden from public navigation) allowing the founder to play the TennisUnleashed source with normal controls in their own browser, mark first-serve start/end and two optional moments, preview just the bounded selection, test it live in Replay 360, and copy the resulting JSON configuration with one click.
+- **10 New Player & Dev-Tool Tests (`87 / 87` passing):** Added `tests/watchZverevPlayer.test.tsx` testing early clicks before readiness, init timeout, real `onError`, blocked autoplay (`needs_tap`), stalled playback, `Try again` recovery, 3 consecutive bounded replays (including after `ended`), both moment jumps + stop boundary, native `<video>` mode, and `MarkServeDevTool`.
+
+### Changed & Fixed
+- **Honest Public Copy (Zero Engineering Jargon):** Removed internal bot-check and unlocked-timestamp notices from public UI. Until `verifiedSegment` is visually confirmed, the homepage button honestly reads **`Watch Zverev’s serve footage`**, explains that the TennisUnleashed clip includes several strokes, and offers **`Restart video`** rather than advertising an unverified `"Replay first serve"`.
+- **Clean Fallback Teardown & `100%` IFrame Sizing (`src/components/WatchZverevScreen.tsx`, `src/styles/theme.css`):** Explicitly destroys and clears the YouTube host node on `onError` with distinct React keys so a failed YouTube iframe never lingers above the fallback card, and passes `width: '100%'` / `height: '100%'` cleanly.
+
+---
+
 ## [0.8.0-m2.1] — Milestone: Watch Alexander Zverev’s First Serve (Viewing Demo Wired; Timestamps Pending Non-Bot Browser Verification — Pending Founder Approval)
 
 ### Added

@@ -6,8 +6,15 @@ import {
   type VerifiedReferenceDescriptor,
 } from './analysis/precomputedDemo';
 import { applyUserEventOverride } from './analysis/serveTimingDetector';
-import { ZVEREV_VIEWING_DEMO, type ViewingDemoClip } from './analysis/viewingDemoConfig';
+import {
+  isLocalMarkServeAllowed,
+  isMarkServeRouteRequested,
+  ZVEREV_VIEWING_DEMO,
+  type VerifiedViewingSegment,
+  type ViewingDemoClip,
+} from './analysis/viewingDemoConfig';
 import { CompareScreen } from './components/CompareScreen';
+import { MarkServeDevTool } from './components/MarkServeDevTool';
 import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
 import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
@@ -51,6 +58,16 @@ export function App({
 }: AppProps = {}) {
   const verifiedReference =
     verifiedReferenceOverride !== undefined ? verifiedReferenceOverride : ACTIVE_VERIFIED_REFERENCE;
+
+  const [markServeMode, setMarkServeMode] = useState<boolean>(
+    () => isLocalMarkServeAllowed() && isMarkServeRouteRequested(),
+  );
+  const [sessionVerifiedSegment, setSessionVerifiedSegment] =
+    useState<VerifiedViewingSegment | null>(null);
+
+  const activeViewingDemo: ViewingDemoClip = sessionVerifiedSegment
+    ? { ...viewingDemoOverride, verifiedSegment: sessionVerifiedSegment }
+    : viewingDemoOverride;
 
   const [screen, setScreen] = useState<AppScreen>('start');
   const [startGuideOpen, setStartGuideOpen] = useState(false);
@@ -685,25 +702,42 @@ export function App({
         onNavigate={handleNavigate}
       />
 
-      {screen === 'start' && (
-        <StartScreen
-          key={startGuideOpen ? 'start-guide-open' : 'start-default'}
-          isLoadingVideo={isLoadingVideo}
-          errorMessage={uploadError}
-          defaultGuideOpen={startGuideOpen}
-          viewingDemo={viewingDemoOverride}
-          onSelectFile={handleSelectFile}
-          onOpenViewingDemo={() => setScreen('watch_demo')}
-          onDismissError={() => setUploadError(null)}
+      {markServeMode ? (
+        <MarkServeDevTool
+          clip={activeViewingDemo}
+          onApplyForPreview={(segment) => {
+            setSessionVerifiedSegment(segment);
+            setMarkServeMode(false);
+            setScreen('watch_demo');
+          }}
+          onExit={() => {
+            setMarkServeMode(false);
+            setScreen('start');
+          }}
         />
-      )}
+      ) : (
+        <>
+          {screen === 'start' && (
+            <StartScreen
+              key={startGuideOpen ? 'start-guide-open' : 'start-default'}
+              isLoadingVideo={isLoadingVideo}
+              errorMessage={uploadError}
+              defaultGuideOpen={startGuideOpen}
+              viewingDemo={activeViewingDemo}
+              onSelectFile={handleSelectFile}
+              onOpenViewingDemo={() => setScreen('watch_demo')}
+              onDismissError={() => setUploadError(null)}
+            />
+          )}
 
-      {screen === 'watch_demo' && (
-        <WatchZverevScreen
-          clip={viewingDemoOverride}
-          onSelectOwnFile={handleSelectFile}
-          onBackHome={() => setScreen('start')}
-        />
+          {screen === 'watch_demo' && (
+            <WatchZverevScreen
+              clip={activeViewingDemo}
+              onSelectOwnFile={handleSelectFile}
+              onBackHome={() => setScreen('start')}
+            />
+          )}
+        </>
       )}
 
       {screen === 'setup' && video && (

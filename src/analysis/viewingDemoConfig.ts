@@ -6,43 +6,44 @@ export interface ViewingDemoPrompt {
 }
 
 export interface VerifiedViewingSegment {
-  /** Exact start of the verified first-serve motion in seconds */
+  /** Exact start of the verified first-serve motion in seconds (just before preparation) */
   startSec: number;
-  /** Exact end of the verified first-serve motion in seconds */
+  /** Exact end of the verified first-serve motion in seconds (just after landing) */
   endSec: number;
-  /** Moment prompts verified visually against the actual footage */
+  /** Up to two short prompts verified visually against the actual delivery */
   prompts: ViewingDemoPrompt[];
 }
 
 export interface ViewingDemoClip {
   id: string;
   playerName: string;
-  ctaLabel: string;
   youtubeVideoId: string;
   watchUrl: string;
+  /**
+   * Optional authorized native video URL for inline HTML5 playback when a clip approved
+   * for website use is supplied (kept outside the public repository unless redistribution is permitted).
+   */
+  nativeVideoUrl?: string;
   title: string;
   creatorName: string;
   creatorUrl: string;
   eventLabel: string;
   isSlowMotion: boolean;
   /**
-   * Populated ONLY after the exact first-serve start/end timestamps and camera visibility
-   * are visually confirmed in the footage. Kept null until verified so Replay 360 never
-   * guesses timestamps or accidentally jumps to the kick serve.
+   * Populated ONLY with visually confirmed timestamps from the actual footage.
+   * Kept null until confirmed so Replay 360 never guesses timestamps or shows the kick serve.
    */
   verifiedSegment: VerifiedViewingSegment | null;
-  unverifiedReason?: string;
 }
 
 /**
  * Official YouTube viewing-only demo configuration (never downloaded, extracted, or rehosted).
- * YouTube oEmbed confirmed embedding is enabled by TennisUnleashed; exact first-serve segment
- * timestamps remain null until visually confirmed outside the remote sandbox's YouTube bot gate.
+ * Populate verifiedSegment ONLY after visually confirming the exact first-serve start/end
+ * timestamps and visible moments in a normal browser using the private /?markServe=1 tool.
  */
 export const ZVEREV_VIEWING_DEMO: ViewingDemoClip = {
   id: 'zverev-cincinnati-2014-youtube',
   playerName: 'Alexander Zverev',
-  ctaLabel: 'Watch Zverev’s first serve',
   youtubeVideoId: 'FxLdbzwcbDQ',
   watchUrl: 'https://www.youtube.com/watch?v=FxLdbzwcbDQ',
   title: 'Alexander Zverev Slow Motion 1st Serve, Kick Serve and Groundstrokes | Cincinnati 2014',
@@ -51,50 +52,21 @@ export const ZVEREV_VIEWING_DEMO: ViewingDemoClip = {
   eventLabel: 'Cincinnati 2014 · Slow motion',
   isSlowMotion: true,
   verifiedSegment: null,
-  unverifiedReason:
-    'This video includes Zverev’s 1st serve, kick serve, and groundstrokes. Automated browser verification hit YouTube’s bot check, so exact first-serve jump timestamps have not been locked in yet—use the player controls to watch the 1st serve portion.',
 };
 
 /**
- * Builds the official YouTube privacy-enhanced embed URL loaded ONLY after the visitor clicks Watch.
- * Never passes guessed start/end timestamps when verifiedSegment is null.
+ * Returns the honest public CTA label:
+ * - "Watch Zverev’s first serve" once the first-serve segment is visually verified
+ * - "Watch Zverev’s serve footage" while the source contains multiple strokes without verified bounds
  */
-export function buildYouTubeEmbedUrl(
-  clip: ViewingDemoClip,
-  options?: {
-    startSec?: number | null;
-    endSec?: number | null;
-    autoplay?: boolean;
-    origin?: string;
-  },
-): string {
-  const params = new URLSearchParams({
-    rel: '0',
-    playsinline: '1',
-    enablejsapi: '1',
-    modestbranding: '1',
-  });
-
-  const start = options?.startSec ?? clip.verifiedSegment?.startSec ?? null;
-  const end = options?.endSec ?? clip.verifiedSegment?.endSec ?? null;
-  if (start !== null && start > 0) {
-    params.set('start', String(Math.floor(start)));
-  }
-  if (end !== null && end > (start ?? 0)) {
-    params.set('end', String(Math.ceil(end)));
-  }
-  if (options?.autoplay) {
-    params.set('autoplay', '1');
-  }
-  if (options?.origin && /^https?:\/\//i.test(options.origin)) {
-    params.set('origin', options.origin);
-  }
-
-  return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(clip.youtubeVideoId)}?${params.toString()}`;
+export function getViewingDemoCtaLabel(clip: ViewingDemoClip): string {
+  return clip.verifiedSegment
+    ? 'Watch Zverev’s first serve'
+    : 'Watch Zverev’s serve footage';
 }
 
 /**
- * Builds an external YouTube watch URL (preserving the verified first-serve start timestamp when verified).
+ * Builds an external YouTube watch URL (deep-linking to the verified start timestamp when verified).
  */
 export function buildYouTubeWatchUrl(clip: ViewingDemoClip, timestampSec?: number | null): string {
   const target = timestampSec ?? clip.verifiedSegment?.startSec ?? null;
@@ -102,4 +74,21 @@ export function buildYouTubeWatchUrl(clip: ViewingDemoClip, timestampSec?: numbe
     return `${clip.watchUrl}&t=${Math.floor(target)}s`;
   }
   return clip.watchUrl;
+}
+
+/**
+ * Checks whether the private development-only "Mark this serve" calibration route is permitted.
+ * Never exposed on public production deployments.
+ */
+export function isLocalMarkServeAllowed(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  return import.meta.env.DEV || isLocalHost;
+}
+
+export function isMarkServeRouteRequested(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('markServe') === '1' || window.location.hash === '#mark-serve';
 }

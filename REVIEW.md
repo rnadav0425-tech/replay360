@@ -1,61 +1,69 @@
 # Replay 360 — Independent Reviewer Guide (`REVIEW.md`)
 
-> **Start here (ChatGPT / Independent Reviewer):** This document summarizes the exact state of the **“Watch Alexander Zverev’s first serve”** milestone on branch `review/m1-serve-timing` (Pull Request #1). Every claim below reflects what was directly verified in automated tests and real headless Chrome—nothing is guessed or fabricated.
+> **Start here (ChatGPT / Independent Reviewer):** This document summarizes the exact state of the **Zverev First-Serve Playable & Replayable Viewing Demo** milestone on branch `review/m1-serve-timing` (Pull Request #1). Every claim below reflects what was directly verified in automated tests and real headless Chromium—nothing is guessed, mocked as live proof, or fabricated.
 
 ---
 
-## 1. Direct Milestone Status (Three Required Checks)
+## 1. Honest Playback Verification Summary
 
-1. **Can a new visitor watch Zverev’s verified first serve inside Replay360 without uploading anything?** **No** — the on-demand official YouTube embed (`TennisUnleashed`, `FxLdbzwcbDQ`) loads cleanly on click with source credit, slow-motion labeling, replay, and fallback, but YouTube’s anti-bot gate (`/sorry/index` and headless datacenter `"This content isn’t available"`) prevented this remote environment from watching the video to lock in verified first-serve timestamps and confirm live playback.
-2. **Can a user compare their own recording with Zverev using real measured timing?** **No** — synchronized comparison against Zverev requires an authorized, downloadable normal-speed first-serve video file (`public/reference/zverev-first-serve.mp4`), which is not yet available (local **Your serve** vs **Serve B** comparison is active today, and the verified-reference comparison handler is now wired and tested for when that file is supplied).
-3. **Did you personally test both claims in a browser?** **Yes** — I tested the production preview (`http://localhost:4173/`) across `1280px`, `390px`, and `375px` viewports in headless Chromium and attempted to watch `https://www.youtube.com/watch?v=FxLdbzwcbDQ` in the browser subagent, directly observing both YouTube’s bot check and the verified Serve A vs Serve B local flows.
+**Status: Playback is blocked.**
 
----
-
-## 2. YouTube Candidate Audit (`FxLdbzwcbDQ`) & Why Timestamps Were Not Guessed
-
-- **Candidate URL:** `https://www.youtube.com/watch?v=FxLdbzwcbDQ`
-- **Verified Metadata (via YouTube oEmbed HTTP `200 OK`):**
-  - **Title:** *Alexander Zverev Slow Motion 1st Serve, Kick Serve and Groundstrokes | Cincinnati 2014*
-  - **Creator:** `TennisUnleashed` (`https://www.youtube.com/@TennisUnleashed`)
-  - **Embed permission:** oEmbed returned official `<iframe src="https://www.youtube.com/embed/FxLdbzwcbDQ?feature=oembed">` (`200 OK`), and loading `https://www.youtube-nocookie.com/embed/FxLdbzwcbDQ?rel=0&playsinline=1&enablejsapi=1&modestbranding=1` inside `http://localhost:4173/` rendered the actual TennisUnleashed video poster (*Zverev Slow-Mo #2*, Cincinnati 2014), channel icon, and YouTube Play button (`m21-desktop-watch-zverev.png`, `m21-mobile375-watch-zverev.png`).
-- **What Was Blocked by YouTube’s Anti-Bot Gate:**
-  - Opening `youtube.com/watch?v=FxLdbzwcbDQ` in the remote browser subagent redirected to `https://www.google.com/sorry/index` (`HTTP 429`).
-  - Triggering `playVideo` inside headless Chromium on the cloud VM IP displayed YouTube’s `"Video unavailable — This content isn’t available."` anti-bot playback block (matching Google Search’s own crawler snippet).
-- **Honest Engineering Response (Zero Guessed Timestamps):**
-  - `ZVEREV_VIEWING_DEMO.verifiedSegment` in [`src/analysis/viewingDemoConfig.ts`](./src/analysis/viewingDemoConfig.ts) is explicitly kept `null` until exact first-serve `startSec`, `endSec`, and visible prompt timestamps are confirmed visually on a normal (non-datacenter) browser—never guessing timestamps or risking jumping to the kick serve.
-  - Once you confirm the exact first-serve timestamps from your own browser (e.g., `startSec`, `endSec`, tossing-hand moment, knee-loading/opening moment, and confirm both are clearly visible), dropping them into `ZVEREV_VIEWING_DEMO.verifiedSegment` immediately activates **Replay first serve** and the two clickable moment prompts (`Watch the tossing hand` / `Watch the knees`).
-  - Zero YouTube video bytes are downloaded, extracted, rehosted, or committed to GitHub. Zero YouTube network requests occur on the homepage before the visitor clicks **Watch Zverev’s first serve**.
+- **Why:** In this cloud datacenter VM, YouTube rejects embedded playback for **both** the TennisUnleashed Zverev video (`FxLdbzwcbDQ`) **and** YouTube’s own official IFrame API reference video (`M7lc1UVf-VE`), returning `YT.Player` **`onError` code `150`** (on both `youtube-nocookie.com` and `youtube.com`) and redirecting direct `youtube.com/watch` visits to `google.com/sorry/index` (`HTTP 429`).
+- **What IS proven vs. what still needs the founder’s own browser:**
+  - **Proven in real Chromium on production preview (`http://localhost:4173/`):** On-demand official `https://www.youtube.com/iframe_api` loading (`0` YouTube requests on Home), explicit player readiness tracking (`loading` → `ready`), honest unverified UI copy (`Watch Zverev’s serve footage`, `Restart video`, zero `"bot check"` or `"unlocked"` engineering jargon), real automatic failure detection when YouTube blocks playback (`onError` / non-advancing clock → clean fallback card with **Try again**, **Watch on YouTube**, and **Analyze my serve**), private dev-only **Mark this serve** tool (`http://localhost:4173/?markServe=1`), mobile `375px`/`390px` zero-overflow layouts, and full on-device local serve analysis (`sample-serve-side-view.mp4` → `1.52s` tossing wrist peak, `1.84s` knee extension).
+  - **Proven in deterministic official-API unit/integration tests (`tests/watchZverevPlayer.test.tsx`, 10/10 passing):** Clicking Replay before readiness, init timeout, stalled/buffering non-advancing clock, real `onError` (`150`/`101`), blocked autoplay (`needs_tap` → clear Play button), `Try again` destroy+recreate recovery, **3 consecutive bounded replays** (`loadVideoById({ videoId, startSeconds, endSeconds })` + independent clock stop at `endSec`), both moment jumps stopping at `endSec`, native `<video playsInline>` alternative, and the full **Mark this serve** workflow.
+  - **Still blocked by YouTube’s datacenter restriction (requires founder’s non-datacenter browser):** Visually watching `FxLdbzwcbDQ` to confirm the exact first-serve start/end seconds and two visible moment timestamps, and verifying live clock advancement + 3 live bounded replays in a residential browser.
 
 ---
 
-## 3. Branch, Repository & Automated Verification
+## 2. Source & Playback Test Report
+
+- **Source URL:** `https://www.youtube.com/watch?v=FxLdbzwcbDQ`
+- **Creator:** `TennisUnleashed` (`https://www.youtube.com/@TennisUnleashed`)
+- **Title:** *Alexander Zverev Slow Motion 1st Serve, Kick Serve and Groundstrokes | Cincinnati 2014*
+- **oEmbed Check:** HTTP `200 OK` (embeddable by creator; no YouTube bytes downloaded, extracted, or committed to GitHub)
+- **Verified First-Serve Timestamps:** `null` (intentionally unpopulated until visually confirmed via `http://localhost:4173/?markServe=1` — zero guessed timestamps)
+- **Browser & Viewports Tested:** Playwright Chromium (headless) on Ubuntu 24.04 cloud VM against production build preview (`http://localhost:4173/`) at Desktop `1280×840` and Mobile `375×812` & `390×812`
+
+| Live Production Preview Check | Result | Observed Evidence |
+| :--- | :--- | :--- |
+| **Homepage YouTube isolation & honest CTA** | **PASS** | `0` YouTube requests before click; CTA reads **`Watch Zverev’s serve footage`** (not `"Watch Zverev’s first serve"` while `verifiedSegment === null`); `0` old players; `0` internal engineering jargon (`bot check` / `not locked in`). |
+| **Official YouTube IFrame API load & readiness** | **PASS** | Clicking Watch loads `https://www.youtube.com/iframe_api` on demand and transitions `loading` → `ready`. |
+| **Did the live YouTube video clock advance?** | **NO (BLOCKED)** | Clicking **Restart video** triggered YouTube’s datacenter block (`onError: 150` / non-advancing clock). Control test against YouTube’s own official demo video `M7lc1UVf-VE` also returned `onError: 150` on both `youtube-nocookie.com` and `youtube.com`, confirming a cloud-VM IP block rather than a disabled embed. |
+| **Did Replay 360 automatically detect the block & show clean recovery?** | **PASS** | Automatically destroyed the failed iframe and rendered the centered fallback card (`Video playback couldn’t start here`) with **Try again**, **Watch on YouTube**, and **Analyze my serve**—no stuck spinner, no manual `"Video not playing?"` click required. |
+| **Was Zverev’s verified first serve visible & did 3 live replays stop before the kick serve?** | **UNVERIFIED (BLOCKED IN VM)** | Blocked in remote VM by YouTube `onError: 150`. Bounded `loadVideoById({ startSeconds, endSeconds })` + independent clock-stop logic across 3 consecutive replays and both moment buttons is verified in `tests/watchZverevPlayer.test.tsx`, ready for live confirmation in the founder’s browser. |
+| **Private dev-only “Mark this serve” tool (`/?markServe=1`)** | **PASS** | Loads cleanly on localhost only (`isLocalMarkServeAllowed()`), renders official YouTube player host, live `Current time`, **Mark first-serve start**, **Mark first-serve end**, optional Moment 1 & Moment 2 editors, **Preview marked first serve**, **Copy configuration**, and **Test in Replay360 demo now**. |
+| **On-device local serve analysis regression check** | **PASS** | `tests/fixtures/sample-serve-side-view.mp4` analyzed privately on-device (`1.52s` tossing wrist peak, `1.84s` knee straightening, `0.32s` separation, **Compare with another serve** active). |
+| **Mobile `375px` & `390px` layouts** | **PASS** | `0px` horizontal overflow on Start (`375/375`, `390/390`) and Watch (`375/375`, `390/390`). |
+
+---
+
+## 3. Branch, Repository & Automated Checks
 
 - **Repository (PUBLIC):** `https://github.com/rnadav0425-tech/replay360`
 - **Review Branch:** `review/m1-serve-timing`
 - **Pull Request:** `https://github.com/rnadav0425-tech/replay360/pull/1` *(Open, unmerged — awaiting founder approval)*
-- **Automated Checks:**
-  - `npm run lint`: **0 warnings, 0 errors** (`oxlint`, 42 files, 116 rules)
-  - `npm run test:run`: **11 test files, 77 / 77 passed** (Vitest)
+- **Automated Verification:**
+  - `npm run lint`: **0 warnings, 0 errors** (`oxlint`, 45 files, 116 rules)
+  - `npm run test:run`: **12 test files, 87 / 87 passed** (Vitest — including 10 new tests in [`tests/watchZverevPlayer.test.tsx`](./tests/watchZverevPlayer.test.tsx))
   - `npm run build`: **Passed** (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`, `0` old sample clips in `dist/`)
 
 ---
 
-## 4. What Actually Works & Was Verified in This Milestone
+## 4. Key Files Added or Updated in This Milestone
 
-| Area | Verification Result | Key Source Files |
-| :--- | :--- | :--- |
-| **Homepage replay-tool CTA layout & on-demand YouTube loading** | **PASS.** **Analyze my serve** and **Watch Zverev’s first serve** sit side by side on desktop (`1280px`) and directly stacked beneath each other on mobile (`375px`, `390px`). Verified **`0` YouTube requests on homepage** before clicking Watch. | `src/components/StartScreen.tsx`, `src/styles/theme.css` |
-| **Viewing-only Zverev demo + fallback** | **PASS (UI, credit, privacy boundary, fallback); BLOCKED (live stream playback & segment timestamps in remote VM).** Single `16:9` official `youtube-nocookie.com` iframe with `playsinline=1`, **Slow motion** badge, **Viewing only · via YouTube** notice, TennisUnleashed source credit + *Not an endorsement*, stable-`src` **Replay from start**, **Watch on YouTube** link, **Video not playing?** fallback card (`?simulateDemoUnavailable=1`), and direct **Analyze my serve** handoff. Never runs pose tracking on the iframe. | `src/analysis/viewingDemoConfig.ts`, `src/components/WatchZverevScreen.tsx` |
-| **Fixed `onCompareWithVerifiedReference` wiring** | **PASS.** Implemented `handleCompareWithVerifiedReference` in `App.tsx` and passed it to `ReviewScreen` whenever `verifiedReference` is non-null (kept hidden when only the YouTube viewing demo is active). Verified by `tests/appCompareFlows.test.tsx` that Serve A’s video, trim (`0.10–2.50s`), handedness (`Left`), and manual frame overrides (`Manually marked`) are 100% preserved. | `src/App.tsx`, `src/components/ReviewScreen.tsx`, `tests/appCompareFlows.test.tsx` |
-| **Serve B independent trim, handedness & safe cancel** | **PASS.** Choosing **Compare with another serve** (or **Replace video** on Compare) opens **Prepare Serve B for comparison** (`SetupScreen` `mode="serve_b"`) with independent draggable trim handles, independent **Right-handed / Left-handed** selector, and **Cancel** button. Verified in Chrome + Vitest that canceling preserves Serve A untouched (`1.52s`/`1.84s`), and Left-handed vs Right-handed with independent trims (`Right · 0.00–2.52s` vs `Left · 0.10–2.44s`) runs cleanly. | `src/App.tsx`, `src/components/SetupScreen.tsx`, `tests/appCompareFlows.test.tsx` |
-| **Renamed `Second serve` → `Serve B`, `2nd` → `B`, `Swap 2nd serve` → `Replace video`** | **PASS.** Zero occurrences of `"Second serve"` or `"Swap 2nd"` remain anywhere in `src/` or rendered CompareScreen DOM; timeline ticks show `B knees` / `B hand`, pause chips show `Pause: B knees` / `Pause: B tossing hand`, and button shows **Replace video**. | `src/analysis/comparisonSync.ts`, `src/components/CompareScreen.tsx`, `src/App.tsx` |
-| **Credible coaching (no unvalidated `380 ms` or `0.08s` cutoffs)** | **PASS.** Removed the arbitrary `380 ms` drill split and `~0.08s` repeatability target. Shows **Measured observation** first, **Show me** (`0.25x`), clearly labeled **Suggested practice experiment (not a diagnosed mistake)**, and guides comparing multiple recordings via **Compare with another serve** rather than claiming one clip establishes a pattern. | `src/coaching/evidenceInterpreter.ts`, `src/components/ReviewScreen.tsx` |
-| **Old-player removal hygiene & sync-anchor fix preserved** | **PASS.** Zero traces of `Zarina Diyas` or `Sample player` in `src/`, `public/`, or `dist/` (`tests/publicAssetHygiene.test.ts`). Sync anchor toggle (`Highest point of the tossing hand` ↔ `Knees begin to straighten`) dynamically updates **What to look for**, staggered ticks (`0` overlaps at `375px`, `390px`, `1280px`), and pause chips while keeping measured intervals invariant. | `tests/publicAssetHygiene.test.ts`, `tests/comparisonSync.test.ts` |
+| File | Purpose |
+| :--- | :--- |
+| [`src/video/youtubeIframeApi.ts`](./src/video/youtubeIframeApi.ts) | Official on-demand `https://www.youtube.com/iframe_api` loader with timeout, `YT_PLAYER_STATE`, `describeYouTubeErrorCode`, and testable `YouTubePlayerFactory` interface. |
+| [`src/analysis/viewingDemoConfig.ts`](./src/analysis/viewingDemoConfig.ts) | Clean public config (`verifiedSegment: null` until visually confirmed), optional `nativeVideoUrl` inline `<video>` alternative, `getViewingDemoCtaLabel`, and localhost-only `?markServe=1` route helper. |
+| [`src/components/WatchZverevScreen.tsx`](./src/components/WatchZverevScreen.tsx) | Full official YouTube IFrame Player API state machine (`loading`, `ready`, `playing`, `paused`, `ended`, `needs_tap`, `unavailable`), real clock-advancement confirmation, automatic error/stall/autoplay-block handling, bounded `loadVideoById` + independent end-time polling, and clean public copy. |
+| [`src/components/MarkServeDevTool.tsx`](./src/components/MarkServeDevTool.tsx) | Private, development-only (`localhost` / `DEV`) tool at `/?markServe=1` to play the clip with normal YouTube controls, mark first-serve start/end + two moments, preview the bounded selection, test it live in Replay 360, and copy the resulting JSON config in one click. |
+| [`src/components/StartScreen.tsx`](./src/components/StartScreen.tsx), [`src/App.tsx`](./src/App.tsx), [`src/styles/theme.css`](./src/styles/theme.css) | Honest dynamic CTA label (`Watch Zverev’s serve footage` → `Watch Zverev’s first serve` once verified), private `/?markServe=1` routing with session preview handoff, and overlay/dev-tool styling. |
+| [`tests/watchZverevPlayer.test.tsx`](./tests/watchZverevPlayer.test.tsx), [`tests/uiWorkflows.test.tsx`](./tests/uiWorkflows.test.tsx) | 10 dedicated player/dev-tool tests covering pre-ready clicks, init timeout, stalled playback, real `onError`, blocked autoplay (`needs_tap`), `Try again`, 3 consecutive bounded replays, both moment jumps + stop boundary, native inline `<video>`, and `MarkServeDevTool`. |
 
 ---
 
-## 5. Test Locally in Under a Minute (On Your Phone or Computer)
+## 5. How the Founder Can Mark & Confirm the First Serve in Under 60 Seconds
 
 ```bash
 git checkout review/m1-serve-timing
@@ -63,27 +71,20 @@ npm install
 npm run setup:assets
 npm run build && npm run preview
 ```
-1. Open `http://localhost:4173/`. Verify **Analyze my serve** and **Watch Zverev’s first serve** sit side by side on desktop (stacked on mobile), with zero old players.
-2. Tap **Watch Zverev’s first serve** to test the official YouTube embed on your own non-datacenter network (and note the exact start/end seconds of the 1st serve delivery if you want us to lock in the verified segment & moment prompts). Tap **Video not playing?** to inspect the unavailable-video fallback.
-3. Tap **Analyze my serve** right from the demo (or Home), upload Serve A (or `tests/fixtures/sample-serve-side-view.mp4`), inspect the **Measured observation** + **Show me** + **Suggested practice experiment (not a diagnosed mistake)**.
-4. Tap **Compare with another serve**, choose Serve B (or `tests/fixtures/pro-serve-zarina-diyas-wimbledon.mp4`), verify **Prepare Serve B for comparison** lets you trim and pick Left/Right hand independently (and **Cancel** preserves Serve A), then run **Analyze Serve B & compare** to see **Your serve** vs **Serve B**, **Replace video**, and dynamic sync toggles.
+1. Open **`http://localhost:4173/?markServe=1`** in your own browser (private dev-only route, hidden from public navigation).
+2. Play the TennisUnleashed video with normal YouTube controls, pause just before Zverev’s **1st serve** begins, and click **`Mark first-serve start`**.
+3. Pause right after his landing (before the kick serve) and click **`Mark first-serve end`** (optionally mark Moment 1 and Moment 2 as well).
+4. Click **`Preview marked first serve`** (or **`Test in Replay360 demo now`**) to verify the exact serve plays and stops before the kick serve, then click **`Copy configuration`** and paste the JSON back so we can lock it into `ZVEREV_VIEWING_DEMO.verifiedSegment`.
 
 ---
 
-## 6. Visual Evidence (Desktop, Mobile `375px`/`390px` & Walkthrough Recording)
+## 6. Visual Evidence (Desktop & Mobile `375px`/`390px`)
 
-- **Continuous Visitor Walkthrough (`1.0 MB`, H.264 MP4):** [`docs/recordings/m21-watch-zverev-and-serve-b.mp4`](./docs/recordings/m21-watch-zverev-and-serve-b.mp4)
-- **Desktop (`1280px`) Screenshots:**
-  - [`docs/screenshots/m21-desktop-start.png`](./docs/screenshots/m21-desktop-start.png)
-  - [`docs/screenshots/m21-desktop-watch-zverev.png`](./docs/screenshots/m21-desktop-watch-zverev.png)
-  - [`docs/screenshots/m21-desktop-watch-fallback.png`](./docs/screenshots/m21-desktop-watch-fallback.png)
-  - [`docs/screenshots/m21-desktop-review-credible-coaching.png`](./docs/screenshots/m21-desktop-review-credible-coaching.png)
-  - [`docs/screenshots/m21-desktop-serve-b-setup.png`](./docs/screenshots/m21-desktop-serve-b-setup.png)
-  - [`docs/screenshots/m21-desktop-compare-serve-b.png`](./docs/screenshots/m21-desktop-compare-serve-b.png)
-- **Mobile (`375px` & `390px`) Screenshots:**
-  - [`docs/screenshots/m21-mobile375-start.png`](./docs/screenshots/m21-mobile375-start.png)
-  - [`docs/screenshots/m21-mobile390-start.png`](./docs/screenshots/m21-mobile390-start.png)
-  - [`docs/screenshots/m21-mobile375-watch-zverev.png`](./docs/screenshots/m21-mobile375-watch-zverev.png)
-  - [`docs/screenshots/m21-mobile390-watch-zverev.png`](./docs/screenshots/m21-mobile390-watch-zverev.png)
-  - [`docs/screenshots/m21-mobile375-compare-serve-b.png`](./docs/screenshots/m21-mobile375-compare-serve-b.png)
-  - [`docs/screenshots/m21-mobile390-compare-serve-b.png`](./docs/screenshots/m21-mobile390-compare-serve-b.png)
+- **Desktop (`1280px`):**
+  - [`docs/screenshots/m22-desktop-start.png`](./docs/screenshots/m22-desktop-start.png) — Clean Start screen (`Analyze my serve` + `Watch Zverev’s serve footage`, zero jargon)
+  - [`docs/screenshots/m22-desktop-watch-footage.png`](./docs/screenshots/m22-desktop-watch-footage.png) — Automatic fallback card after real YouTube `onError` / playback block (`Try again`, `Watch on YouTube`, `Analyze my serve`)
+  - [`docs/screenshots/m22-desktop-mark-serve-tool.png`](./docs/screenshots/m22-desktop-mark-serve-tool.png) — Private dev-only `Mark this serve` tool (`http://localhost:4173/?markServe=1`)
+- **Mobile (`375px` & `390px`):**
+  - [`docs/screenshots/m22-mobile375-start.png`](./docs/screenshots/m22-mobile375-start.png) — Stacked `375px` Start screen (`0px` overflow)
+  - [`docs/screenshots/m22-mobile375-watch-footage.png`](./docs/screenshots/m22-mobile375-watch-footage.png) — `375px` Watch screen (`READY` state, full-width player, honest multi-stroke copy)
+  - [`docs/screenshots/m22-mobile390-watch-footage.png`](./docs/screenshots/m22-mobile390-watch-footage.png) — `390px` Watch screen (`0px` overflow)

@@ -9,7 +9,10 @@ import {
   Upload,
   Video,
 } from 'lucide-react';
-import type { ViewingDemoClip } from '../analysis/viewingDemoConfig';
+import {
+  getViewingDemoCtaLabel,
+  type ViewingDemoClip,
+} from '../analysis/viewingDemoConfig';
 import { FilmingGuide } from './FilmingGuide';
 
 interface StartScreenProps {
@@ -53,6 +56,8 @@ export function StartScreen({
     }
   };
 
+  const watchCtaLabel = getViewingDemoCtaLabel(viewingDemo);
+
   return (
     <main className="page-container start-page-showcase">
       <section className="start-layout-single" aria-labelledby="start-heading">
@@ -64,7 +69,7 @@ export function StartScreen({
             <p className="start-lead">
               See when your tossing hand reaches its highest point, when your knees begin to
               straighten, and compare two serves side by side—or watch Alexander Zverev’s slow-motion
-              first serve first.
+              serve footage first.
             </p>
           </div>
 
@@ -100,7 +105,7 @@ export function StartScreen({
                 onClick={onOpenViewingDemo}
               >
                 <Play size={16} />
-                <span>{viewingDemo.ctaLabel}</span>
+                <span>{watchCtaLabel}</span>
               </button>
             </div>
 

@@ -8,6 +8,7 @@ import {
   Columns2,
   Copy,
   Crosshair,
+  Download,
   Eye,
   EyeOff,
   Film,
@@ -21,8 +22,10 @@ import {
   StepBack,
   StepForward,
   Video,
+  X,
 } from 'lucide-react';
 import type { VerifiedReferenceDescriptor } from '../analysis/precomputedDemo';
+import { getRecordingSpeed } from '../analysis/recordingSpeedPolicy';
 import {
   buildMomentCards,
   buildPlainEnglishSummary,
@@ -281,9 +284,117 @@ export function ReviewScreen({
     }
   };
 
+  const [recapOpen, setRecapOpen] = useState(false);
+  const [recapIncludeImages, setRecapIncludeImages] = useState(true);
+  const [recapSaved, setRecapSaved] = useState(false);
+
+  const handleDownloadRecapPng = async () => {
+    if (video.isReferenceClip) return;
+    try {
+      const canvas = document.createElement('canvas');
+      const w = 960;
+      const h = recapIncludeImages ? 640 : 400;
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#0b0d10';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#262d38';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(16, 16, w - 32, h - 32);
+
+      ctx.fillStyle = '#d4ff2a';
+      ctx.font = '700 20px Inter, system-ui, sans-serif';
+      ctx.fillText('REPLAY 360 · PRACTICE RECAP (LOCAL ONLY)', 40, 56);
+
+      ctx.fillStyle = '#f3f6fa';
+      ctx.font = '700 24px Inter, system-ui, sans-serif';
+      ctx.fillText(summaryCopy.headline.slice(0, 72), 40, 96);
+
+      ctx.fillStyle = '#9aa7b8';
+      ctx.font = '500 15px Inter, system-ui, sans-serif';
+      ctx.fillText(`${coachingGuidance.evidenceLayerTitle}: ${coachingGuidance.observation.slice(0, 95)}`, 40, 128);
+      if (coachingGuidance.manualCorrectionNote) {
+        ctx.fillStyle = '#d4ff2a';
+        ctx.fillText(coachingGuidance.manualCorrectionNote.slice(0, 95), 40, 154);
+      }
+
+      let cursorY = coachingGuidance.manualCorrectionNote ? 184 : 162;
+
+      if (recapIncludeImages) {
+        const loadImg = (src: string) =>
+          new Promise<HTMLImageElement | null>((resolve) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+            img.src = src;
+          });
+        const [tossImg, legImg] = await Promise.all([
+          analysis.tossWristPeak.thumbnailDataUrl
+            ? loadImg(analysis.tossWristPeak.thumbnailDataUrl)
+            : Promise.resolve(null),
+          analysis.legExtensionOnset.thumbnailDataUrl
+            ? loadImg(analysis.legExtensionOnset.thumbnailDataUrl)
+            : Promise.resolve(null),
+        ]);
+        const drawTile = (
+          img: HTMLImageElement | null,
+          x: number,
+          label: string,
+          color: string,
+          tsText: string,
+        ) => {
+          ctx.fillStyle = '#141920';
+          ctx.fillRect(x, cursorY, 420, 260);
+          if (img) {
+            ctx.drawImage(img, x + 8, cursorY + 8, 404, 210);
+          }
+          ctx.fillStyle = color;
+          ctx.font = '600 15px Inter, system-ui, sans-serif';
+          ctx.fillText(`${label} · ${tsText}`, x + 12, cursorY + 244);
+        };
+        drawTile(
+          tossImg,
+          40,
+          'Tossing hand highest',
+          '#d4ff2a',
+          momentCards[0]?.timestampText ?? '—',
+        );
+        drawTile(
+          legImg,
+          500,
+          'Knees start to straighten',
+          '#38bdf8',
+          momentCards[1]?.timestampText ?? '—',
+        );
+        cursorY += 290;
+      }
+
+      ctx.fillStyle = '#d4ff2a';
+      ctx.font = '600 15px Inter, system-ui, sans-serif';
+      ctx.fillText(`What to try: ${coachingGuidance.exerciseTitle}`, 40, cursorY + 12);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '400 14px Inter, system-ui, sans-serif';
+      ctx.fillText(coachingGuidance.nextRecordingCheck.slice(0, 105), 40, cursorY + 38);
+
+      const url = canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'replay360-practice-recap.png';
+      link.click();
+      setRecapSaved(true);
+      window.setTimeout(() => setRecapSaved(false), 2200);
+    } catch {
+      // Ignore canvas export failures in headless/restricted environments
+    }
+  };
+
   const showBlindGate = blindValidationInitial && !blind.revealed;
   const showCleanNoPersonState = noPerson && !anyOverride && !showBlindGate;
   const showDeviceSkippedState = deviceSkipped && !anyOverride && !showBlindGate;
+  const effectiveSpeed = getRecordingSpeed(analysis);
 
   const timingProvenanceBadge =
     analysis.timing.provenance === 'manually_marked'
@@ -296,25 +407,79 @@ export function ReviewScreen({
 
   return (
     <div className="review-layout">
-      <VideoStage
-        video={video}
-        analysis={analysis}
-        focus={focus}
-        currentTimeSec={currentTimeSec}
-        overlayVisibility={overlay}
-        hideAutomaticMarkers={showBlindGate}
-        hideOverlayDuringIntro={introReplayActive}
-        seekRequest={seekRequest}
-        onTimeChange={setCurrentTimeSec}
-        onSelectFocus={(nextFocus) => {
-          setIntroReplayActive(false);
-          setFocus(nextFocus);
-        }}
-        onToggleMasterOverlay={() =>
-          setOverlay((prev) => ({ ...prev, masterVisible: !prev.masterVisible }))
-        }
-        onIntroReplayFinished={() => setIntroReplayActive(false)}
-      />
+      <div className="review-stage-column">
+        <VideoStage
+          video={video}
+          analysis={analysis}
+          focus={focus}
+          currentTimeSec={currentTimeSec}
+          overlayVisibility={overlay}
+          hideAutomaticMarkers={showBlindGate}
+          hideOverlayDuringIntro={introReplayActive}
+          seekRequest={seekRequest}
+          onTimeChange={setCurrentTimeSec}
+          onSelectFocus={(nextFocus) => {
+            setIntroReplayActive(false);
+            setFocus(nextFocus);
+          }}
+          onToggleMasterOverlay={() =>
+            setOverlay((prev) => ({ ...prev, masterVisible: !prev.masterVisible }))
+          }
+          onIntroReplayFinished={() => setIntroReplayActive(false)}
+        />
+
+        {/* Evidence-first compact two-moment strip directly under the video player */}
+        {!showBlindGate && !showCleanNoPersonState && !showDeviceSkippedState && (
+          <div
+            id="review-evidence-strip"
+            className="review-evidence-strip"
+            aria-label="Your two extracted serve frames"
+          >
+            {momentCards.map((card) => {
+              const isToss = card.id === 'toss_peak';
+              const isActive = focus === card.id;
+              return (
+                <button
+                  key={card.id}
+                  id={`btn-evidence-strip-${card.id}`}
+                  type="button"
+                  className="evidence-strip-tile"
+                  data-active={isActive}
+                  data-accent={isToss ? 'lime' : 'cyan'}
+                  disabled={!card.detected || card.targetTimestampSec === null}
+                  onClick={() => handlePauseMoment(card.id, card.targetTimestampSec)}
+                >
+                  {card.thumbnailDataUrl ? (
+                    <img
+                      src={card.thumbnailDataUrl}
+                      alt={`${card.title} extracted frame`}
+                      className="evidence-strip-thumb"
+                    />
+                  ) : (
+                    <div className="evidence-strip-thumb evidence-strip-empty" aria-hidden="true">
+                      <span>{isToss ? 'T' : 'K'}</span>
+                    </div>
+                  )}
+                  <div className="evidence-strip-meta">
+                    <span className="evidence-strip-label">{card.title}</span>
+                    <div className="evidence-strip-subrow">
+                      <span
+                        className="mono evidence-strip-time"
+                        style={{ color: isToss ? 'var(--accent-lime)' : 'var(--accent-cyan)' }}
+                      >
+                        {card.timestampText}
+                      </span>
+                      <span className={provenanceBadgeClass(card.provenanceLabel)}>
+                        {card.provenanceLabel}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       <aside className="inspector-panel" aria-label="Serve review summary">
         <div className="inspector-scroll">
@@ -506,11 +671,11 @@ export function ReviewScreen({
                         : 'Serve Timing'}
                   </span>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {analysis.recordingSpeed && analysis.recordingSpeed !== 'normal' && (
-                      <span className="badge badge-warn">
-                        {analysis.recordingSpeed === 'slow_motion'
+                    {effectiveSpeed !== 'normal' && (
+                      <span id="badge-review-speed" className="badge badge-warn">
+                        {effectiveSpeed === 'slow_motion'
                           ? 'Already slowed'
-                          : 'Speed unknown'}
+                          : 'Speed not confirmed'}
                       </span>
                     )}
                     {timingProvenanceBadge && (
@@ -584,7 +749,9 @@ export function ReviewScreen({
                     >
                       {activeServeLabel ? <ArrowLeft size={15} /> : <Layers size={15} />}
                       <span>
-                        {activeServeLabel ? 'Back to 3-serve consistency set' : 'Check my consistency'}
+                        {activeServeLabel
+                          ? 'Back to 3-serve consistency set'
+                          : 'Check two more serves'}
                       </span>
                     </button>
                   )}
@@ -701,7 +868,7 @@ export function ReviewScreen({
                 )}
               </section>
 
-              {/* Coach-style card built around "What should I look at on my next serve?" */}
+              {/* Coach-style card separating What the camera saw / What you marked / What to try */}
               {!video.isReferenceClip && (
                 <section
                   id="coaching-guidance-card"
@@ -727,10 +894,33 @@ export function ReviewScreen({
                     )}
                   </div>
 
-                  <div className="coaching-layer-label">Camera measured</div>
+                  <div id="coaching-evidence-layer" className="coaching-layer-label">
+                    {coachingGuidance.evidenceLayerTitle}
+                  </div>
                   <p id="coaching-observation-text" className="coaching-observation">
                     {coachingGuidance.observation}
                   </p>
+
+                  {coachingGuidance.manualCorrectionNote && (
+                    <div id="coaching-manual-note" className="coaching-reported-box">
+                      <strong>What you marked:</strong>{' '}
+                      <span>{coachingGuidance.manualCorrectionNote}</span>
+                    </div>
+                  )}
+
+                  {coachingGuidance.speedCaveat && (
+                    <p
+                      id="coaching-speed-caveat"
+                      style={{
+                        margin: 0,
+                        fontSize: 12,
+                        color: 'var(--status-warn)',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {coachingGuidance.speedCaveat}
+                    </p>
+                  )}
 
                   {coachingGuidance.athleteReportedNote && (
                     <div id="coaching-athlete-reported" className="coaching-reported-box">
@@ -764,7 +954,7 @@ export function ReviewScreen({
                             onClick={() => compareFileInputRef.current?.click()}
                           >
                             <Repeat size={13} />
-                            <span>Try it again (compare next serve)</span>
+                            <span>Compare with my next serve</span>
                           </button>
                         )}
                         {onTryAnotherServe && (
@@ -792,12 +982,78 @@ export function ReviewScreen({
                             />
                           </>
                         )}
+                        <button
+                          id="btn-save-practice-recap"
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => setRecapOpen(true)}
+                        >
+                          <Download size={13} />
+                          <span>Save practice recap</span>
+                        </button>
                       </div>
                       <span className="coaching-try-again-hint">
-                        Preserves your racket hand ({analysis.dominantHand === 'left' ? 'left' : 'right'}
-                        -handed) while resetting clip-specific frames and results for your next
-                        attempt.
+                        Compare keeps this serve side by side; Try another serve starts fresh while
+                        remembering {analysis.dominantHand === 'left' ? 'left' : 'right'}-handed.
                       </span>
+                    </div>
+                  )}
+
+                  {recapOpen && (
+                    <div
+                      id="recap-preview-modal"
+                      className="recap-preview-box"
+                      role="dialog"
+                      aria-label="Practice recap preview"
+                    >
+                      <div className="finding-card-top">
+                        <strong style={{ fontSize: 13 }}>Practice recap preview (local only)</strong>
+                        <button
+                          id="btn-close-recap"
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => setRecapOpen(false)}
+                          aria-label="Close recap preview"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                      <label className="mark-moment-toggle" style={{ fontSize: 12 }}>
+                        <input
+                          id="checkbox-recap-images"
+                          type="checkbox"
+                          checked={recapIncludeImages}
+                          onChange={(e) => setRecapIncludeImages(e.target.checked)}
+                        />
+                        <span>Include my two extracted frame images</span>
+                      </label>
+                      {recapIncludeImages && (
+                        <div className="recap-preview-thumbs">
+                          {momentCards.map((c) =>
+                            c.thumbnailDataUrl ? (
+                              <img
+                                key={c.id}
+                                src={c.thumbnailDataUrl}
+                                alt={c.title}
+                                className="recap-preview-thumb"
+                              />
+                            ) : null,
+                          )}
+                        </div>
+                      )}
+                      <p className="finding-sub" style={{ margin: 0, fontSize: 12 }}>
+                        <strong>{coachingGuidance.evidenceLayerTitle}:</strong>{' '}
+                        {coachingGuidance.observation}
+                      </p>
+                      <button
+                        id="btn-download-recap-png"
+                        type="button"
+                        className="btn btn-sm btn-secondary-lime"
+                        onClick={() => void handleDownloadRecapPng()}
+                      >
+                        <Download size={13} />
+                        <span>{recapSaved ? 'Saved locally!' : 'Save PNG to this device'}</span>
+                      </button>
                     </div>
                   )}
                 </section>

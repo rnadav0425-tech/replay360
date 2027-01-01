@@ -77,7 +77,7 @@ function makePartialServeAnalysis(): ServeTimingAnalysis {
     return { timestampSec: ts, landmarks: lms };
   });
 
-  return analyzeServeTiming({
+  const result = analyzeServeTiming({
     observations: obs,
     dominantHand: 'right',
     aspectRatio: 1,
@@ -85,6 +85,8 @@ function makePartialServeAnalysis(): ServeTimingAnalysis {
     delegateUsed: 'TEST',
     modelName: 'Test Model',
   });
+  result.recordingSpeed = 'normal';
+  return result;
 }
 
 function makeFullServeAnalysis(): ServeTimingAnalysis {
@@ -123,7 +125,7 @@ function makeFullServeAnalysis(): ServeTimingAnalysis {
     return { timestampSec: ts, landmarks: lms };
   });
 
-  return analyzeServeTiming({
+  const result = analyzeServeTiming({
     observations: obs,
     dominantHand: 'right',
     aspectRatio: 1,
@@ -131,13 +133,15 @@ function makeFullServeAnalysis(): ServeTimingAnalysis {
     delegateUsed: 'TEST',
     modelName: 'Test Model',
   });
+  result.recordingSpeed = 'normal';
+  return result;
 }
 
 import { ZVEREV_VIEWING_DEMO } from '../src/analysis/viewingDemoConfig';
 import { WatchZverevScreen } from '../src/components/WatchZverevScreen';
 
 describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () => {
-  it('StartScreen keeps Zverev demo honestly unavailable until a complete 2-checkpoint guided lesson exists, and never shows old players or loads YouTube upfront', () => {
+  it('StartScreen keeps Zverev demo honestly unavailable until a complete 2-checkpoint guided lesson exists, renders interactive illustration, and never shows old players or loads YouTube upfront', () => {
     const onOpenDemo = vi.fn();
     const { rerender } = render(
       <StartScreen
@@ -152,8 +156,15 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
 
     expect(screen.getByRole('button', { name: /Analyze my serve/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Record a serve/i })).toBeInTheDocument();
-    // While blocked, must NOT advertise a functioning demo button
-    expect(document.getElementById('zverev-demo-unavailable-card')).toBeInTheDocument();
+    // Interactive illustration is clearly labeled as an illustration, not a video analysis
+    expect(document.getElementById('interactive-how-it-works')).toBeInTheDocument();
+    expect(document.getElementById('badge-illustration-disclaimer')!.textContent).toMatch(
+      /Illustration · Not a video analysis/i,
+    );
+    fireEvent.click(document.getElementById('btn-illustration-knees')!);
+    expect(document.getElementById('btn-illustration-knees')).toHaveAttribute('data-active', 'true');
+    // While blocked, must NOT advertise a functioning demo button, only quiet secondary note
+    expect(document.getElementById('zverev-demo-status-note')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Try the demo/i })).toBeNull();
     expect(document.querySelector('iframe')).toBeNull();
     expect(screen.queryByText(/Zarina/i)).not.toBeInTheDocument();
@@ -178,7 +189,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
         onDismissError={vi.fn()}
       />,
     );
-    expect(document.getElementById('zverev-demo-unavailable-card')).toBeInTheDocument();
+    expect(document.getElementById('zverev-demo-status-note')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Try the demo/i })).toBeNull();
 
     // Once a COMPLETE verified Zverev 1st-serve 2-checkpoint guided lesson exists, "Try the demo" unlocks cleanly
@@ -402,7 +413,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
 
     expect(screen.getByText(/Tossing hand found — knees couldn’t be verified/i)).toBeInTheDocument();
     expect(screen.getByText(/No timing difference was estimated/i)).toBeInTheDocument();
-    expect(screen.getByText('Estimated')).toBeInTheDocument();
+    expect(screen.getAllByText('Estimated').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Couldn't verify").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('button', { name: /Slow-mo replay/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Pause on frame/i })).toBeInTheDocument();
@@ -692,15 +703,24 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
 
     expect(screen.getByRole('button', { name: /Compare with another serve/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Zarina/i })).not.toBeInTheDocument();
+    expect(document.getElementById('review-evidence-strip')).toBeInTheDocument();
 
-    // Coaching card shows coach-style question, camera measured layer, optional experiment, and consistency check
+    // Coaching card separates What the camera saw, What to try, and Check two more serves (without unvalidated cutoffs)
     const cardText = document.getElementById('coaching-guidance-card')!.textContent!;
     expect(cardText).toMatch(/What should I look at on my next serve/i);
-    expect(cardText).toMatch(/Camera measured/i);
-    expect(cardText).toMatch(/Optional practice experiment \(not a diagnosed mistake\)/i);
-    expect(cardText).toMatch(/Check my consistency/i);
+    expect(document.getElementById('coaching-evidence-layer')!.textContent).toMatch(/What the camera saw/i);
+    expect(cardText).toMatch(/What to try \(optional practice experiment\)/i);
+    expect(cardText).toMatch(/Check two more serves/i);
     expect(cardText).not.toMatch(/0\.08s/i);
     expect(cardText).not.toMatch(/380\s*ms/i);
+
+    // Optional local practice recap modal opens cleanly and stays client-side
+    const recapBtn = document.getElementById('btn-save-practice-recap')!;
+    expect(recapBtn).toBeInTheDocument();
+    fireEvent.click(recapBtn);
+    expect(document.getElementById('recap-preview-modal')).toBeInTheDocument();
+    expect(document.getElementById('checkbox-recap-images')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Close/i }));
 
     const showMeBtn = screen.getByRole('button', { name: /^Show me$/i });
     fireEvent.click(showMeBtn);
@@ -713,7 +733,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     expect(onSelectComparisonFile).toHaveBeenCalledWith(secondFile);
     unmount();
 
-    // Longer leg-after-toss separation reports its own measured timestamps without arbitrary 380ms drill switching
+    // Longer leg-after-toss separation (with manual markers) clearly separates What you marked
     const r2 = render(
       <ReviewScreen
         video={mockVideo}
@@ -724,12 +744,45 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
         onNewVideo={vi.fn()}
       />,
     );
+    expect(document.getElementById('coaching-evidence-layer')!.textContent).toMatch(/What you marked/i);
+    expect(document.getElementById('coaching-manual-note')!.textContent).toMatch(/manually marked/i);
     const obsB = document.getElementById('coaching-observation-text')!.textContent!;
     expect(obsB).toMatch(/0\.90s/);
     expect(obsB).toMatch(/1\.52s/);
     expect(obsB).toMatch(/0\.62s/);
     expect(document.getElementById('coaching-guidance-card')!.textContent).not.toMatch(/0\.08s/i);
     r2.unmount();
+
+    // Slow-motion and missing-speed clips show visual-first findings + speed caveat without real-world ms
+    const slowServe: ServeTimingAnalysis = { ...makeFullServeAnalysis(), recordingSpeed: 'slow_motion' };
+    const rSlow = render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={slowServe}
+        onOverrideEvent={vi.fn()}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+    expect(document.getElementById('coaching-speed-caveat')!.textContent).toMatch(/already slowed down/i);
+    expect(document.getElementById('coaching-observation-text')!.textContent).not.toMatch(/\d+\.\d+s after/i);
+    rSlow.unmount();
+
+    const missingSpeedServe: ServeTimingAnalysis = { ...makeFullServeAnalysis(), recordingSpeed: undefined };
+    const rMissing = render(
+      <ReviewScreen
+        video={mockVideo}
+        analysis={missingSpeedServe}
+        onOverrideEvent={vi.fn()}
+        onRetrim={vi.fn()}
+        onShowFilmingGuide={vi.fn()}
+        onNewVideo={vi.fn()}
+      />,
+    );
+    expect(document.getElementById('badge-review-speed')!.textContent).toMatch(/Speed not confirmed/i);
+    expect(document.getElementById('coaching-speed-caveat')!.textContent).toMatch(/Not sure/i);
+    rMissing.unmount();
 
     // Early leg drive produces its own distinct observation and experiment
     const r3 = render(
@@ -967,7 +1020,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     pauseSpy.mockRestore();
   });
 
-  it('Commit 3 UX: StartScreen shows athlete headline + framing SVG without build hashes, while MethodPrivacy shows build ID', () => {
+  it('Commit 3 UX: StartScreen shows athlete headline + interactive illustration without build hashes, while MethodPrivacy shows build ID', () => {
     const { unmount } = render(
       <StartScreen
         isLoadingVideo={false}
@@ -979,10 +1032,10 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
       />,
     );
 
-    expect(screen.getByRole('heading', { name: /See how your serve comes together/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /See your serve, frame by frame\./i })).toBeInTheDocument();
     expect(document.getElementById('btn-choose-video')).toBeInTheDocument();
     expect(document.getElementById('btn-record-video')).toBeInTheDocument();
-    expect(document.getElementById('start-framing-diagram')).toBeInTheDocument();
+    expect(document.getElementById('interactive-how-it-works')).toBeInTheDocument();
     expect(document.getElementById('method-build-info')).toBeNull();
     unmount();
 

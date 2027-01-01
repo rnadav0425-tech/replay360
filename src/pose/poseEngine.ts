@@ -1,10 +1,8 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import type { PoseLandmark } from '../types/analysis';
+import { POSE_MODEL_NAME, POSE_MODEL_SHA256 } from './poseModelMeta';
 
-export const POSE_MODEL_NAME = 'MediaPipe Pose Landmarker (Full, Float16)';
-/** Pinned SHA-256 matching scripts/sync-assets.mjs — auto-invalidates pre-analyzed demo if model changes. */
-export const POSE_MODEL_SHA256 =
-  '4eaa5eb7a98365221087693fcc286334cf0858e2eb6e15b506aa4a7ecdcec4ad';
+export { POSE_MODEL_NAME, POSE_MODEL_SHA256 };
 export function resolvePublicAssetPath(
   relativePath: string,
   baseUrl: string = import.meta.env.BASE_URL ?? '/',

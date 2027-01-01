@@ -4,7 +4,6 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
-  Clock,
   Lock,
   Play,
   Upload,
@@ -27,6 +26,8 @@ interface StartScreenProps {
   onDismissError: () => void;
 }
 
+type IllustrationPhase = 'tossing_hand' | 'knees';
+
 export function StartScreen({
   isLoadingVideo,
   errorMessage,
@@ -38,6 +39,7 @@ export function StartScreen({
 }: StartScreenProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [guideOpen, setGuideOpen] = useState(defaultGuideOpen);
+  const [diagramPct, setDiagramPct] = useState<number>(38);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -61,21 +63,40 @@ export function StartScreen({
   const demoReady = isGuidedLessonReady(viewingDemo);
   const lessonQuestion = viewingDemo.lessonQuestion ?? DEMO_CARRYOVER_QUESTION;
 
+  // Interactive instructional diagram geometry (pure illustration — never video analysis or Zverev)
+  const activePhase: IllustrationPhase = diagramPct <= 55 ? 'tossing_hand' : 'knees';
+  const tossLift = Math.exp(-(((diagramPct - 38) / 28) ** 2));
+  const wristX = 188 + tossLift * 8;
+  const wristY = 46 - tossLift * 28;
+  const kneeBend = Math.exp(-(((diagramPct - 58) / 22) ** 2));
+  const kneeDrive = Math.max(0, (diagramPct - 62) / 38);
+  const hipY = 53 + kneeBend * 5 - kneeDrive * 6;
+  const frontKneeX = 175 + kneeBend * 12 - kneeDrive * 5;
+  const frontKneeY = 63 + kneeBend * 2 - kneeDrive * 4;
+  const backKneeX = 169 + kneeBend * 4 - kneeDrive * 2;
+  const backKneeY = 64 + kneeBend * 2 - kneeDrive * 3;
+  const footY = 74 - kneeDrive * 3;
+
+  const phaseExplanation =
+    activePhase === 'tossing_hand'
+      ? 'Tossing hand: Replay 360 finds the highest visible frame of your tossing wrist (not the ball).'
+      : 'Knees: Replay 360 finds the first visible frame where your knees begin straightening upward out of the bend.';
+
   return (
     <main className="page-container start-page-showcase">
       <section className="start-layout-workspace" aria-labelledby="start-heading">
         <div className="start-hero-header">
           <h1 id="start-heading" className="start-title">
-            See how your serve comes together
+            See your serve, frame by frame.
           </h1>
           <p className="start-lead">
-            Watch your tossing arm and knees move frame by frame—privately on your device.
+            See when your tossing hand peaks and your knees start to straighten.
           </p>
         </div>
 
-        {/* Two-choice athlete workspace: Personal serve path OR Guided Zverev Demo */}
+        {/* Athlete workspace: Upload/Record primary card + Guided Demo (when ready) OR interactive illustration */}
         <div className="workspace-split-grid">
-          {/* Card 1: Personal serve analysis + recording */}
+          {/* Card 1: Primary personal serve analysis + recording */}
           <div
             id="video-dropzone"
             className="upload-zone workspace-card workspace-card-primary"
@@ -87,13 +108,6 @@ export function StartScreen({
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
           >
-            <div className="workspace-card-head">
-              <span className="section-label" style={{ margin: 0 }}>
-                Your serve
-              </span>
-              <span className="badge badge-ok">On-device</span>
-            </div>
-
             <div className="start-primary-actions">
               <button
                 id="btn-choose-video"
@@ -118,7 +132,7 @@ export function StartScreen({
               </button>
             </div>
 
-            {/* Compact original court-side framing illustration */}
+            {/* Compact side-view framing diagram */}
             <div
               id="start-framing-diagram"
               className="start-framing-strip"
@@ -126,27 +140,27 @@ export function StartScreen({
             >
               <svg
                 className="start-framing-svg"
-                viewBox="0 0 280 84"
+                viewBox="0 0 280 88"
                 role="img"
-                aria-label="Camera placed to the side showing full player from shoes to tossing hand with headroom above"
+                aria-label="Side camera placed 15 to 20 feet away showing full server from shoes to raised tossing hand with headroom above"
               >
                 <rect
                   x="96"
                   y="6"
                   width="174"
-                  height="72"
+                  height="76"
                   rx="6"
-                  fill="rgba(16, 20, 25, 0.9)"
-                  stroke="rgba(212, 255, 42, 0.45)"
+                  fill="rgba(16, 20, 25, 0.92)"
+                  stroke="rgba(212, 255, 42, 0.55)"
                   strokeDasharray="4 3"
-                  strokeWidth="1.2"
+                  strokeWidth="1.4"
                 />
                 <line
                   x1="104"
-                  y1="71"
+                  y1="74"
                   x2="262"
-                  y2="71"
-                  stroke="rgba(255,255,255,0.22)"
+                  y2="74"
+                  stroke="rgba(255,255,255,0.28)"
                   strokeWidth="1.2"
                 />
                 <line
@@ -154,11 +168,11 @@ export function StartScreen({
                   y1="14"
                   x2="262"
                   y2="14"
-                  stroke="rgba(212,255,42,0.25)"
+                  stroke="rgba(212,255,42,0.3)"
                   strokeDasharray="2 3"
                   strokeWidth="1"
                 />
-                <text x="206" y="13" fill="#b8d94c" fontSize="7.5" fontFamily="Inter, sans-serif">
+                <text x="196" y="13" fill="#d4ff2a" fontSize="8" fontWeight="600" fontFamily="Inter, sans-serif">
                   headroom
                 </text>
                 <circle cx="176" cy="31" r="5" fill="#e5ecf4" />
@@ -168,36 +182,42 @@ export function StartScreen({
                   x2="174"
                   y2="52"
                   stroke="#e5ecf4"
-                  strokeWidth="2.4"
+                  strokeWidth="2.6"
                   strokeLinecap="round"
                 />
                 <line
                   x1="176"
                   y1="39"
-                  x2="192"
-                  y2="21"
+                  x2="194"
+                  y2="20"
                   stroke="#d4ff2a"
-                  strokeWidth="2.2"
+                  strokeWidth="2.5"
                   strokeLinecap="round"
                 />
-                <circle cx="192" cy="21" r="3" fill="#d4ff2a" />
+                <circle cx="194" cy="20" r="3.6" fill="#d4ff2a" />
+                <text x="202" y="24" fill="#d4ff2a" fontSize="7.5" fontFamily="Inter, sans-serif">
+                  hand
+                </text>
                 <polyline
-                  points="174,52 183,61 175,70"
+                  points="174,52 184,62 175,73"
                   fill="none"
                   stroke="#38bdf8"
-                  strokeWidth="2.2"
+                  strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
                 <polyline
-                  points="174,52 169,62 165,70"
+                  points="174,52 169,63 165,73"
                   fill="none"
                   stroke="#94a3b8"
-                  strokeWidth="2"
+                  strokeWidth="2.1"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
-                <circle cx="183" cy="61" r="2.6" fill="#38bdf8" />
+                <circle cx="184" cy="62" r="3.2" fill="#38bdf8" />
+                <text x="192" y="65" fill="#38bdf8" fontSize="7.5" fontFamily="Inter, sans-serif">
+                  knees
+                </text>
                 <rect
                   x="12"
                   y="34"
@@ -205,45 +225,45 @@ export function StartScreen({
                   height="16"
                   rx="3"
                   fill="#1b222c"
-                  stroke="#94a3b8"
-                  strokeWidth="1.2"
+                  stroke="#cbd5e1"
+                  strokeWidth="1.3"
                 />
-                <polygon points="36,39 43,35 43,49 36,45" fill="#94a3b8" />
+                <polygon points="36,39 44,35 44,49 36,45" fill="#cbd5e1" />
                 <line
                   x1="46"
                   y1="42"
                   x2="94"
                   y2="12"
-                  stroke="rgba(212,255,42,0.22)"
-                  strokeWidth="1"
+                  stroke="rgba(212,255,42,0.28)"
+                  strokeWidth="1.1"
                 />
                 <line
                   x1="46"
                   y1="42"
                   x2="94"
-                  y2="72"
-                  stroke="rgba(212,255,42,0.22)"
-                  strokeWidth="1"
+                  y2="76"
+                  stroke="rgba(212,255,42,0.28)"
+                  strokeWidth="1.1"
                 />
-                <text x="10" y="64" fill="#9aa7b8" fontSize="8" fontFamily="Inter, sans-serif">
-                  Side camera
+                <text x="10" y="64" fill="#cbd5e1" fontSize="8.2" fontWeight="600" fontFamily="Inter, sans-serif">
+                  Side view
                 </text>
-                <text x="10" y="74" fill="#7c8a9d" fontSize="7.2" fontFamily="Inter, sans-serif">
+                <text x="10" y="75" fill="#94a3b8" fontSize="7.4" fontFamily="Inter, sans-serif">
                   15–20 ft away
                 </text>
               </svg>
               <div className="start-framing-copy">
-                <strong>Quick framing check</strong>
+                <strong>Film from the side</strong>
                 <span>
-                  Film from the side showing shoes to tossing hand with room above. Or drop an MP4,
-                  MOV, or WebM clip anywhere here.
+                  Keep shoes, knees, and raised tossing hand inside the frame. Drop an MP4, MOV, or
+                  WebM clip here.
                 </span>
               </div>
             </div>
 
             <div className="local-privacy-note">
               <Lock size={13} />
-              <span>Your serve video stays strictly on your device and is never uploaded.</span>
+              <span>Processed privately on your device—your video is never uploaded.</span>
             </div>
 
             <input
@@ -265,7 +285,7 @@ export function StartScreen({
             />
           </div>
 
-          {/* Card 2: Interactive Guided Demo (Alexander Zverev · First serve) */}
+          {/* Card 2: Verified Zverev Guided Demo (ONLY when ready) OR Compact Interactive Illustration */}
           {demoReady ? (
             <button
               id="btn-watch-zverev-demo"
@@ -278,63 +298,228 @@ export function StartScreen({
                 <span className="section-label" style={{ margin: 0 }}>
                   Interactive guided demo
                 </span>
-                <span className="badge badge-lime">No video needed</span>
+                <span className="badge badge-lime">Ready</span>
               </div>
-
               {viewingDemo.posterUrl && (
-                <div className="start-demo-poster">
+                <div className="workspace-demo-poster">
                   <img
                     src={viewingDemo.posterUrl}
-                    alt={`${viewingDemo.playerName} first serve preview frame`}
-                    className="start-demo-poster-img"
+                    alt={`${viewingDemo.playerName} first serve preview`}
                   />
                 </div>
               )}
-
-              <div className="workspace-demo-copy">
+              <div className="workspace-demo-body">
                 <h2 className="workspace-demo-title">{viewingDemo.playerName} · First serve</h2>
                 <p className="workspace-demo-question">{lessonQuestion}</p>
               </div>
-
-              <span className="btn btn-secondary-lime btn-lg" style={{ width: '100%' }}>
-                <Play size={16} />
+              <span className="btn btn-secondary-lime" style={{ width: '100%' }}>
+                <Play size={15} />
                 <span>Try the demo</span>
               </span>
             </button>
           ) : (
-            <div
-              id="zverev-demo-unavailable-card"
-              className="workspace-card workspace-demo-blocked"
-              aria-live="polite"
+            <section
+              id="interactive-how-it-works"
+              className="workspace-card workspace-illustration-card"
+              aria-label="Interactive illustration of how Replay 360 review works"
             >
               <div className="workspace-card-head">
                 <span className="section-label" style={{ margin: 0 }}>
-                  Guided demo
+                  How the review works
                 </span>
-                <span className="badge badge-warn">
-                  <Clock size={11} style={{ marginRight: 4 }} />
-                  Temporarily unavailable
+                <span className="badge" id="badge-illustration-disclaimer">
+                  Illustration · Not a video analysis
                 </span>
               </div>
 
-              <div className="workspace-demo-copy">
-                <h2 className="workspace-demo-title">{viewingDemo.playerName} · First serve</h2>
-                <p className="workspace-demo-question">{lessonQuestion}</p>
-                <p id="zverev-demo-blocked-reason" className="workspace-demo-blocked-copy">
-                  The interactive Alexander Zverev first-serve lesson is paused while we finalize an
-                  authorized single-serve clip with verified checkpoints. Personal on-device serve
-                  analysis works right now.
-                </p>
+              <div className="illustration-stage">
+                <svg
+                  className="illustration-svg"
+                  viewBox="0 0 280 96"
+                  role="img"
+                  aria-label="Schematic serve illustration showing tossing hand and knee straightening checkpoints"
+                >
+                  <rect
+                    x="14"
+                    y="6"
+                    width="252"
+                    height="82"
+                    rx="8"
+                    fill="rgba(11, 13, 16, 0.9)"
+                    stroke="rgba(255,255,255,0.09)"
+                    strokeWidth="1"
+                  />
+                  {/* Court baseline */}
+                  <line
+                    x1="28"
+                    y1="76"
+                    x2="252"
+                    y2="76"
+                    stroke="rgba(255,255,255,0.2)"
+                    strokeWidth="1.2"
+                  />
+                  {/* Head */}
+                  <circle cx="174" cy={hipY - 22} r="5.2" fill="#e5ecf4" />
+                  {/* Torso */}
+                  <line
+                    x1="174"
+                    y1={hipY - 17}
+                    x2="173"
+                    y2={hipY}
+                    stroke="#e5ecf4"
+                    strokeWidth="2.8"
+                    strokeLinecap="round"
+                  />
+                  {/* Racket arm schematic */}
+                  <polyline
+                    points={`174,${hipY - 13} 162,${hipY - 6} 156,${hipY - 18}`}
+                    fill="none"
+                    stroke="#94a3b8"
+                    strokeWidth="2.1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {/* Tossing arm */}
+                  <line
+                    x1="174"
+                    y1={hipY - 13}
+                    x2={wristX}
+                    y2={wristY}
+                    stroke={activePhase === 'tossing_hand' ? '#d4ff2a' : '#cbd5e1'}
+                    strokeWidth={activePhase === 'tossing_hand' ? '2.8' : '2.1'}
+                    strokeLinecap="round"
+                  />
+                  {/* Tossing wrist highlight */}
+                  {activePhase === 'tossing_hand' && (
+                    <circle
+                      cx={wristX}
+                      cy={wristY}
+                      r="8"
+                      fill="rgba(212,255,42,0.16)"
+                      stroke="#d4ff2a"
+                      strokeWidth="1.4"
+                    />
+                  )}
+                  <circle
+                    cx={wristX}
+                    cy={wristY}
+                    r="3.2"
+                    fill={activePhase === 'tossing_hand' ? '#d4ff2a' : '#94a3b8'}
+                  />
+                  {/* Back leg */}
+                  <polyline
+                    points={`173,${hipY} ${backKneeX},${backKneeY} 165,${footY}`}
+                    fill="none"
+                    stroke="#64748b"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {/* Front leg */}
+                  <polyline
+                    points={`173,${hipY} ${frontKneeX},${frontKneeY} 176,${footY}`}
+                    fill="none"
+                    stroke={activePhase === 'knees' ? '#38bdf8' : '#cbd5e1'}
+                    strokeWidth={activePhase === 'knees' ? '2.8' : '2.2'}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {/* Knee guide ring */}
+                  {activePhase === 'knees' && (
+                    <circle
+                      cx={frontKneeX}
+                      cy={frontKneeY}
+                      r="8"
+                      fill="rgba(56,189,248,0.16)"
+                      stroke="#38bdf8"
+                      strokeWidth="1.4"
+                    />
+                  )}
+                  <circle
+                    cx={frontKneeX}
+                    cy={frontKneeY}
+                    r="3"
+                    fill={activePhase === 'knees' ? '#38bdf8' : '#94a3b8'}
+                  />
+                  {/* Left schematic callout */}
+                  <text
+                    x="28"
+                    y="28"
+                    fill={activePhase === 'tossing_hand' ? '#d4ff2a' : '#94a3b8'}
+                    fontSize="9"
+                    fontWeight="600"
+                    fontFamily="Inter, sans-serif"
+                  >
+                    1. Tossing hand peak
+                  </text>
+                  <text
+                    x="28"
+                    y="43"
+                    fill={activePhase === 'knees' ? '#38bdf8' : '#94a3b8'}
+                    fontSize="9"
+                    fontWeight="600"
+                    fontFamily="Inter, sans-serif"
+                  >
+                    2. Knees start straightening
+                  </text>
+                </svg>
               </div>
-            </div>
+
+              <div className="illustration-controls">
+                <div className="illustration-phase-btns" role="group" aria-label="Select checkpoint illustration">
+                  <button
+                    id="btn-illustration-toss"
+                    type="button"
+                    className="btn btn-sm"
+                    data-active={activePhase === 'tossing_hand'}
+                    onClick={() => setDiagramPct(38)}
+                  >
+                    Tossing hand
+                  </button>
+                  <button
+                    id="btn-illustration-knees"
+                    type="button"
+                    className="btn btn-sm"
+                    data-active={activePhase === 'knees'}
+                    onClick={() => setDiagramPct(72)}
+                  >
+                    Knees
+                  </button>
+                </div>
+
+                <input
+                  id="slider-illustration-timeline"
+                  type="range"
+                  className="compare-scrubber"
+                  aria-label="Illustration serve timeline"
+                  min={0}
+                  max={100}
+                  value={diagramPct}
+                  onChange={(e) => setDiagramPct(Number(e.target.value))}
+                />
+              </div>
+
+              <p id="illustration-caption" className="illustration-caption">
+                {phaseExplanation}
+              </p>
+            </section>
           )}
         </div>
 
+        {!demoReady && (
+          <p id="zverev-demo-status-note" className="start-secondary-status">
+            Pro lesson ({viewingDemo.playerName} · First serve) is paused while we finalize an
+            authorized clip—personal on-device analysis works right now.
+          </p>
+        )}
+
         {errorMessage && (
-          <div id="upload-error-alert" className="alert-box alert-box-error" role="alert">
-            <AlertCircle size={16} />
+          <div id="start-error-alert" className="alert-box alert-box-error" role="alert">
+            <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
             <div style={{ flex: 1 }}>
-              <strong style={{ display: 'block', marginBottom: 2 }}>Unable to open file</strong>
+              <strong style={{ display: 'block', marginBottom: 2 }}>
+                Couldn’t open that video
+              </strong>
               <span>{errorMessage}</span>
             </div>
             <button
@@ -348,29 +533,30 @@ export function StartScreen({
           </div>
         )}
 
-        {/* Collapsible "How to film" section */}
-        <section className="collapsible-panel" aria-labelledby="how-to-film-toggle">
+        {/* Collapsible extended filming guide */}
+        <div className="collapsible-panel">
           <button
-            id="how-to-film-toggle"
+            id="btn-toggle-filming-guide"
             type="button"
             className="collapsible-trigger"
             aria-expanded={guideOpen}
+            aria-controls="filming-guide-panel"
             onClick={() => setGuideOpen((prev) => !prev)}
           >
             <span className="collapsible-trigger-left">
-              <Video size={16} style={{ color: 'var(--accent-lime)' }} />
+              <Video size={15} style={{ color: 'var(--accent-lime)' }} />
               <span>How to film</span>
-              <span className="collapsible-trigger-sub">Side view · full body · 60 fps ideal</span>
+              <span className="collapsible-trigger-hint">Side view · full body · 60 fps ideal</span>
             </span>
-            {guideOpen ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
+            {guideOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           </button>
 
           {guideOpen && (
-            <div className="collapsible-body">
+            <div id="filming-guide-panel" className="collapsible-body">
               <FilmingGuide />
             </div>
           )}
-        </section>
+        </div>
       </section>
     </main>
   );

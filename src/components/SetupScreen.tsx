@@ -65,7 +65,7 @@ export function SetupScreen({
   const isConsistencySlot = mode === 'consistency_slot';
   const isSecondarySetup = isServeB || isConsistencySlot;
   const activeSlotLabel = slotLabel ?? (isServeB ? 'Serve B' : 'Serve');
-  const currentRecordingSpeed = athleteContext.recordingSpeed ?? 'normal';
+  const currentRecordingSpeed = athleteContext.recordingSpeed ?? 'unknown';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
 
@@ -560,8 +560,9 @@ export function SetupScreen({
                   id="setup-speed-warning"
                   style={{ margin: '4px 0 0', fontSize: 11.5, color: 'var(--status-warn)', lineHeight: 1.45 }}
                 >
-                  Visual replay will still work, but real-world millisecond timing will be withheld
-                  and excluded from normal-speed comparisons.
+                  {currentRecordingSpeed === 'unknown'
+                    ? 'Tap Normal speed if recorded in real time to unlock exact seconds—or keep Not sure for visual checkpoints and replay only.'
+                    : 'Visual checkpoints and replay still work, while real-world millisecond numbers are withheld.'}
                 </p>
               )}
             </div>

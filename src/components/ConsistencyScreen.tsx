@@ -17,7 +17,7 @@ import {
   formatServeResultTag,
   type ExcludedServeNote,
 } from '../analysis/consistencyAnalyzer';
-import { isRealTimeTimingAllowed } from '../analysis/recordingSpeedPolicy';
+import { getRecordingSpeed, isRealTimeTimingAllowed } from '../analysis/recordingSpeedPolicy';
 import type {
   ComparisonSyncAnchor,
   PracticeServeSlot,
@@ -89,6 +89,7 @@ export function ConsistencyScreen({
   const report = analyzeConsistencySet(slots);
   const [thumbPhase, setThumbPhase] = useState<ComparisonSyncAnchor>('toss_peak');
   const [timelineAnchor, setTimelineAnchor] = useState<ComparisonSyncAnchor>('toss_peak');
+  const [mobileActiveSlot, setMobileActiveSlot] = useState<0 | 1 | 2>(0);
   const [selectedPair, setSelectedPair] = useState<Array<0 | 1 | 2>>(() => {
     const filledIndices = slots
       .map((s, idx) => (s ? (idx as 0 | 1 | 2) : null))
@@ -147,9 +148,19 @@ export function ConsistencyScreen({
     <main className="page-container consistency-page">
       <div className="consistency-header">
         <div>
-          <div className="section-label" style={{ marginBottom: 4 }}>
-            <Layers size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />
-            Practice Set · Check My Consistency ({report.totalFilledCount} of 3)
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+            <span className="section-label" style={{ margin: 0 }}>
+              <Layers size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />
+              Practice Set · Check My Consistency ({report.totalFilledCount} of 3)
+            </span>
+            {report.totalFilledCount >= 2 && (
+              <span
+                id="consistency-usable-badge"
+                className={`badge ${report.usableIntervals.length < report.totalFilledCount ? 'badge-warn' : 'badge-ok'}`}
+              >
+                {report.usableIntervals.length} of {report.totalFilledCount} usable
+              </span>
+            )}
           </div>
           <h1 id="consistency-summary-headline" className="consistency-title">
             {report.summaryHeadline}
@@ -233,11 +244,35 @@ export function ConsistencyScreen({
         </div>
       )}
 
+      {/* Compact mobile Serve 1 / Serve 2 / Serve 3 selector so narrow screens show full-width legible frames */}
+      <div
+        id="consistency-mobile-selector"
+        className="consistency-mobile-selector"
+        role="tablist"
+        aria-label="Choose serve slot"
+      >
+        {([0, 1, 2] as const).map((idx) => (
+          <button
+            key={idx}
+            id={`btn-mobile-slot-${idx + 1}`}
+            type="button"
+            role="tab"
+            aria-selected={mobileActiveSlot === idx}
+            className="speed-pill"
+            data-active={mobileActiveSlot === idx}
+            onClick={() => setMobileActiveSlot(idx)}
+          >
+            Serve {idx + 1}
+          </button>
+        ))}
+      </div>
+
       {/* Three clickable serve tiles */}
       <section className="consistency-grid" aria-label="Three practice serves">
         {([0, 1, 2] as const).map((idx) => {
           const slot = slots[idx];
           const isSelected = selectedPair.includes(idx);
+          const isMobileActive = mobileActiveSlot === idx;
 
           if (!slot) {
             return (
@@ -245,6 +280,7 @@ export function ConsistencyScreen({
                 key={idx}
                 id={`consistency-slot-${idx + 1}`}
                 className="consistency-slot-card consistency-slot-empty"
+                data-mobile-active={isMobileActive}
               >
                 <div className="consistency-slot-top">
                   <span className="section-label" style={{ margin: 0 }}>
@@ -292,7 +328,7 @@ export function ConsistencyScreen({
             );
           }
 
-          const speed = slot.recordingSpeed ?? slot.analysis.recordingSpeed ?? 'normal';
+          const speed = getRecordingSpeed(slot.recordingSpeed ?? slot.analysis.recordingSpeed);
           const normalSpeed = isRealTimeTimingAllowed(speed);
           const isManual =
             slot.analysis.timing.provenance === 'manually_marked' ||
@@ -325,6 +361,7 @@ export function ConsistencyScreen({
               id={`consistency-slot-${idx + 1}`}
               className="consistency-slot-card"
               data-selected={isSelected}
+              data-mobile-active={isMobileActive}
             >
               <div className="consistency-slot-top">
                 <button

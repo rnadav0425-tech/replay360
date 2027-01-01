@@ -34,8 +34,14 @@ export interface PlainEnglishSummary {
 export interface ServeCoachingGuidance {
   kind: 'supported' | 'needs_better_footage' | 'device_retry';
   kicker: string;
+  /** Strictly separates camera-only observation from user-adjusted / mixed observation */
+  evidenceLayerTitle: 'What the camera saw' | 'What the camera saw + what you marked' | 'What you marked';
   /** Separated camera measurement grounded in frames */
   observation: string;
+  /** Explicit summary of manual adjustments when the athlete corrected one or both moments */
+  manualCorrectionNote?: string | null;
+  /** Compact speed caveat placed beside withheld real-time numbers */
+  speedCaveat?: string | null;
   /** Separated athlete-reported note (only when athlete tagged an optional result) */
   athleteReportedNote?: string | null;
   showMeTarget:
@@ -70,9 +76,43 @@ function normalizeReasonFragment(reason: string | undefined, fallback: string): 
   return raw.charAt(0).toLowerCase() + raw.slice(1);
 }
 
+function buildManualSeparation(analysis: ServeTimingAnalysis): {
+  evidenceLayerTitle: ServeCoachingGuidance['evidenceLayerTitle'];
+  manualCorrectionNote: string | null;
+} {
+  const tossManual = analysis.tossWristPeak.detected && analysis.tossWristPeak.origin === 'user_adjusted';
+  const legManual =
+    analysis.legExtensionOnset.detected && analysis.legExtensionOnset.origin === 'user_adjusted';
+  const precision = analysis.cadence.timestampPrecision;
+
+  if (tossManual && legManual) {
+    return {
+      evidenceLayerTitle: 'What you marked',
+      manualCorrectionNote: `You manually marked both frames (tossing hand ${formatMomentTimestamp(analysis.tossWristPeak.timestampSec, precision)}, knees ${formatMomentTimestamp(analysis.legExtensionOnset.timestampSec, precision)}).`,
+    };
+  }
+  if (tossManual) {
+    return {
+      evidenceLayerTitle: 'What the camera saw + what you marked',
+      manualCorrectionNote: `You manually adjusted the tossing hand frame to ${formatMomentTimestamp(analysis.tossWristPeak.timestampSec, precision)}; the camera estimated knee straightening.`,
+    };
+  }
+  if (legManual) {
+    return {
+      evidenceLayerTitle: 'What the camera saw + what you marked',
+      manualCorrectionNote: `You manually adjusted the knee-straightening frame to ${formatMomentTimestamp(analysis.legExtensionOnset.timestampSec, precision)}; the camera estimated the tossing hand.`,
+    };
+  }
+  return {
+    evidenceLayerTitle: 'What the camera saw',
+    manualCorrectionNote: null,
+  };
+}
+
 /**
  * Builds one plain-English headline + sentence describing strictly what was observed in this clip.
- * - Withholds real-world millisecond timing claims when recordingSpeed is 'slow_motion' or 'unknown'.
+ * - For slow-motion / unknown-speed clips with clean checkpoints, leads with the visible movement
+ *   and puts a compact speed note alongside the withheld real-world milliseconds.
  * - Never invents a timing difference or coaching prescription when either moment is unclear.
  */
 export function buildPlainEnglishSummary(
@@ -80,28 +120,54 @@ export function buildPlainEnglishSummary(
   playerDisplayName?: string,
 ): PlainEnglishSummary {
   const recSpeed = getRecordingSpeed(analysis);
+  const toss = analysis.tossWristPeak;
+  const leg = analysis.legExtensionOnset;
+  const precision = analysis.cadence.timestampPrecision;
+
+  if (
+    !toss.detected &&
+    !leg.detected &&
+    (toss.unavailableCode === 'device_skipped_frames' ||
+      leg.unavailableCode === 'device_skipped_frames')
+  ) {
+    const gapText =
+      analysis.cadence.maxIntervalMs !== null
+        ? ` (gaps up to ${Math.round(analysis.cadence.maxIntervalMs)} ms across ${analysis.cadence.uniqueDecodedFrameCount} decoded frames)`
+        : '';
+    return {
+      headline: 'This device skipped part of the video',
+      sentence: `Frame decoding skipped stretches of the clip${gapText}, so Replay 360 couldn’t verify either moment. Your video may be completely fine—try analyzing again or closing heavy browser tabs instead of refilming.`,
+    };
+  }
+
   if (!isRealTimeTimingAllowed(recSpeed)) {
     const speedPhrase = describeSingleNonNormalReason(recSpeed);
+    if (toss.detected && leg.detected && analysis.timing.available) {
+      const orderHeadline =
+        analysis.timing.category === 'leg_after_toss_peak'
+          ? 'Tossing hand peaked before knees started to straighten'
+          : analysis.timing.category === 'leg_before_toss_peak'
+            ? 'Knees started straightening before tossing hand peaked'
+            : 'Tossing hand peak and knee straightening happened close together';
+      return {
+        headline: orderHeadline,
+        sentence: `Both checkpoints are visible in the frames below—tap either image to inspect it. Real-world milliseconds are withheld because this clip is ${speedPhrase}.`,
+      };
+    }
     return {
-      headline: 'Visual replay only — real-world timing withheld',
-      sentence: `Because this recording is ${speedPhrase}, Replay 360 lets you inspect the motion visually without making real-world millisecond claims or comparing raw times against normal-speed clips. ${PLAYBACK_SPEED_CLARIFICATION}`,
+      headline: 'Visual replay ready — real-world timing withheld',
+      sentence: `Because this recording is ${speedPhrase}, Replay 360 lets you inspect the frames visually without real-world millisecond claims. ${PLAYBACK_SPEED_CLARIFICATION}`,
     };
   }
 
   if (analysis.timing.available) {
     if (
       playerDisplayName &&
-      analysis.tossWristPeak.timestampSec !== null &&
-      analysis.legExtensionOnset.timestampSec !== null
+      toss.timestampSec !== null &&
+      leg.timestampSec !== null
     ) {
-      const tossTime = formatMomentTimestamp(
-        analysis.tossWristPeak.timestampSec,
-        analysis.cadence.timestampPrecision,
-      );
-      const legTime = formatMomentTimestamp(
-        analysis.legExtensionOnset.timestampSec,
-        analysis.cadence.timestampPrecision,
-      );
+      const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
+      const legTime = formatMomentTimestamp(leg.timestampSec, precision);
       const possessive = playerDisplayName.endsWith('s')
         ? `${playerDisplayName}’`
         : `${playerDisplayName}’s`;
@@ -128,10 +194,6 @@ export function buildPlainEnglishSummary(
       sentence: analysis.timing.neutralExplanation,
     };
   }
-
-  const toss = analysis.tossWristPeak;
-  const leg = analysis.legExtensionOnset;
-  const precision = analysis.cadence.timestampPrecision;
 
   if (toss.detected && toss.timestampSec !== null && !leg.detected) {
     const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
@@ -187,14 +249,6 @@ export function buildPlainEnglishSummary(
   };
 }
 
-/**
- * Generates one credible, evidence-grounded coaching card for an analyzed serve:
- * - Measured observation FIRST, strictly tied to this clip's detected timestamps
- * - A "Show me" slow-motion replay demonstrating the measured sequence
- * - A clearly labeled suggested practice experiment (never presented as a diagnosed mistake
- *   or based on unvalidated millisecond cutoffs / repeatability standards)
- * - Guidance to compare multiple recordings to assess consistency rather than generalizing from one clip
- */
 export function buildServeCoachingGuidance(
   analysis: ServeTimingAnalysis,
   resultTag?: ServeResultTag | null,
@@ -203,6 +257,7 @@ export function buildServeCoachingGuidance(
   const leg = analysis.legExtensionOnset;
   const precision = analysis.cadence.timestampPrecision;
   const recSpeed = getRecordingSpeed(analysis);
+  const { evidenceLayerTitle, manualCorrectionNote } = buildManualSeparation(analysis);
 
   const athleteReportedNote = resultTag
     ? `You marked this serve: ${formatServeResultTag(resultTag)}. Replay 360 does not detect ball flight or assume your timing caused that outcome.`
@@ -216,10 +271,11 @@ export function buildServeCoachingGuidance(
     return {
       kind: 'device_retry',
       kicker: 'Playback capture check',
+      evidenceLayerTitle: 'What the camera saw',
       observation: `Your browser skipped frames during analysis (${gapText}), so this serve was not evaluated yet.`,
       athleteReportedNote,
       showMeTarget: null,
-      experimentLabel: 'Suggested next step',
+      experimentLabel: 'What to try',
       exerciseTitle: 'Re-run on-device tracking',
       exerciseSteps:
         'Close heavy browser tabs and tap Analyze again. Your recording itself may already be clear.',
@@ -229,13 +285,27 @@ export function buildServeCoachingGuidance(
   }
 
   if (!isRealTimeTimingAllowed(recSpeed)) {
+    const speedCaveat =
+      recSpeed === 'slow_motion'
+        ? 'Real-world milliseconds are withheld because this clip is already slowed down.'
+        : 'Real-world milliseconds are withheld because original recording speed was left as Not sure (tap Adjust clip to confirm Normal speed).';
+
+    const visualObs =
+      toss.detected && leg.detected && analysis.timing.available
+        ? analysis.timing.category === 'leg_after_toss_peak'
+          ? 'In this clip, your tossing hand reached its highest point before your knees began straightening. Tap either frame below or press Show me to watch the transition.'
+          : analysis.timing.category === 'leg_before_toss_peak'
+            ? 'In this clip, your knees began straightening before your tossing hand reached its highest point. Tap either frame below or press Show me to watch the transition.'
+            : 'In this clip, your tossing hand peak and knee straightening occur very close together. Tap either frame below or press Show me to inspect the frames.'
+        : 'Use the video player and checkpoints to inspect your motion visually.';
+
     return {
       kind: 'supported',
       kicker: 'What should I look at on my next serve?',
-      observation:
-        recSpeed === 'slow_motion'
-          ? `This clip is marked as already slowed down. Watch the tossing arm and leg motion visually in replay—real-world milliseconds are withheld because the true slow-motion factor is unknown. ${PLAYBACK_SPEED_CLARIFICATION}`
-          : `This clip’s original recording speed is marked unknown. Watch the motion visually in replay—real-world milliseconds are withheld until recorded at normal speed. ${PLAYBACK_SPEED_CLARIFICATION}`,
+      evidenceLayerTitle,
+      observation: visualObs,
+      manualCorrectionNote,
+      speedCaveat,
       athleteReportedNote,
       showMeTarget:
         toss.detected && leg.detected
@@ -247,13 +317,25 @@ export function buildServeCoachingGuidance(
                 timestampSec: toss.timestampSec,
                 label: 'Show me',
               }
-            : null,
-      experimentLabel: 'Optional practice experiment',
-      exerciseTitle: 'Record 3 normal-speed serves from the same side angle',
+            : leg.detected && leg.timestampSec !== null
+              ? {
+                  mode: 'moment',
+                  target: 'leg_extension',
+                  timestampSec: leg.timestampSec,
+                  label: 'Show me',
+                }
+              : null,
+      experimentLabel: 'What to try (optional practice experiment)',
+      exerciseTitle:
+        recSpeed === 'unknown'
+          ? 'Confirm normal speed or film 3 normal-speed serves'
+          : 'Record 3 normal-speed serves from this same side angle',
       exerciseSteps:
-        'Use your phone’s normal-speed camera (30 or 60 fps) so Replay 360 can measure real-world timing and check repeatability across three serves.',
+        recSpeed === 'unknown'
+          ? 'If this clip was recorded at normal phone speed, tap Adjust clip and pick Normal speed to unlock exact seconds—or keep reviewing visually.'
+          : 'Use your phone’s normal-speed camera (30 or 60 fps) so Replay 360 can measure real-world timing across three serves.',
       nextRecordingCheck:
-        'Use Check my consistency to inspect three normal-speed serves side by side.',
+        'Use Check two more serves to see whether this visual sequence repeats.',
     };
   }
 
@@ -270,15 +352,17 @@ export function buildServeCoachingGuidance(
       return {
         kind: 'supported',
         kicker: 'What should I look at on my next serve?',
+        evidenceLayerTitle,
         observation: `In this single serve, your knees began straightening at ${legTime}—about ${absSec}s before your tossing hand reached its highest point at ${tossTime}${minKneeText}. Neither order is automatically right or wrong.`,
+        manualCorrectionNote,
         athleteReportedNote,
         showMeTarget: { mode: 'replay_both', label: 'Show me' },
-        experimentLabel: 'Optional practice experiment (not a diagnosed mistake)',
+        experimentLabel: 'What to try (optional practice experiment)',
         exerciseTitle: 'Notice how your toss lift and leg drive feel together',
         exerciseSteps:
           'Hit three relaxed serves at your natural rhythm and pay attention to whether starting leg drive while the tossing arm is still lifting feels balanced or rushed—you can also test pausing your knees slightly longer on one rep to compare the feel.',
         nextRecordingCheck:
-          'One recording does not establish a habit. Use Check my consistency with 3 serves from this same side angle to see whether this order repeats.',
+          'One recording does not establish a habit. Use Check two more serves from this same side angle to see whether this order repeats.',
       };
     }
 
@@ -286,15 +370,17 @@ export function buildServeCoachingGuidance(
       return {
         kind: 'supported',
         kicker: 'What should I look at on my next serve?',
+        evidenceLayerTitle,
         observation: `In this single serve, your tossing hand peak (${tossTime}) and knee straightening (${legTime}) occurred too close together to separate at this clip’s frame resolution${minKneeText}.`,
+        manualCorrectionNote,
         athleteReportedNote,
         showMeTarget: { mode: 'replay_both', label: 'Show me' },
-        experimentLabel: 'Optional practice experiment (not a diagnosed mistake)',
+        experimentLabel: 'What to try (optional practice experiment)',
         exerciseTitle: 'Check rhythm repeatability across three relaxed serves',
         exerciseSteps:
           'Hit a short set of three relaxed serves focusing on repeating a smooth toss lift and knee load rather than chasing extra pace, and note how your balance feels into contact.',
         nextRecordingCheck:
-          'One recording does not establish a pattern. Film 3 serves at 60 fps from this same side angle and open Check my consistency to see whether these moments stay tightly paired.',
+          'One recording does not establish a pattern. Film 3 serves at 60 fps from this same side angle and open Check two more serves to see whether these moments stay tightly paired.',
       };
     }
 
@@ -302,15 +388,17 @@ export function buildServeCoachingGuidance(
     return {
       kind: 'supported',
       kicker: 'What should I look at on my next serve?',
+      evidenceLayerTitle,
       observation: `In this single serve, your tossing hand reached its highest point at ${tossTime} and visible knee straightening began about ${absSec}s later at ${legTime}${minKneeText}. Neither order is automatically ideal.`,
+      manualCorrectionNote,
       athleteReportedNote,
       showMeTarget: { mode: 'replay_both', label: 'Show me' },
-      experimentLabel: 'Optional practice experiment (not a diagnosed mistake)',
+      experimentLabel: 'What to try (optional practice experiment)',
       exerciseTitle: 'Check balance from toss lift into leg drive',
       exerciseSteps:
         'Hit three relaxed serves paying attention to how your knee bend transitions into upward leg drive after your tossing hand reaches its peak—notice whether the motion feels smooth and repeatable.',
       nextRecordingCheck:
-        'One serve cannot tell you how consistent your timing is. Use Check my consistency with two more serves from this same side angle to see whether this timing repeats.',
+        'One serve cannot tell you how consistent your timing is. Use Check two more serves from this same side angle to see whether this timing repeats.',
     };
   }
 
@@ -324,14 +412,16 @@ export function buildServeCoachingGuidance(
     return {
       kind: 'needs_better_footage',
       kicker: 'Better angle needed',
+      evidenceLayerTitle,
       observation: `Your tossing hand peak was clear around ${tossTime}, but knee straightening couldn’t be verified because ${reason}.`,
+      manualCorrectionNote,
       showMeTarget: {
         mode: 'moment',
         target: 'toss_peak',
         timestampSec: toss.timestampSec,
         label: 'Show me',
       },
-      experimentLabel: 'Suggested filming adjustment',
+      experimentLabel: 'What to try (filming adjustment)',
       exerciseTitle: 'Reframe to keep both shoes and knees in view',
       exerciseSteps:
         'Move the camera 2–3 steps back (about 6–8 m to the side) and tilt slightly down so your shoes, knees, and hips stay completely inside the frame from start to landing.',
@@ -353,14 +443,16 @@ export function buildServeCoachingGuidance(
     return {
       kind: 'needs_better_footage',
       kicker: 'Better angle needed',
+      evidenceLayerTitle,
       observation: `Your knees began straightening around ${legTime}, but the highest point of your tossing hand couldn’t be verified because ${reason}.`,
+      manualCorrectionNote,
       showMeTarget: {
         mode: 'moment',
         target: 'leg_extension',
         timestampSec: leg.timestampSec,
         label: 'Show me',
       },
-      experimentLabel: 'Suggested filming adjustment',
+      experimentLabel: 'What to try (filming adjustment)',
       exerciseTitle: isTrimProblem
         ? 'Trim cleanly around one full serve'
         : 'Leave headroom above your tossing hand',
@@ -384,9 +476,10 @@ export function buildServeCoachingGuidance(
   return {
     kind: 'needs_better_footage',
     kicker: 'How to film a clearer attempt',
+    evidenceLayerTitle: 'What the camera saw',
     observation: `This clip was too unclear to give serve timing feedback (${tossReason}; ${legReason}).`,
     showMeTarget: null,
-    experimentLabel: 'Suggested filming adjustment',
+    experimentLabel: 'What to try (filming adjustment)',
     exerciseTitle: 'Set up a clear side-view recording',
     exerciseSteps:
       'Place your phone steady 6–8 meters to your side (waist height, portrait or wide landscape) with even lighting, showing one server from shoes to above the raised tossing hand.',

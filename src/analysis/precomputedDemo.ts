@@ -1,5 +1,5 @@
 import { DETECTOR_VERSION } from './serveTimingDetector';
-import { POSE_MODEL_SHA256 } from '../pose/poseEngine';
+import { POSE_MODEL_SHA256 } from '../pose/poseModelMeta';
 import type { DominantHand, ServeTimingAnalysis, TrimWindow } from '../types/analysis';
 
 export const PRECOMPUTED_REFERENCE_SCHEMA_VERSION = 2;

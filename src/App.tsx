@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { runServeAnalysisPipeline } from './analysis/pipeline';
 import { suggestUnusedTrimWindow } from './analysis/consistencyAnalyzer';
 import {
@@ -15,19 +15,30 @@ import {
   ZVEREV_VIEWING_DEMO,
   type ViewingDemoClip,
 } from './analysis/viewingDemoConfig';
-import { CompareScreen } from './components/CompareScreen';
-import { ConsistencyScreen } from './components/ConsistencyScreen';
-import { LocalReferenceViewer } from './components/LocalReferenceViewer';
-import {
-  MarkServeDevTool,
-  type MarkedServePreviewPayload,
-} from './components/MarkServeDevTool';
-import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
+const CompareScreen = lazy(() =>
+  import('./components/CompareScreen').then((m) => ({ default: m.CompareScreen })),
+);
+const ConsistencyScreen = lazy(() =>
+  import('./components/ConsistencyScreen').then((m) => ({ default: m.ConsistencyScreen })),
+);
+const LocalReferenceViewer = lazy(() =>
+  import('./components/LocalReferenceViewer').then((m) => ({ default: m.LocalReferenceViewer })),
+);
+import type { MarkedServePreviewPayload } from './components/MarkServeDevTool';
+const MarkServeDevTool = lazy(() =>
+  import('./components/MarkServeDevTool').then((m) => ({ default: m.MarkServeDevTool })),
+);
+const MethodPrivacyScreen = lazy(() =>
+  import('./components/MethodPrivacyScreen').then((m) => ({ default: m.MethodPrivacyScreen })),
+);
 import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
 import { StartScreen } from './components/StartScreen';
 import { TopNav } from './components/TopNav';
-import { WatchZverevScreen, type LessonHandoffPayload } from './components/WatchZverevScreen';
+import type { LessonHandoffPayload } from './components/WatchZverevScreen';
+const WatchZverevScreen = lazy(() =>
+  import('./components/WatchZverevScreen').then((m) => ({ default: m.WatchZverevScreen })),
+);
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
 import { captureLocalFrameThumbnail } from './video/frameExtractor';
 import { getEffectiveSourceFingerprint, loadLocalVideoMetadata } from './video/videoLoader';
@@ -47,7 +58,7 @@ import type {
 const DEFAULT_CONTEXT: AthleteContext = {
   dominantHand: 'right',
   movement: 'tennis_serve',
-  recordingSpeed: 'normal',
+  recordingSpeed: 'unknown',
   blindValidationMode: false,
 };
 
@@ -261,7 +272,7 @@ export function App({
       targetVideo: VideoMetadata,
       targetTrim: TrimWindow,
       dominantHand: DominantHand,
-      recordingSpeed: RecordingSpeedScale = 'normal',
+      recordingSpeed: RecordingSpeedScale = 'unknown',
     ) => {
       const runId = ++activeRunIdRef.current;
       abortControllerRef.current?.abort();
@@ -440,6 +451,7 @@ export function App({
         setPendingServeBContext({
           dominantHand: athleteContext.dominantHand,
           movement: 'tennis_serve',
+          recordingSpeed: 'unknown',
           blindValidationMode: false,
         });
         setServeBReturnScreen(returnTo);
@@ -493,7 +505,7 @@ export function App({
         video: pendingServeBVideo,
         trimWindow: pendingServeBTrim,
         dominantHand: pendingServeBContext.dominantHand,
-        recordingSpeed: pendingServeBContext.recordingSpeed ?? 'normal',
+        recordingSpeed: pendingServeBContext.recordingSpeed ?? 'unknown',
         signal: controller.signal,
         onProgress: (p) => {
           if (
@@ -723,7 +735,7 @@ export function App({
       video,
       trimWindow,
       athleteContext.dominantHand,
-      athleteContext.recordingSpeed ?? 'normal',
+      athleteContext.recordingSpeed ?? 'unknown',
     );
   }, [video, trimWindow, athleteContext.dominantHand, athleteContext.recordingSpeed, executeAnalysis]);
 
@@ -845,7 +857,7 @@ export function App({
           video: { ...video, displayLabel: 'Serve 1' },
           trimWindow,
           dominantHand: athleteContext.dominantHand,
-          recordingSpeed: athleteContext.recordingSpeed ?? analysis.recordingSpeed ?? 'normal',
+          recordingSpeed: athleteContext.recordingSpeed ?? analysis.recordingSpeed ?? 'unknown',
           resultTag: primaryResultTag,
           analysis,
         };
@@ -913,7 +925,7 @@ export function App({
           context: {
             dominantHand: athleteContext.dominantHand,
             movement: 'tennis_serve',
-            recordingSpeed: 'normal',
+            recordingSpeed: 'unknown',
             blindValidationMode: false,
           },
           reusesExistingUrl: false,
@@ -951,7 +963,8 @@ export function App({
         context: {
           dominantHand: athleteContext.dominantHand,
           movement: 'tennis_serve',
-          recordingSpeed: athleteContext.recordingSpeed ?? 'normal',
+          recordingSpeed:
+            practiceSlots[0]?.recordingSpeed ?? athleteContext.recordingSpeed ?? 'unknown',
           blindValidationMode: false,
         },
         reusesExistingUrl: true,
@@ -984,7 +997,7 @@ export function App({
         video: slotVideo,
         trimWindow: slotTrim,
         dominantHand: context.dominantHand,
-        recordingSpeed: context.recordingSpeed ?? 'normal',
+        recordingSpeed: context.recordingSpeed ?? 'unknown',
         signal: controller.signal,
         onProgress: (p) => {
           if (!controller.signal.aborted && consistencyRunIdRef.current === token) {
@@ -1015,7 +1028,7 @@ export function App({
         video: { ...slotVideo, displayLabel: `Serve ${slotIndex + 1}` },
         trimWindow: slotTrim,
         dominantHand: context.dominantHand,
-        recordingSpeed: context.recordingSpeed ?? 'normal',
+        recordingSpeed: context.recordingSpeed ?? 'unknown',
         resultTag: nextResultTag,
         analysis: slotAnalysis,
       };
@@ -1177,25 +1190,27 @@ export function App({
       />
 
       {markServeMode ? (
-        <MarkServeDevTool
-          clip={activeViewingDemo}
-          onApplyForPreview={(payload) => {
-            if (
-              tempDemoObjectUrlRef.current &&
-              tempDemoObjectUrlRef.current !== payload.localObjectUrl
-            ) {
-              releaseVideoObjectUrl(tempDemoObjectUrlRef.current);
-            }
-            tempDemoObjectUrlRef.current = payload.localObjectUrl ?? null;
-            setSessionDemoPreview(payload);
-            setMarkServeMode(false);
-            setScreen('watch_demo');
-          }}
-          onExit={() => {
-            setMarkServeMode(false);
-            setScreen('start');
-          }}
-        />
+        <Suspense fallback={<main className="page-container">Loading local calibration tool...</main>}>
+          <MarkServeDevTool
+            clip={activeViewingDemo}
+            onApplyForPreview={(payload) => {
+              if (
+                tempDemoObjectUrlRef.current &&
+                tempDemoObjectUrlRef.current !== payload.localObjectUrl
+              ) {
+                releaseVideoObjectUrl(tempDemoObjectUrlRef.current);
+              }
+              tempDemoObjectUrlRef.current = payload.localObjectUrl ?? null;
+              setSessionDemoPreview(payload);
+              setMarkServeMode(false);
+              setScreen('watch_demo');
+            }}
+            onExit={() => {
+              setMarkServeMode(false);
+              setScreen('start');
+            }}
+          />
+        </Suspense>
       ) : (
         <>
           {screen === 'start' && (
@@ -1220,40 +1235,56 @@ export function App({
           )}
 
           {screen === 'watch_demo' && (
-            <WatchZverevScreen
-              clip={activeViewingDemo}
-              initialCheckpointId={watchCheckpointId}
-              returnToReviewLabel={watchReturnToReview && analysis ? 'Back to my serve' : null}
-              onSelectOwnFile={(file, handoff) => {
-                setLessonHandoff(
-                  handoff ?? {
-                    question: DEMO_CARRYOVER_QUESTION,
-                    focusCheckpoint: null,
-                    fromGuidedDemo: isGuidedLessonReady(activeViewingDemo),
-                  },
-                );
-                setWatchReturnToReview(false);
-                void handleSelectFile(file);
-              }}
-              onBackHome={() => {
-                if (watchReturnToReview && analysis) {
+            <Suspense
+              fallback={
+                <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  Loading lesson…
+                </main>
+              }
+            >
+              <WatchZverevScreen
+                clip={activeViewingDemo}
+                initialCheckpointId={watchCheckpointId}
+                returnToReviewLabel={watchReturnToReview && analysis ? 'Back to my serve' : null}
+                onSelectOwnFile={(file, handoff) => {
+                  setLessonHandoff(
+                    handoff ?? {
+                      question: DEMO_CARRYOVER_QUESTION,
+                      focusCheckpoint: null,
+                      fromGuidedDemo: isGuidedLessonReady(activeViewingDemo),
+                    },
+                  );
                   setWatchReturnToReview(false);
-                  setScreen('review');
-                } else {
-                  setScreen('start');
-                }
-              }}
-            />
+                  void handleSelectFile(file);
+                }}
+                onBackHome={() => {
+                  if (watchReturnToReview && analysis) {
+                    setWatchReturnToReview(false);
+                    setScreen('review');
+                  } else {
+                    setScreen('start');
+                  }
+                }}
+              />
+            </Suspense>
           )}
 
           {screen === 'local_reference' && (
-            <LocalReferenceViewer
-              onSelectOwnServe={(file) => {
-                setLessonHandoff(null);
-                void handleSelectFile(file);
-              }}
-              onBack={() => setScreen('method')}
-            />
+            <Suspense
+              fallback={
+                <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  Loading viewer…
+                </main>
+              }
+            >
+              <LocalReferenceViewer
+                onSelectOwnServe={(file) => {
+                  setLessonHandoff(null);
+                  void handleSelectFile(file);
+                }}
+                onBack={() => setScreen('method')}
+              />
+            </Suspense>
           )}
         </>
       )}
@@ -1387,40 +1418,64 @@ export function App({
       )}
 
       {screen === 'consistency' && (
-        <ConsistencyScreen
-          slots={practiceSlots}
-          canReuseServe1Video={Boolean(practiceSlots[0]?.video ?? video)}
-          onAddSlotFromFile={(slotIdx, file) => void handleAddConsistencySlotFile(slotIdx, file)}
-          onAddSlotFromExistingVideo={handleAddConsistencySlotExistingVideo}
-          onInspectSlot={handleInspectConsistencySlot}
-          onUpdateResultTag={handleUpdateResultTag}
-          onCompareSlots={handleCompareConsistencySlots}
-          onBackToReview={() => {
-            setActiveReviewSlotIndex(null);
-            setScreen('review');
-          }}
-        />
+        <Suspense
+          fallback={
+            <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Loading practice set…
+            </main>
+          }
+        >
+          <ConsistencyScreen
+            slots={practiceSlots}
+            canReuseServe1Video={Boolean(practiceSlots[0]?.video ?? video)}
+            onAddSlotFromFile={(slotIdx, file) => void handleAddConsistencySlotFile(slotIdx, file)}
+            onAddSlotFromExistingVideo={handleAddConsistencySlotExistingVideo}
+            onInspectSlot={handleInspectConsistencySlot}
+            onUpdateResultTag={handleUpdateResultTag}
+            onCompareSlots={handleCompareConsistencySlots}
+            onBackToReview={() => {
+              setActiveReviewSlotIndex(null);
+              setScreen('review');
+            }}
+          />
+        </Suspense>
       )}
 
       {screen === 'compare' && compareLeftVideo && compareLeftAnalysis && comparisonTarget && (
-        <CompareScreen
-          userVideo={compareLeftVideo}
-          userAnalysis={compareLeftAnalysis}
-          referenceVideo={comparisonTarget.video}
-          referenceAnalysis={comparisonTarget.analysis}
-          onOverrideUserEvent={handleOverrideEvent}
-          onSelectComparisonFile={(file) => {
-            void handleSelectComparisonFile(file, 'compare');
-          }}
-          isPreparingComparison={isPreparingComparison}
-          onAdjustTrim={() => setScreen('setup')}
-          onInspectSeparately={() => setScreen(comparisonSource ? 'consistency' : 'review')}
-          onBackToReview={() => setScreen(comparisonSource ? 'consistency' : 'review')}
-        />
+        <Suspense
+          fallback={
+            <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Loading comparison…
+            </main>
+          }
+        >
+          <CompareScreen
+            userVideo={compareLeftVideo}
+            userAnalysis={compareLeftAnalysis}
+            referenceVideo={comparisonTarget.video}
+            referenceAnalysis={comparisonTarget.analysis}
+            onOverrideUserEvent={handleOverrideEvent}
+            onSelectComparisonFile={(file) => {
+              void handleSelectComparisonFile(file, 'compare');
+            }}
+            isPreparingComparison={isPreparingComparison}
+            onAdjustTrim={() => setScreen('setup')}
+            onInspectSeparately={() => setScreen(comparisonSource ? 'consistency' : 'review')}
+            onBackToReview={() => setScreen(comparisonSource ? 'consistency' : 'review')}
+          />
+        </Suspense>
       )}
 
       {screen === 'method' && (
-        <MethodPrivacyScreen onOpenLocalReference={() => setScreen('local_reference')} />
+        <Suspense
+          fallback={
+            <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Loading method & privacy…
+            </main>
+          }
+        >
+          <MethodPrivacyScreen onOpenLocalReference={() => setScreen('local_reference')} />
+        </Suspense>
       )}
     </div>
   );

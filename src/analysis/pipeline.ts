@@ -1,9 +1,5 @@
 import { analyzeServeTiming, type RawPoseObservation } from './serveTimingDetector';
-import {
-  createPoseEngine,
-  type PoseEngineConfig,
-  type PoseEngineInstance,
-} from '../pose/poseEngine';
+import type { PoseEngineConfig, PoseEngineInstance } from '../pose/poseEngine';
 import {
   captureLocalFrameThumbnail,
   extractVideoFrames,
@@ -29,7 +25,7 @@ export interface RunServeAnalysisParams {
 
 /**
  * End-to-end local browser analysis pipeline:
- * 1. Initialize self-hosted MediaPipe Pose Landmarker (zero external network requests).
+ * 1. Dynamically load and initialize self-hosted MediaPipe Pose Landmarker (zero external network requests).
  * 2. Decode unique frames across the trimmed serve window using genuine presentation timestamps
  *    (resetting both observations AND the pose tracker if fallback decoding triggers).
  * 3. Compute gap-aware smoothed trajectories, independent per-leg knee curves, and timing order.
@@ -42,7 +38,7 @@ export async function runServeAnalysisPipeline(
     video,
     trimWindow,
     dominantHand,
-    recordingSpeed = 'normal',
+    recordingSpeed = 'unknown',
     signal,
     poseConfig,
     onProgress,
@@ -55,6 +51,8 @@ export async function runServeAnalysisPipeline(
     totalFramesEstimate: 0,
     message: 'Loading pose model on your device...',
   });
+
+  const { createPoseEngine } = await import('../pose/poseEngine');
 
   // Always start each video analysis with a fresh MediaPipe temporal tracker so sequential clips
   // in the same tab (e.g. a user serve followed by a comparison serve) stay 100% deterministic.

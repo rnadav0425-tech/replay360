@@ -72,7 +72,7 @@ function makeSyntheticServe(params: {
     return { timestampSec: ts, landmarks: lms };
   });
 
-  return analyzeServeTiming({
+  const res = analyzeServeTiming({
     observations: obs,
     dominantHand: 'right',
     aspectRatio: 16 / 9,
@@ -80,6 +80,8 @@ function makeSyntheticServe(params: {
     delegateUsed: 'TEST',
     modelName: 'Test Model',
   });
+  res.recordingSpeed = 'normal';
+  return res;
 }
 
 describe('comparisonSync — pure time-shift synchronization, dynamic sync copy, and honest reporting', () => {
@@ -356,7 +358,7 @@ describe('comparisonSync — pure time-shift synchronization, dynamic sync copy,
     expect(insight.clickable).toBe(true);
     expect(insight.evidenceWindowRel).not.toBeNull();
 
-    // Same rule applies symmetrically when left side is 'unknown'
+    // Same rule applies symmetrically when left side is 'unknown' or missing (undefined)
     const unknownUser = { ...normalUser, recordingSpeed: 'unknown' as const };
     const normalRef = { ...slowRef, recordingSpeed: 'normal' as const };
     const symPlan = computeComparisonSyncPlan(unknownUser, normalRef, 'leg_extension');
@@ -367,6 +369,15 @@ describe('comparisonSync — pure time-shift synchronization, dynamic sync copy,
     expect(symInsight.diffMs).toBeNull();
     expect(symInsight.userDeltaMs).toBeNull();
     expect(symInsight.sentence).not.toMatch(/seconds? sooner|seconds? later|0\.23|\d+\s*ms/i);
+
+    const missingSpeedUser = { ...normalUser, recordingSpeed: undefined };
+    const missingPlan = computeComparisonSyncPlan(missingSpeedUser, normalRef, 'toss_peak');
+    const missingInsight = buildComparisonInsight(missingSpeedUser, normalRef, missingPlan, {
+      referenceName: 'Serve B',
+    });
+    expect(missingInsight.status).toBe('non_normal_speed');
+    expect(missingInsight.realTimeWithheld).toBe(true);
+    expect(missingInsight.diffMs).toBeNull();
   });
 });
 

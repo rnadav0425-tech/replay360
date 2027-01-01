@@ -17,9 +17,9 @@ export interface PairRealTimePolicyResult {
 export function getRecordingSpeed(
   input: RecordingSpeedScale | Pick<ServeTimingAnalysis, 'recordingSpeed'> | null | undefined,
 ): RecordingSpeedScale {
-  if (!input) return 'normal';
+  if (!input) return 'unknown';
   if (typeof input === 'string') return input;
-  return input.recordingSpeed ?? 'normal';
+  return input.recordingSpeed ?? 'unknown';
 }
 
 /**

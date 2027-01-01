@@ -227,16 +227,33 @@ describe('analyzeConsistencySet — 3-serve practice set math, speed guards, cro
     expect(report.rangeMs!).toBeLessThan(120);
   });
 
-  it('withholds real-world millisecond claims for already-slowed-down and unknown-speed recordings', () => {
+  it('withholds real-world millisecond claims for already-slowed-down, unknown-speed, and missing-speed recordings', () => {
     const slowAnalysis = makeSyntheticAnalysis(1.0, 1.28, 'slow_motion');
     const unknownAnalysis = makeSyntheticAnalysis(1.0, 1.32, 'unknown');
+    const missingSpeedAnalysis: ServeTimingAnalysis = {
+      ...makeSyntheticAnalysis(1.0, 1.32, 'normal'),
+      recordingSpeed: undefined,
+    };
 
-    expect(buildPlainEnglishSummary(slowAnalysis).headline).toMatch(/Visual replay only/i);
-    expect(buildPlainEnglishSummary(unknownAnalysis).headline).toMatch(/Visual replay only/i);
-    expect(buildServeCoachingGuidance(slowAnalysis, 'long').observation).toMatch(/already slowed down/i);
-    expect(buildServeCoachingGuidance(slowAnalysis, 'long').athleteReportedNote).toMatch(
-      /does not detect ball flight/i,
+    expect(buildPlainEnglishSummary(slowAnalysis).headline).toMatch(
+      /Tossing hand peaked before knees started to straighten/i,
     );
+    expect(buildPlainEnglishSummary(slowAnalysis).sentence).toMatch(
+      /Real-world milliseconds are withheld/i,
+    );
+    expect(buildPlainEnglishSummary(unknownAnalysis).sentence).toMatch(
+      /Real-world milliseconds are withheld/i,
+    );
+    expect(buildPlainEnglishSummary(missingSpeedAnalysis).sentence).toMatch(
+      /Real-world milliseconds are withheld/i,
+    );
+    const slowGuidance = buildServeCoachingGuidance(slowAnalysis, 'long');
+    expect(slowGuidance.speedCaveat).toMatch(/already slowed down/i);
+    expect(slowGuidance.observation).not.toMatch(/0\.28s|280\s*ms/i);
+    expect(slowGuidance.athleteReportedNote).toMatch(/does not detect ball flight/i);
+    const missingGuidance = buildServeCoachingGuidance(missingSpeedAnalysis, null);
+    expect(missingGuidance.speedCaveat).toMatch(/Not sure/i);
+    expect(missingGuidance.observation).not.toMatch(/0\.32s|320\s*ms/i);
 
     const report = analyzeConsistencySet([
       {
@@ -527,25 +544,33 @@ describe('App — Check my consistency workflow, cancellation, manual edit recom
 
     render(<App verifiedReferenceOverride={null} />);
 
-    // 1. Upload & analyze Serve 1
+    // 1. Upload & analyze Serve 1 (newly imported file MUST default to Not sure, then athlete confirms Normal speed)
     fireEvent.change(document.getElementById('input-video-file')!, {
       target: { files: [new File(['1'], 'serve1.mp4', { type: 'video/mp4' })] },
     });
     await waitFor(() => expect(document.getElementById('btn-run-analysis')).toBeInTheDocument());
+    expect(
+      document.getElementById('btn-recording-speed-unknown')?.getAttribute('data-selected'),
+    ).toBe('true');
+    fireEvent.click(document.getElementById('btn-recording-speed-normal')!);
     fireEvent.click(document.getElementById('btn-run-analysis')!);
     await waitFor(() => expect(document.getElementById('btn-check-consistency')).toBeInTheDocument());
 
-    // Tag Serve 1 as "In" and open Check my consistency
+    // Tag Serve 1 as "In" and open Check two more serves
     fireEvent.click(document.getElementById('btn-review-result-in')!);
     expect(document.getElementById('coaching-athlete-reported')!.textContent).toMatch(/In/);
     fireEvent.click(document.getElementById('btn-check-consistency')!);
     await waitFor(() => expect(document.getElementById('consistency-slot-1')).toBeInTheDocument());
 
-    // 2. Add Serve 2, start analyzing, then CANCEL mid-run -> Serve 1 MUST stay preserved!
+    // 2. Add Serve 2 (different file -> resets speed to Not sure!), start analyzing, then CANCEL mid-run -> Serve 1 MUST stay preserved!
     fireEvent.change(document.getElementById('input-slot-file-2')!, {
       target: { files: [new File(['2'], 'serve2.mp4', { type: 'video/mp4' })] },
     });
     await waitFor(() => expect(document.getElementById('btn-run-analysis')).toBeInTheDocument());
+    expect(
+      document.getElementById('btn-recording-speed-unknown')?.getAttribute('data-selected'),
+    ).toBe('true');
+    fireEvent.click(document.getElementById('btn-recording-speed-normal')!);
     fireEvent.click(document.getElementById('btn-run-analysis')!);
     await waitFor(() => expect(document.getElementById('btn-cancel-analysis')).toBeInTheDocument());
     expect(document.getElementById('analysis-progress-card')!.textContent).toMatch(/serve 2 of 3/i);
@@ -564,18 +589,21 @@ describe('App — Check my consistency workflow, cancellation, manual edit recom
       target: { files: [new File(['2b'], 'serve2-new.mp4', { type: 'video/mp4' })] },
     });
     await waitFor(() => expect(document.getElementById('btn-run-analysis')).toBeInTheDocument());
+    fireEvent.click(document.getElementById('btn-recording-speed-normal')!);
     fireEvent.click(document.getElementById('btn-run-analysis')!);
     await waitFor(() => expect(document.getElementById('consistency-slot-2')).toBeInTheDocument());
     expect(document.getElementById('btn-slot-2-tag-long')!.getAttribute('data-active')).toBe('false');
 
-    // 3. Add Serve 3 (cropped) -> missing moment note appears, NOT counted as 0ms
+    // 3. Add Serve 3 (cropped) -> missing moment note appears, NOT counted as 0ms, badge shows 2 of 3 usable
     fireEvent.change(document.getElementById('input-slot-file-3')!, {
       target: { files: [new File(['3'], 'serve3.mp4', { type: 'video/mp4' })] },
     });
     await waitFor(() => expect(document.getElementById('btn-run-analysis')).toBeInTheDocument());
+    fireEvent.click(document.getElementById('btn-recording-speed-normal')!);
     fireEvent.click(document.getElementById('btn-run-analysis')!);
     await waitFor(() => expect(document.getElementById('consistency-excluded-notes')).toBeInTheDocument());
     expect(document.getElementById('consistency-excluded-notes')!.textContent).toMatch(/Serve 3/i);
+    expect(document.getElementById('consistency-usable-badge')!.textContent).toMatch(/2 of 3 usable/i);
 
     // 4. Inspect Serve 3 & manually mark missing knee straightening -> consistency immediately recomputes with 3 usable serves!
     fireEvent.click(document.getElementById('btn-inspect-slot-3')!);

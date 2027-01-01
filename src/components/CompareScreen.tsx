@@ -21,6 +21,7 @@ import {
   computeComparisonSyncPlan,
   mapRelativeToClipTimes,
 } from '../analysis/comparisonSync';
+import { isRealTimeTimingAllowed } from '../analysis/recordingSpeedPolicy';
 import { renderAnalysisOverlay, selectSynchronizedFrame } from '../visualization/overlayRenderer';
 import type {
   ComparisonSyncAnchor,
@@ -1153,7 +1154,7 @@ export function CompareScreen({
                   <div className="kv-value">
                     {insight.userDeltaMs !== null
                       ? `${(insight.userDeltaMs / 1000).toFixed(2)}s`
-                      : userAnalysis.recordingSpeed && userAnalysis.recordingSpeed !== 'normal'
+                      : !isRealTimeTimingAllowed(userAnalysis)
                         ? 'Withheld (non-normal speed)'
                         : '—'}
                   </div>
@@ -1163,7 +1164,7 @@ export function CompareScreen({
                   <div className="kv-value">
                     {insight.refDeltaMs !== null
                       ? `${(insight.refDeltaMs / 1000).toFixed(2)}s`
-                      : referenceAnalysis.recordingSpeed && referenceAnalysis.recordingSpeed !== 'normal'
+                      : !isRealTimeTimingAllowed(referenceAnalysis)
                         ? 'Withheld (non-normal speed)'
                         : '—'}
                   </div>

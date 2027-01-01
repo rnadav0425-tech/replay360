@@ -37,16 +37,18 @@ export function TopNav({
         </button>
 
         <nav className="nav-tabs" aria-label="Primary workspaces">
-          <button
-            id="nav-tab-start"
-            type="button"
-            className="nav-tab"
-            data-active={currentScreen === 'start'}
-            onClick={() => onNavigate('start')}
-          >
-            <Film size={14} />
-            <span>New Serve</span>
-          </button>
+          {(hasVideo || hasActiveSession || currentScreen !== 'start') && (
+            <button
+              id="nav-tab-start"
+              type="button"
+              className="nav-tab"
+              data-active={currentScreen === 'start'}
+              onClick={() => onNavigate('start')}
+            >
+              <Film size={14} />
+              <span>New Serve</span>
+            </button>
+          )}
 
           {hasVideo && (
             <button

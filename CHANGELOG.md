@@ -2,6 +2,20 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.8.0-m2.1] — Milestone: Watch Alexander Zverev’s First Serve (Viewing Demo Wired; Timestamps Pending Non-Bot Browser Verification — Pending Founder Approval)
+
+### Added
+- **On-Demand Viewing-Only Zverev Demo (`src/analysis/viewingDemoConfig.ts`, `src/components/WatchZverevScreen.tsx`, `src/components/StartScreen.tsx`):** Placed **Watch Zverev’s first serve** beside **Analyze my serve** on desktop and directly beneath on mobile (`0` YouTube network requests on the homepage until clicked). Opens a single-player official `youtube-nocookie.com` embed for TennisUnleashed’s Cincinnati 2014 slow-motion clip (`FxLdbzwcbDQ`, oEmbed `200 OK`), with **Slow motion** and **Viewing only · via YouTube** labels, full source credit (*Not an endorsement*), stable-`src` **Replay from start**, **Video not playing?** unavailable-video fallback + **Watch on YouTube** link, and direct **Analyze my serve** handoff. Kept `verifiedSegment` explicitly `null` (never guessing timestamps) because YouTube’s anti-bot check blocked automated viewing in the remote VM.
+- **Serve B Independent Setup (`src/App.tsx`, `src/components/SetupScreen.tsx`):** Selecting **Compare with another serve** or **Replace video** now opens **Prepare Serve B for comparison** (`mode="serve_b"`) with independent draggable trim handles, independent **Right-handed / Left-handed** selector, and safe **Cancel** that preserves Serve A (and any existing Serve B) untouched.
+- **Wired `onCompareWithVerifiedReference` (`src/App.tsx`, `tests/appCompareFlows.test.tsx`):** Implemented and tested `handleCompareWithVerifiedReference` so an athlete who uploads first can compare with a verified analysis-ready reference without losing their video, trim, handedness, or manual frame overrides, while keeping the synchronized Zverev compare button hidden when only the YouTube viewing demo is available.
+- **2 New App-Level Integration Tests (`77 / 77` passing) + Real-Chrome Validation & Walkthrough Recording:** Added `tests/appCompareFlows.test.tsx`, expanded `tests/uiWorkflows.test.tsx`, verified `1280px` / `390px` / `375px` layouts in headless Chrome, and recorded `docs/recordings/m21-watch-zverev-and-serve-b.mp4`.
+
+### Changed & Fixed
+- **Renamed Second-Recording Labels (`src/analysis/comparisonSync.ts`, `src/components/CompareScreen.tsx`, `src/App.tsx`):** Renamed `"Second serve"` → **`"Serve B"`**, `"2nd"` → **`"B"`**, and `"Swap 2nd serve"` → **`"Replace video"`** everywhere it refers to a second recording rather than a tennis second serve, and displayed independent handedness + trim ranges for both clips in Technical details.
+- **Credible Coaching Copy (`src/coaching/evidenceInterpreter.ts`, `src/components/ReviewScreen.tsx`):** Removed the unvalidated `380 ms` drill cutoff and `~0.08s` repeatability target; now presents **Measured observation** first, **Show me** slow-motion replay, clearly labeled **Suggested practice experiment (not a diagnosed mistake)**, and multi-recording comparison guidance (**Compare with another serve**) instead of generalizing from a single serve.
+
+---
+
 ## [0.7.0-m2.0] — Milestone: Alexander Zverev First Serve (Footage Blocked; Core Fixes & Local Compare Ready — Pending Founder Approval)
 
 ### Removed

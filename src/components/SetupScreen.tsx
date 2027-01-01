@@ -23,6 +23,7 @@ import type {
 } from '../types/analysis';
 
 interface SetupScreenProps {
+  mode?: 'primary' | 'serve_b';
   video: VideoMetadata;
   trimWindow: TrimWindow;
   athleteContext: AthleteContext;
@@ -41,6 +42,7 @@ type DragTarget = 'start' | 'end' | 'playhead' | null;
 const MIN_TRIM_GAP_SEC = 0.25;
 
 export function SetupScreen({
+  mode = 'primary',
   video,
   trimWindow,
   athleteContext,
@@ -53,6 +55,7 @@ export function SetupScreen({
   onCancelAnalysis,
   onRemoveVideo,
 }: SetupScreenProps) {
+  const isServeB = mode === 'serve_b';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
 
@@ -211,18 +214,22 @@ export function SetupScreen({
         <section className="panel" aria-labelledby="setup-preview-heading">
           <div className="panel-header">
             <h1 id="setup-preview-heading" className="panel-title">
-              Select one serve
+              {isServeB ? 'Prepare Serve B for comparison' : 'Select one serve'}
             </h1>
             <button
-              id="btn-remove-video"
+              id={isServeB ? 'btn-cancel-serve-b-setup' : 'btn-remove-video'}
               type="button"
               className="btn btn-sm btn-ghost"
               disabled={isAnalyzing}
               onClick={onRemoveVideo}
-              title="Choose a different video"
+              title={
+                isServeB
+                  ? 'Cancel Serve B setup without losing your first serve'
+                  : 'Choose a different video'
+              }
             >
-              <Trash2 size={14} />
-              <span>Change video</span>
+              {isServeB ? <XCircle size={14} /> : <Trash2 size={14} />}
+              <span>{isServeB ? 'Cancel' : 'Change video'}</span>
             </button>
           </div>
 
@@ -418,7 +425,7 @@ export function SetupScreen({
         <aside className="panel" aria-labelledby="setup-params-heading">
           <div className="panel-header">
             <h2 id="setup-params-heading" className="panel-title">
-              Ready to analyze
+              {isServeB ? 'Serve B settings' : 'Ready to analyze'}
             </h2>
             <span className="badge mono">
               {video.width}×{video.height}
@@ -426,9 +433,18 @@ export function SetupScreen({
           </div>
 
           <div className="panel-body">
+            {isServeB && (
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                Trim Serve B and pick its racket hand independently—your first serve stays saved
+                even if you cancel.
+              </p>
+            )}
+
             <div className="field-group">
-              <span className="field-label">Racket hand</span>
-              <div className="segmented-control" role="radiogroup" aria-label="Racket hand">
+              <span className="field-label">
+                {isServeB ? 'Serve B racket hand' : 'Racket hand'}
+              </span>
+              <div className="segmented-control" role="radiogroup" aria-label={isServeB ? 'Serve B racket hand' : 'Racket hand'}>
                 <button
                   id="btn-hand-right"
                   type="button"
@@ -459,29 +475,31 @@ export function SetupScreen({
               </div>
             </div>
 
-            <label className="blind-toggle-row" htmlFor="checkbox-blind-validation">
-              <input
-                id="checkbox-blind-validation"
-                type="checkbox"
-                checked={Boolean(athleteContext.blindValidationMode)}
-                disabled={isAnalyzing}
-                onChange={(e) =>
-                  onChangeContext({
-                    ...athleteContext,
-                    blindValidationMode: e.target.checked,
-                  })
-                }
-              />
-              <div>
-                <div className="blind-toggle-title">
-                  <EyeOff size={13} />
-                  <span>Mark moments first (blind test)</span>
+            {!isServeB && (
+              <label className="blind-toggle-row" htmlFor="checkbox-blind-validation">
+                <input
+                  id="checkbox-blind-validation"
+                  type="checkbox"
+                  checked={Boolean(athleteContext.blindValidationMode)}
+                  disabled={isAnalyzing}
+                  onChange={(e) =>
+                    onChangeContext({
+                      ...athleteContext,
+                      blindValidationMode: e.target.checked,
+                    })
+                  }
+                />
+                <div>
+                  <div className="blind-toggle-title">
+                    <EyeOff size={13} />
+                    <span>Mark moments first (blind test)</span>
+                  </div>
+                  <div className="blind-toggle-sub">
+                    Hide estimates until you mark both moments visually, then compare side by side.
+                  </div>
                 </div>
-                <div className="blind-toggle-sub">
-                  Hide estimates until you mark both moments visually, then compare side by side.
-                </div>
-              </div>
-            </label>
+              </label>
+            )}
 
             {isAnalyzing && progress && (
               <div
@@ -491,7 +509,9 @@ export function SetupScreen({
                 aria-live="polite"
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>Analyzing on your device</span>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {isServeB ? 'Analyzing Serve B on your device' : 'Analyzing on your device'}
+                  </span>
                   <span className="mono" style={{ fontSize: 12, color: 'var(--accent-lime)' }}>
                     {Math.round(progress.fraction * 100)}%
                   </span>
@@ -537,7 +557,7 @@ export function SetupScreen({
                 style={{ width: '100%', height: 46, fontSize: 14.5 }}
                 onClick={onStartAnalysis}
               >
-                <span>Analyze serve</span>
+                <span>{isServeB ? 'Analyze Serve B & compare' : 'Analyze serve'}</span>
                 <ArrowRight size={16} />
               </button>
             )}

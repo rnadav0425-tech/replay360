@@ -3,14 +3,17 @@ import { runServeAnalysisPipeline } from './analysis/pipeline';
 import {
   ACTIVE_VERIFIED_REFERENCE,
   loadValidatedPrecomputedReference,
+  type VerifiedReferenceDescriptor,
 } from './analysis/precomputedDemo';
 import { applyUserEventOverride } from './analysis/serveTimingDetector';
+import { ZVEREV_VIEWING_DEMO, type ViewingDemoClip } from './analysis/viewingDemoConfig';
 import { CompareScreen } from './components/CompareScreen';
 import { MethodPrivacyScreen } from './components/MethodPrivacyScreen';
 import { ReviewScreen } from './components/ReviewScreen';
 import { SetupScreen } from './components/SetupScreen';
 import { StartScreen } from './components/StartScreen';
 import { TopNav } from './components/TopNav';
+import { WatchZverevScreen } from './components/WatchZverevScreen';
 import { releaseVideoObjectUrl } from './privacy/privacyGuard';
 import { captureLocalFrameThumbnail } from './video/frameExtractor';
 import { loadLocalVideoMetadata } from './video/videoLoader';
@@ -35,34 +38,59 @@ interface ComparisonTargetState {
   analysis: ServeTimingAnalysis;
 }
 
-export function App() {
+export interface AppProps {
+  /** Optional override used in automated tests to exercise verified-reference comparison wiring */
+  verifiedReferenceOverride?: VerifiedReferenceDescriptor | null;
+  /** Optional override for the viewing-only demo configuration */
+  viewingDemoOverride?: ViewingDemoClip;
+}
+
+export function App({
+  verifiedReferenceOverride,
+  viewingDemoOverride = ZVEREV_VIEWING_DEMO,
+}: AppProps = {}) {
+  const verifiedReference =
+    verifiedReferenceOverride !== undefined ? verifiedReferenceOverride : ACTIVE_VERIFIED_REFERENCE;
+
   const [screen, setScreen] = useState<AppScreen>('start');
   const [startGuideOpen, setStartGuideOpen] = useState(false);
+
+  // Serve A (primary athlete serve)
   const [video, setVideo] = useState<VideoMetadata | null>(null);
   const [trimWindow, setTrimWindow] = useState<TrimWindow>({ startSec: 0, endSec: 0 });
   const [athleteContext, setAthleteContext] = useState<AthleteContext>(DEFAULT_CONTEXT);
   const [analysis, setAnalysis] = useState<ServeTimingAnalysis | null>(null);
 
   const [isLoadingVideo, setIsLoadingVideo] = useState(false);
-  const [isLoadingReference, setIsLoadingReference] = useState(false);
-  const [referenceLoadingText, setReferenceLoadingText] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [progress, setProgress] = useState<AnalysisProgress | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
+  // Serve B (committed comparison target)
   const [comparisonTarget, setComparisonTarget] = useState<ComparisonTargetState | null>(null);
   const [isPreparingComparison, setIsPreparingComparison] = useState(false);
   const [comparisonProgressText, setComparisonProgressText] = useState<string | null>(null);
   const [comparisonError, setComparisonError] = useState<string | null>(null);
 
+  // Serve B independent setup staging (trim + dominant hand + safe cancellation without losing Serve A)
+  const [pendingServeBVideo, setPendingServeBVideo] = useState<VideoMetadata | null>(null);
+  const [pendingServeBTrim, setPendingServeBTrim] = useState<TrimWindow>({ startSec: 0, endSec: 0 });
+  const [pendingServeBContext, setPendingServeBContext] = useState<AthleteContext>(DEFAULT_CONTEXT);
+  const [isAnalyzingServeB, setIsAnalyzingServeB] = useState(false);
+  const [serveBProgress, setServeBProgress] = useState<AnalysisProgress | null>(null);
+  const [serveBError, setServeBError] = useState<string | null>(null);
+  const [serveBReturnScreen, setServeBReturnScreen] = useState<'review' | 'compare'>('review');
+
   const abortControllerRef = useRef<AbortController | null>(null);
   const compareAbortRef = useRef<AbortController | null>(null);
   const currentObjectUrlRef = useRef<string | null>(null);
   const refObjectUrlRef = useRef<string | null>(null);
-  // Monotonic run guard preventing stale async results or rapid re-runs from leaking across sessions
+  const pendingServeBUrlRef = useRef<string | null>(null);
+  // Monotonic run guards preventing stale async results from leaking across sessions
   const activeRunIdRef = useRef<number>(0);
+  const compareRunIdRef = useRef<number>(0);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -71,40 +99,66 @@ export function App() {
   useEffect(() => {
     return () => {
       activeRunIdRef.current += 1;
+      compareRunIdRef.current += 1;
       abortControllerRef.current?.abort();
       compareAbortRef.current?.abort();
       releaseVideoObjectUrl(currentObjectUrlRef.current);
       releaseVideoObjectUrl(refObjectUrlRef.current);
+      releaseVideoObjectUrl(pendingServeBUrlRef.current);
     };
   }, []);
 
-  const clearCurrentSession = useCallback((openGuide: boolean = false) => {
-    activeRunIdRef.current += 1;
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
+  const clearPendingServeB = useCallback(() => {
+    compareRunIdRef.current += 1;
     compareAbortRef.current?.abort();
     compareAbortRef.current = null;
-    releaseVideoObjectUrl(currentObjectUrlRef.current);
-    currentObjectUrlRef.current = null;
-    releaseVideoObjectUrl(refObjectUrlRef.current);
-    refObjectUrlRef.current = null;
-    setVideo(null);
-    setTrimWindow({ startSec: 0, endSec: 0 });
-    setAthleteContext(DEFAULT_CONTEXT);
-    setAnalysis(null);
-    setComparisonTarget(null);
-    setIsAnalyzing(false);
-    setProgress(null);
-    setAnalysisError(null);
-    setUploadError(null);
-    setIsLoadingReference(false);
-    setReferenceLoadingText(null);
-    setIsPreparingComparison(false);
-    setComparisonProgressText(null);
-    setComparisonError(null);
-    setStartGuideOpen(openGuide);
-    setScreen('start');
+    releaseVideoObjectUrl(pendingServeBUrlRef.current);
+    pendingServeBUrlRef.current = null;
+    setPendingServeBVideo(null);
+    setPendingServeBTrim({ startSec: 0, endSec: 0 });
+    setPendingServeBContext(DEFAULT_CONTEXT);
+    setIsAnalyzingServeB(false);
+    setServeBProgress(null);
+    setServeBError(null);
   }, []);
+
+  const clearCurrentSession = useCallback(
+    (openGuide: boolean = false) => {
+      activeRunIdRef.current += 1;
+      compareRunIdRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      compareAbortRef.current?.abort();
+      compareAbortRef.current = null;
+      releaseVideoObjectUrl(currentObjectUrlRef.current);
+      currentObjectUrlRef.current = null;
+      releaseVideoObjectUrl(refObjectUrlRef.current);
+      refObjectUrlRef.current = null;
+      releaseVideoObjectUrl(pendingServeBUrlRef.current);
+      pendingServeBUrlRef.current = null;
+      setVideo(null);
+      setTrimWindow({ startSec: 0, endSec: 0 });
+      setAthleteContext(DEFAULT_CONTEXT);
+      setAnalysis(null);
+      setComparisonTarget(null);
+      setPendingServeBVideo(null);
+      setPendingServeBTrim({ startSec: 0, endSec: 0 });
+      setPendingServeBContext(DEFAULT_CONTEXT);
+      setIsAnalyzingServeB(false);
+      setServeBProgress(null);
+      setServeBError(null);
+      setIsAnalyzing(false);
+      setProgress(null);
+      setAnalysisError(null);
+      setUploadError(null);
+      setIsPreparingComparison(false);
+      setComparisonProgressText(null);
+      setComparisonError(null);
+      setStartGuideOpen(openGuide);
+      setScreen('start');
+    },
+    [],
+  );
 
   const executeAnalysis = useCallback(
     async (targetVideo: VideoMetadata, targetTrim: TrimWindow, dominantHand: DominantHand) => {
@@ -166,6 +220,7 @@ export function App() {
 
   const handleSelectFile = useCallback(async (file: File) => {
     const loadToken = ++activeRunIdRef.current;
+    compareRunIdRef.current += 1;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     compareAbortRef.current?.abort();
@@ -177,6 +232,12 @@ export function App() {
     setComparisonTarget(null);
     releaseVideoObjectUrl(refObjectUrlRef.current);
     refObjectUrlRef.current = null;
+    releaseVideoObjectUrl(pendingServeBUrlRef.current);
+    pendingServeBUrlRef.current = null;
+    setPendingServeBVideo(null);
+    setIsAnalyzingServeB(false);
+    setServeBProgress(null);
+    setServeBError(null);
     setComparisonError(null);
     setUploadError(null);
     setStartGuideOpen(false);
@@ -218,205 +279,69 @@ export function App() {
   }, []);
 
   /**
-   * Loads and analyzes a verified bundled reference clip (active ONLY when ACTIVE_VERIFIED_REFERENCE
-   * is configured with a verified, rights-cleared first-serve clip).
-   */
-  const handleWatchVerifiedReference = useCallback(async () => {
-    const refDesc = ACTIVE_VERIFIED_REFERENCE;
-    if (!refDesc) return;
-
-    const loadToken = ++activeRunIdRef.current;
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    compareAbortRef.current?.abort();
-    const controller = new AbortController();
-    compareAbortRef.current = controller;
-
-    setIsLoadingReference(true);
-    setReferenceLoadingText(`Loading ${refDesc.playerName}’s first serve...`);
-    setUploadError(null);
-
-    try {
-      const resp = await fetch(refDesc.videoUrl, { signal: controller.signal });
-      if (!resp.ok) {
-        throw new Error(`Could not load reference clip (HTTP ${resp.status}).`);
-      }
-      const bytes = await resp.arrayBuffer();
-      const refFile = new File([bytes], `${refDesc.id}.mp4`, { type: 'video/mp4' });
-      const baseMeta = await loadLocalVideoMetadata(refFile);
-
-      if (controller.signal.aborted || activeRunIdRef.current !== loadToken) {
-        releaseVideoObjectUrl(baseMeta.objectUrl);
-        return;
-      }
-
-      const refMeta: VideoMetadata = {
-        ...baseMeta,
-        isReferenceClip: true,
-        displayLabel: refDesc.playerName,
-        subtitle: refDesc.subtitle,
-        creditLine: refDesc.creditLine,
-      };
-      const refTrim: TrimWindow = { startSec: 0, endSec: refMeta.durationSec };
-
-      let refAnalysis = await loadValidatedPrecomputedReference({
-        precomputedUrl: refDesc.precomputedUrl,
-        videoBytes: bytes,
-        trim: refTrim,
-        dominantHand: refDesc.dominantHand,
-        expectedPlayerName: refDesc.playerName,
-        signal: controller.signal,
-      });
-
-      if (!refAnalysis) {
-        setReferenceLoadingText(`Analyzing ${refDesc.playerName} on your device...`);
-        refAnalysis = await runServeAnalysisPipeline({
-          video: refMeta,
-          trimWindow: refTrim,
-          dominantHand: refDesc.dominantHand,
-          signal: controller.signal,
-          onProgress: (p) => {
-            if (!controller.signal.aborted && activeRunIdRef.current === loadToken) {
-              setReferenceLoadingText(
-                p.currentFrame > 0
-                  ? `Analyzing ${refDesc.playerName} (${p.currentFrame} frames)...`
-                  : p.message,
-              );
-            }
-          },
-        });
-      }
-
-      if (controller.signal.aborted || activeRunIdRef.current !== loadToken) {
-        releaseVideoObjectUrl(refMeta.objectUrl);
-        return;
-      }
-
-      releaseVideoObjectUrl(currentObjectUrlRef.current);
-      currentObjectUrlRef.current = refMeta.objectUrl;
-      setVideo(refMeta);
-      setTrimWindow(refTrim);
-      setAthleteContext({
-        dominantHand: refDesc.dominantHand,
-        movement: 'tennis_serve',
-        blindValidationMode: false,
-      });
-      setAnalysis(refAnalysis);
-      setScreen('review');
-    } catch (err) {
-      if (controller.signal.aborted || activeRunIdRef.current !== loadToken) return;
-      const msg =
-        err instanceof Error ? err.message : 'Could not open reference serve clip.';
-      setUploadError(msg);
-    } finally {
-      if (compareAbortRef.current === controller) {
-        compareAbortRef.current = null;
-      }
-      if (activeRunIdRef.current === loadToken) {
-        setIsLoadingReference(false);
-        setReferenceLoadingText(null);
-      }
-    }
-  }, []);
-
-  /**
-   * Lets an athlete choose ANY second local video file for synchronized comparison against
-   * their analyzed serve. Always runs live on-device tracking and never uploads footage.
+   * Opens independent Serve B setup (separate trim window + separate racket-hand selector)
+   * before running pose detection, so Serve B never silently inherits Serve A's handedness
+   * or analyzes the entire un-trimmed file. Canceling returns cleanly without touching Serve A.
    */
   const handleSelectComparisonFile = useCallback(
-    async (file: File) => {
+    async (file: File, returnTo: 'review' | 'compare' = 'review') => {
       if (!video || !analysis) return;
 
       const sessionRunId = activeRunIdRef.current;
+      const compareToken = ++compareRunIdRef.current;
       compareAbortRef.current?.abort();
-      const controller = new AbortController();
-      compareAbortRef.current = controller;
+      compareAbortRef.current = null;
 
-      setIsPreparingComparison(true);
       setComparisonError(null);
-      setComparisonProgressText('Loading second serve on your device...');
+      setServeBError(null);
+      setIsPreparingComparison(true);
+      setComparisonProgressText('Opening Serve B on your device...');
 
       try {
         const baseMeta = await loadLocalVideoMetadata(file);
-        if (controller.signal.aborted || activeRunIdRef.current !== sessionRunId) {
+        if (
+          activeRunIdRef.current !== sessionRunId ||
+          compareRunIdRef.current !== compareToken
+        ) {
           releaseVideoObjectUrl(baseMeta.objectUrl);
           return;
         }
 
-        const secondMeta: VideoMetadata = {
+        const serveBMeta: VideoMetadata = {
           ...baseMeta,
           isReferenceClip: false,
-          displayLabel: 'Second serve',
+          displayLabel: 'Serve B',
         };
-        const secondTrim: TrimWindow = { startSec: 0, endSec: secondMeta.durationSec };
 
-        setComparisonProgressText('Analyzing second serve on your device...');
-        const secondResult = await runServeAnalysisPipeline({
-          video: secondMeta,
-          trimWindow: secondTrim,
+        releaseVideoObjectUrl(pendingServeBUrlRef.current);
+        pendingServeBUrlRef.current = serveBMeta.objectUrl;
+
+        setPendingServeBVideo(serveBMeta);
+        setPendingServeBTrim({ startSec: 0, endSec: serveBMeta.durationSec });
+        setPendingServeBContext({
           dominantHand: athleteContext.dominantHand,
-          signal: controller.signal,
-          onProgress: (p) => {
-            if (!controller.signal.aborted && activeRunIdRef.current === sessionRunId) {
-              setComparisonProgressText(
-                p.currentFrame > 0
-                  ? `Analyzing second serve (${p.currentFrame} frames)...`
-                  : p.message,
-              );
-            }
-          },
+          movement: 'tennis_serve',
+          blindValidationMode: false,
         });
-
-        if (controller.signal.aborted || activeRunIdRef.current !== sessionRunId) {
-          releaseVideoObjectUrl(secondMeta.objectUrl);
-          return;
-        }
-
-        // If user was watching a verified reference clip and chose their own serve to compare,
-        // place "Your serve" on the left and the reference player on the right!
-        if (video.isReferenceClip) {
-          const userMeta: VideoMetadata = {
-            ...baseMeta,
-            isReferenceClip: false,
-            displayLabel: 'Your serve',
-          };
-          const prevRefVideo = video;
-          const prevRefAnalysis = analysis;
-
-          releaseVideoObjectUrl(refObjectUrlRef.current);
-          refObjectUrlRef.current = prevRefVideo.objectUrl;
-          currentObjectUrlRef.current = userMeta.objectUrl;
-
-          setVideo(userMeta);
-          setTrimWindow(secondTrim);
-          setAnalysis(secondResult);
-          setComparisonTarget({
-            video: prevRefVideo,
-            analysis: prevRefAnalysis,
-          });
-          setScreen('compare');
-          return;
-        }
-
-        releaseVideoObjectUrl(refObjectUrlRef.current);
-        refObjectUrlRef.current = secondMeta.objectUrl;
-        setComparisonTarget({
-          video: secondMeta,
-          analysis: secondResult,
-        });
-        setScreen('compare');
+        setServeBReturnScreen(returnTo);
+        setScreen('compare_setup');
       } catch (err) {
-        if (controller.signal.aborted || activeRunIdRef.current !== sessionRunId) return;
+        if (
+          activeRunIdRef.current !== sessionRunId ||
+          compareRunIdRef.current !== compareToken
+        ) {
+          return;
+        }
         const msg =
           err instanceof Error
             ? err.message
-            : 'Could not analyze this comparison video. Please choose a valid MP4, MOV, or WebM clip.';
+            : 'Could not read Serve B video. Please choose a valid MP4, MOV, or WebM clip.';
         setComparisonError(msg);
       } finally {
-        if (compareAbortRef.current === controller) {
-          compareAbortRef.current = null;
-        }
-        if (activeRunIdRef.current === sessionRunId) {
+        if (
+          activeRunIdRef.current === sessionRunId &&
+          compareRunIdRef.current === compareToken
+        ) {
           setIsPreparingComparison(false);
           setComparisonProgressText(null);
         }
@@ -425,7 +350,234 @@ export function App() {
     [video, analysis, athleteContext.dominantHand],
   );
 
-  // Changing trim window or dominant hand after a review invalidates stale results immediately
+  const handleStartServeBAnalysis = useCallback(async () => {
+    if (!video || !analysis || !pendingServeBVideo) return;
+
+    const sessionRunId = activeRunIdRef.current;
+    const compareToken = ++compareRunIdRef.current;
+    compareAbortRef.current?.abort();
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
+
+    setIsAnalyzingServeB(true);
+    setServeBError(null);
+    setServeBProgress({
+      stage: 'loading_model',
+      fraction: 0.03,
+      currentFrame: 0,
+      totalFramesEstimate: 0,
+      message: 'Loading pose model on your device...',
+    });
+
+    try {
+      const serveBResult = await runServeAnalysisPipeline({
+        video: pendingServeBVideo,
+        trimWindow: pendingServeBTrim,
+        dominantHand: pendingServeBContext.dominantHand,
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (
+            !controller.signal.aborted &&
+            activeRunIdRef.current === sessionRunId &&
+            compareRunIdRef.current === compareToken
+          ) {
+            setServeBProgress(p);
+          }
+        },
+      });
+
+      if (
+        controller.signal.aborted ||
+        activeRunIdRef.current !== sessionRunId ||
+        compareRunIdRef.current !== compareToken
+      ) {
+        return;
+      }
+
+      // Commit Serve B without touching Serve A's video, trim, handedness, or manual overrides
+      const committedVideo = pendingServeBVideo;
+      releaseVideoObjectUrl(refObjectUrlRef.current);
+      refObjectUrlRef.current = committedVideo.objectUrl;
+      pendingServeBUrlRef.current = null;
+
+      setComparisonTarget({
+        video: committedVideo,
+        analysis: serveBResult,
+      });
+      setPendingServeBVideo(null);
+      setServeBProgress(null);
+      setServeBError(null);
+      setScreen('compare');
+    } catch (err) {
+      if (
+        activeRunIdRef.current !== sessionRunId ||
+        compareRunIdRef.current !== compareToken
+      ) {
+        return;
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setServeBError('Serve B analysis cancelled. Adjust trim or hand, or cancel back to your first serve.');
+      } else {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unexpected error while analyzing Serve B frames locally.';
+        setServeBError(msg);
+      }
+    } finally {
+      if (compareAbortRef.current === controller) {
+        compareAbortRef.current = null;
+      }
+      if (
+        activeRunIdRef.current === sessionRunId &&
+        compareRunIdRef.current === compareToken
+      ) {
+        setIsAnalyzingServeB(false);
+      }
+    }
+  }, [video, analysis, pendingServeBVideo, pendingServeBTrim, pendingServeBContext.dominantHand]);
+
+  const handleCancelServeBAnalysis = useCallback(() => {
+    compareRunIdRef.current += 1;
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
+    setIsAnalyzingServeB(false);
+    setServeBError('Serve B analysis cancelled. Adjust trim or hand, or cancel back to your first serve.');
+  }, []);
+
+  const handleCancelServeBSetup = useCallback(() => {
+    clearPendingServeB();
+    if (serveBReturnScreen === 'compare' && comparisonTarget) {
+      setScreen('compare');
+    } else {
+      setScreen('review');
+    }
+  }, [clearPendingServeB, serveBReturnScreen, comparisonTarget]);
+
+  /**
+   * Wired handler for ReviewScreen's onCompareWithVerifiedReference.
+   * Active ONLY when a verified, authorized, normal-speed reference clip is bundled (hidden when
+   * only the YouTube viewing demo is available). Preserves the athlete's current video, trim,
+   * dominant hand, and manually corrected frames intact!
+   */
+  const handleCompareWithVerifiedReference = useCallback(async () => {
+    if (!video || !analysis || !verifiedReference) return;
+
+    const sessionRunId = activeRunIdRef.current;
+    const compareToken = ++compareRunIdRef.current;
+    compareAbortRef.current?.abort();
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
+
+    setIsPreparingComparison(true);
+    setComparisonError(null);
+    setComparisonProgressText(`Loading ${verifiedReference.playerName}’s first serve...`);
+
+    try {
+      const resp = await fetch(verifiedReference.videoUrl, { signal: controller.signal });
+      if (!resp.ok) {
+        throw new Error(
+          `Could not load ${verifiedReference.playerName}’s reference clip (HTTP ${resp.status}).`,
+        );
+      }
+      const bytes = await resp.arrayBuffer();
+      const refFile = new File([bytes], `${verifiedReference.id}.mp4`, { type: 'video/mp4' });
+      const baseMeta = await loadLocalVideoMetadata(refFile);
+
+      if (
+        controller.signal.aborted ||
+        activeRunIdRef.current !== sessionRunId ||
+        compareRunIdRef.current !== compareToken
+      ) {
+        releaseVideoObjectUrl(baseMeta.objectUrl);
+        return;
+      }
+
+      const refMeta: VideoMetadata = {
+        ...baseMeta,
+        isReferenceClip: true,
+        displayLabel: verifiedReference.playerName,
+        subtitle: verifiedReference.subtitle,
+        creditLine: verifiedReference.creditLine,
+      };
+      const refTrim: TrimWindow = { startSec: 0, endSec: refMeta.durationSec };
+
+      let refAnalysis = await loadValidatedPrecomputedReference({
+        precomputedUrl: verifiedReference.precomputedUrl,
+        videoBytes: bytes,
+        trim: refTrim,
+        dominantHand: verifiedReference.dominantHand,
+        expectedPlayerName: verifiedReference.playerName,
+        signal: controller.signal,
+      });
+
+      if (!refAnalysis) {
+        setComparisonProgressText(`Analyzing ${verifiedReference.playerName} on your device...`);
+        refAnalysis = await runServeAnalysisPipeline({
+          video: refMeta,
+          trimWindow: refTrim,
+          dominantHand: verifiedReference.dominantHand,
+          signal: controller.signal,
+          onProgress: (p) => {
+            if (
+              !controller.signal.aborted &&
+              activeRunIdRef.current === sessionRunId &&
+              compareRunIdRef.current === compareToken
+            ) {
+              setComparisonProgressText(
+                p.currentFrame > 0
+                  ? `Analyzing ${verifiedReference.playerName} (${p.currentFrame} frames)...`
+                  : p.message,
+              );
+            }
+          },
+        });
+      }
+
+      if (
+        controller.signal.aborted ||
+        activeRunIdRef.current !== sessionRunId ||
+        compareRunIdRef.current !== compareToken
+      ) {
+        releaseVideoObjectUrl(refMeta.objectUrl);
+        return;
+      }
+
+      releaseVideoObjectUrl(refObjectUrlRef.current);
+      refObjectUrlRef.current = refMeta.objectUrl;
+      setComparisonTarget({
+        video: refMeta,
+        analysis: refAnalysis,
+      });
+      setScreen('compare');
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        activeRunIdRef.current !== sessionRunId ||
+        compareRunIdRef.current !== compareToken
+      ) {
+        return;
+      }
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Could not prepare ${verifiedReference.playerName} comparison.`;
+      setComparisonError(msg);
+    } finally {
+      if (compareAbortRef.current === controller) {
+        compareAbortRef.current = null;
+      }
+      if (
+        activeRunIdRef.current === sessionRunId &&
+        compareRunIdRef.current === compareToken
+      ) {
+        setIsPreparingComparison(false);
+        setComparisonProgressText(null);
+      }
+    }
+  }, [video, analysis, verifiedReference]);
+
+  // Changing trim window or dominant hand after a review invalidates stale Serve A results immediately
   const handleChangeTrim = useCallback((next: TrimWindow) => {
     setTrimWindow(next);
     setAnalysis(null);
@@ -476,6 +628,7 @@ export function App() {
   );
 
   const handleCancelComparison = useCallback(() => {
+    compareRunIdRef.current += 1;
     compareAbortRef.current?.abort();
     compareAbortRef.current = null;
     setIsPreparingComparison(false);
@@ -491,10 +644,14 @@ export function App() {
         setIsAnalyzing(false);
       }
       if (isPreparingComparison && nextScreen !== 'review') {
+        compareRunIdRef.current += 1;
         compareAbortRef.current?.abort();
         compareAbortRef.current = null;
         setIsPreparingComparison(false);
         setComparisonProgressText(null);
+      }
+      if (screen === 'compare_setup' && nextScreen !== 'compare_setup') {
+        clearPendingServeB();
       }
 
       if (nextScreen === 'review' && !analysis) return;
@@ -505,7 +662,15 @@ export function App() {
       }
       setScreen(nextScreen);
     },
-    [analysis, video, comparisonTarget, isAnalyzing, isPreparingComparison],
+    [
+      screen,
+      analysis,
+      video,
+      comparisonTarget,
+      isAnalyzing,
+      isPreparingComparison,
+      clearPendingServeB,
+    ],
   );
 
   const hasComparisonReady = Boolean(video && analysis && comparisonTarget);
@@ -526,19 +691,24 @@ export function App() {
           isLoadingVideo={isLoadingVideo}
           errorMessage={uploadError}
           defaultGuideOpen={startGuideOpen}
-          verifiedReference={ACTIVE_VERIFIED_REFERENCE}
-          isLoadingReference={isLoadingReference}
-          referenceLoadingText={referenceLoadingText}
+          viewingDemo={viewingDemoOverride}
           onSelectFile={handleSelectFile}
-          onWatchVerifiedReference={
-            ACTIVE_VERIFIED_REFERENCE ? () => void handleWatchVerifiedReference() : undefined
-          }
+          onOpenViewingDemo={() => setScreen('watch_demo')}
           onDismissError={() => setUploadError(null)}
+        />
+      )}
+
+      {screen === 'watch_demo' && (
+        <WatchZverevScreen
+          clip={viewingDemoOverride}
+          onSelectOwnFile={handleSelectFile}
+          onBackHome={() => setScreen('start')}
         />
       )}
 
       {screen === 'setup' && video && (
         <SetupScreen
+          mode="primary"
           video={video}
           trimWindow={trimWindow}
           athleteContext={athleteContext}
@@ -553,15 +723,38 @@ export function App() {
         />
       )}
 
+      {screen === 'compare_setup' && pendingServeBVideo && (
+        <SetupScreen
+          key={pendingServeBVideo.objectUrl}
+          mode="serve_b"
+          video={pendingServeBVideo}
+          trimWindow={pendingServeBTrim}
+          athleteContext={pendingServeBContext}
+          isAnalyzing={isAnalyzingServeB}
+          progress={serveBProgress}
+          analysisError={serveBError}
+          onChangeTrim={setPendingServeBTrim}
+          onChangeContext={setPendingServeBContext}
+          onStartAnalysis={handleStartServeBAnalysis}
+          onCancelAnalysis={handleCancelServeBAnalysis}
+          onRemoveVideo={handleCancelServeBSetup}
+        />
+      )}
+
       {screen === 'review' && video && analysis && (
         <ReviewScreen
           key={analysis.analysisId}
           video={video}
           analysis={analysis}
           blindValidationInitial={Boolean(athleteContext.blindValidationMode)}
-          verifiedReference={ACTIVE_VERIFIED_REFERENCE}
+          verifiedReference={verifiedReference}
           onOverrideEvent={handleOverrideEvent}
-          onSelectComparisonFile={handleSelectComparisonFile}
+          onSelectComparisonFile={(file) => {
+            void handleSelectComparisonFile(file, 'review');
+          }}
+          onCompareWithVerifiedReference={
+            verifiedReference ? () => void handleCompareWithVerifiedReference() : undefined
+          }
           isPreparingComparison={isPreparingComparison}
           comparisonProgressText={comparisonProgressText}
           comparisonError={comparisonError}
@@ -586,7 +779,9 @@ export function App() {
           referenceVideo={comparisonTarget.video}
           referenceAnalysis={comparisonTarget.analysis}
           onOverrideUserEvent={handleOverrideEvent}
-          onSelectComparisonFile={handleSelectComparisonFile}
+          onSelectComparisonFile={(file) => {
+            void handleSelectComparisonFile(file, 'compare');
+          }}
           isPreparingComparison={isPreparingComparison}
           onAdjustTrim={() => setScreen('setup')}
           onInspectSeparately={() => setScreen('review')}

@@ -31,6 +31,7 @@ export interface ServeCoachingGuidance {
     | { mode: 'replay_both'; label: string }
     | { mode: 'moment'; target: 'toss_peak' | 'leg_extension'; timestampSec: number; label: string }
     | null;
+  experimentLabel: string;
   exerciseTitle: string;
   exerciseSteps: string;
   nextRecordingCheck: string;
@@ -167,11 +168,12 @@ export function buildPlainEnglishSummary(
 }
 
 /**
- * Generates one evidence-grounded coaching card for an analyzed serve:
- * - One clear observation tied directly to this clip's measurements
- * - A "Show me" evidence target when frames exist
- * - One practical exercise + concrete check for the next recording (when supported)
- * - Specific filming guidance instead of fabricated advice when footage is unclear
+ * Generates one credible, evidence-grounded coaching card for an analyzed serve:
+ * - Measured observation FIRST, strictly tied to this clip's detected timestamps
+ * - A "Show me" slow-motion replay demonstrating the measured sequence
+ * - A clearly labeled suggested practice experiment (never presented as a diagnosed mistake
+ *   or based on unvalidated millisecond cutoffs / repeatability standards)
+ * - Guidance to compare multiple recordings to assess consistency rather than generalizing from one clip
  */
 export function buildServeCoachingGuidance(analysis: ServeTimingAnalysis): ServeCoachingGuidance {
   const toss = analysis.tossWristPeak;
@@ -188,6 +190,7 @@ export function buildServeCoachingGuidance(analysis: ServeTimingAnalysis): Serve
       kicker: 'Playback capture check',
       observation: `Your browser skipped frames during analysis (${gapText}), so this serve was not evaluated yet.`,
       showMeTarget: null,
+      experimentLabel: 'Suggested next step',
       exerciseTitle: 'Re-run on-device tracking',
       exerciseSteps:
         'Close heavy browser tabs and tap Analyze again. Your recording itself may already be clear.',
@@ -199,67 +202,54 @@ export function buildServeCoachingGuidance(analysis: ServeTimingAnalysis): Serve
   if (analysis.timing.available && analysis.timing.deltaMs !== null) {
     const tossTime = formatMomentTimestamp(toss.timestampSec, precision);
     const legTime = formatMomentTimestamp(leg.timestampSec, precision);
-    const deltaMs = analysis.timing.deltaMs;
-    const absSec = (Math.abs(deltaMs) / 1000).toFixed(2);
+    const absSec = (Math.abs(analysis.timing.deltaMs) / 1000).toFixed(2);
     const minKneeText =
       analysis.kneeFlexionSummary.minKneeAngleDeg !== null
-        ? ` (deepest visible knee bend ~${Math.round(analysis.kneeFlexionSummary.minKneeAngleDeg)}°)`
+        ? ` (deepest visible 2D knee angle ~${Math.round(analysis.kneeFlexionSummary.minKneeAngleDeg)}°)`
         : '';
 
     if (analysis.timing.category === 'leg_before_toss_peak') {
       return {
         kind: 'supported',
-        kicker: 'Practice focus',
-        observation: `Your knees began straightening at ${legTime}—about ${absSec}s before your tossing hand reached its highest point at ${tossTime}${minKneeText}. Your legs started driving upward while the tossing arm was still rising.`,
+        kicker: 'Measured observation',
+        observation: `In this single serve, your knees began straightening at ${legTime}—about ${absSec}s before your tossing hand reached its highest point at ${tossTime}${minKneeText}. That means upward leg extension started while the tossing arm was still lifting.`,
         showMeTarget: { mode: 'replay_both', label: 'Show me' },
-        exerciseTitle: 'Toss-top pause shadow rhythm',
+        experimentLabel: 'Suggested practice experiment (not a diagnosed mistake)',
+        exerciseTitle: 'Feel the tossing hand finish rising before leg drive',
         exerciseSteps:
-          'Take 8 slow shadow serves (first without a ball, then tossing and catching) where you keep your knees quiet until your tossing hand finishes lifting to full height, then push up smoothly through your legs.',
+          'Try a few relaxed shadow serves (then a handful of practice serves) where you keep your knees quiet until your tossing hand reaches its highest point, then push up smoothly—notice whether contact feels calmer or more rushed.',
         nextRecordingCheck:
-          'Record 3 serves from this same side angle and check whether knee straightening moves to or after the highest point of your tossing hand and feels less rushed.',
+          'One recording does not establish a habit. Film another serve or two from this same side angle and use Compare with another serve to see whether this sequence repeats.',
       };
     }
 
     if (analysis.timing.category === 'too_close_to_tell') {
       return {
         kind: 'supported',
-        kicker: 'Practice focus',
-        observation: `Your tossing hand peak (${tossTime}) and knee straightening (${legTime}) happened nearly together within this clip’s frame resolution${minKneeText}.`,
+        kicker: 'Measured observation',
+        observation: `In this single serve, your tossing hand peak (${tossTime}) and knee straightening (${legTime}) occurred too close together to separate at this clip’s frame resolution${minKneeText}.`,
         showMeTarget: { mode: 'replay_both', label: 'Show me' },
-        exerciseTitle: '75% tempo repeatability set',
+        experimentLabel: 'Suggested practice experiment (not a diagnosed mistake)',
+        exerciseTitle: 'Test tempo consistency at relaxed speed',
         exerciseSteps:
-          'Hit 6–8 relaxed serves at roughly three-quarter effort, focusing on repeating the same tossing-arm speed and knee load without rushing into contact.',
+          'Hit a short set of relaxed serves focusing on repeating a smooth toss lift and knee load rather than chasing extra pace, and note how your balance feels into contact.',
         nextRecordingCheck:
-          'Record 3 consecutive serves from this side view (60 fps if available) and check whether both moments stay tightly paired or spread apart when you swing faster.',
+          'One recording does not establish a pattern. Film 2–3 serves at 60 fps from this same side angle and use Compare with another serve to check whether these two moments stay tightly paired.',
       };
     }
 
-    // leg_after_toss_peak: distinguish compact separation (<= 380 ms) from longer trophy hold (> 380 ms)
-    if (deltaMs <= 380) {
-      return {
-        kind: 'supported',
-        kicker: 'Practice focus',
-        observation: `Your tossing hand peaked at ${tossTime} and your knees began straightening ${absSec}s later at ${legTime}${minKneeText}—a compact transition from toss lift into leg drive.`,
-        showMeTarget: { mode: 'replay_both', label: 'Show me' },
-        exerciseTitle: 'Balanced trophy-beat drill',
-        exerciseSteps:
-          'Hit 6–8 rhythm serves where you stay balanced over your bent knees for a crisp beat as the tossing hand finishes rising, then drive smoothly upward without tipping forward early.',
-        nextRecordingCheck:
-          'Film 3 serves from this same side angle and check whether your toss-to-leg timing stays within ~0.08s of ' +
-          `${absSec}s across all three attempts while keeping a balanced landing.`,
-      };
-    }
-
+    // leg_after_toss_peak — strictly neutral, zero unvalidated ms cutoffs or repeatability thresholds
     return {
       kind: 'supported',
-      kicker: 'Practice focus',
-      observation: `Your tossing hand peaked at ${tossTime} and your knees began straightening ${absSec}s later at ${legTime}${minKneeText}—a longer trophy hold before your legs opened.`,
+      kicker: 'Measured observation',
+      observation: `In this single serve, your tossing hand reached its highest point at ${tossTime} and visible knee straightening began about ${absSec}s later at ${legTime}${minKneeText}.`,
       showMeTarget: { mode: 'replay_both', label: 'Show me' },
-      exerciseTitle: 'Continuous load-into-drive rhythm',
+      experimentLabel: 'Suggested practice experiment (not a diagnosed mistake)',
+      exerciseTitle: 'Check balance from toss lift into leg drive',
       exerciseSteps:
-        'Start with 3 shadow reps, then hit 6–8 smooth serves where your knee bend flows directly into upward leg drive without coming to a dead stop at the bottom of the load.',
+        'Hit a short set of relaxed serves paying attention to how your knee bend transitions into upward leg drive after your tossing hand reaches its peak—notice whether the motion feels smooth and balanced or hurried.',
       nextRecordingCheck:
-        `Record 3 serves from this same side view and check whether the ${absSec}s pause stays consistent or tightens slightly when your motion feels continuous.`,
+        'One serve cannot tell you how consistent your timing is. Record a second or third serve from this same side angle and use Compare with another serve to see how closely your timing repeats.',
     };
   }
 
@@ -280,6 +270,7 @@ export function buildServeCoachingGuidance(analysis: ServeTimingAnalysis): Serve
         timestampSec: toss.timestampSec,
         label: 'Show me',
       },
+      experimentLabel: 'Suggested filming adjustment',
       exerciseTitle: 'Reframe to keep both shoes and knees in view',
       exerciseSteps:
         'Move the camera 2–3 steps back (about 6–8 m to the side) and tilt slightly down so your shoes, knees, and hips stay completely inside the frame from start to landing.',
@@ -308,6 +299,7 @@ export function buildServeCoachingGuidance(analysis: ServeTimingAnalysis): Serve
         timestampSec: leg.timestampSec,
         label: 'Show me',
       },
+      experimentLabel: 'Suggested filming adjustment',
       exerciseTitle: isTrimProblem
         ? 'Trim cleanly around one full serve'
         : 'Leave headroom above your tossing hand',
@@ -333,6 +325,7 @@ export function buildServeCoachingGuidance(analysis: ServeTimingAnalysis): Serve
     kicker: 'How to film a clearer attempt',
     observation: `This clip was too unclear to give serve timing feedback (${tossReason}; ${legReason}).`,
     showMeTarget: null,
+    experimentLabel: 'Suggested filming adjustment',
     exerciseTitle: 'Set up a clear side-view recording',
     exerciseSteps:
       'Place your phone steady 6–8 meters to your side (waist height, portrait or wide landscape) with even lighting, showing one server from shoes to above the raised tossing hand.',

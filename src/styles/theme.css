@@ -2845,6 +2845,232 @@ button:disabled {
   }
 }
 
+/* ==================== MILESTONE 2.1: START ACTION BAR, WATCH ZVEREV VIEWING DEMO & COACHING LABEL ==================== */
+
+.start-primary-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 540px;
+}
+
+.start-primary-actions .btn-lg {
+  width: 100%;
+  justify-content: center;
+}
+
+.coaching-experiment-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.watch-demo-page {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 14px 20px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.watch-demo-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.watch-demo-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.watch-demo-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(300px, 390px);
+  gap: 16px;
+  align-items: start;
+}
+
+.watch-demo-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.watch-demo-player-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  background: #06080b;
+}
+
+.watch-demo-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.watch-demo-fallback {
+  width: 100%;
+  height: 100%;
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  background: var(--bg-surface-1);
+}
+
+.watch-demo-fallback-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.watch-demo-fallback-desc {
+  margin: 0;
+  max-width: 440px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.watch-demo-fallback-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.watch-demo-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface-1);
+}
+
+.watch-demo-controls-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.watch-demo-credit-bar {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  padding: 0 2px;
+}
+
+.watch-demo-credit-link {
+  color: var(--accent-lime);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.watch-demo-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.watch-demo-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.watch-demo-prompt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.watch-demo-prompt-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.watch-demo-prompt-btn[data-active='true'] {
+  border-color: var(--accent-lime-border);
+  background: var(--accent-lime-dim);
+  color: var(--accent-lime);
+}
+
+.watch-demo-prompt-time {
+  margin-left: auto;
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+
+.watch-demo-prompt-copy {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.watch-demo-privacy-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-1);
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 960px) {
+  .watch-demo-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .start-primary-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .watch-demo-page {
+    padding: 10px 12px 28px;
+  }
+
+  .watch-demo-fallback {
+    padding: 16px 14px;
+  }
+}
+
+
 
 
 

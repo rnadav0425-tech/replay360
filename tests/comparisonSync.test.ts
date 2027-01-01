@@ -139,11 +139,11 @@ describe('comparisonSync — pure time-shift synchronization, dynamic sync copy,
 
     const tossInsight = buildComparisonInsight(user, ref, tossPlan, {
       subjectLabel: 'Your serve',
-      referenceName: 'Second serve',
+      referenceName: 'Serve B',
     });
     const kneeInsight = buildComparisonInsight(user, ref, kneePlan, {
       subjectLabel: 'Your serve',
-      referenceName: 'Second serve',
+      referenceName: 'Serve B',
     });
 
     // Underlying measured intervals MUST stay 100% invariant when switching alignment
@@ -228,13 +228,13 @@ describe('comparisonSync — pure time-shift synchronization, dynamic sync copy,
     const manuallyCorrected = applyUserEventOverride(missingLegsUser, 'leg_extension', 1.24);
     const updatedPlan = computeComparisonSyncPlan(manuallyCorrected, ref, 'toss_peak');
     const updatedInsight = buildComparisonInsight(manuallyCorrected, ref, updatedPlan, {
-      referenceName: 'Second serve',
+      referenceName: 'Serve B',
     });
 
     expect(updatedInsight.status).toBe('measurable_difference');
     expect(updatedInsight.usesUserCorrection).toBe(true);
     expect(updatedInsight.clickable).toBe(true);
-    expect(updatedInsight.sentence).toMatch(/sooner than in the second serve/i);
+    expect(updatedInsight.sentence).toMatch(/sooner than in Serve B/i);
     expect(updatedInsight.sentence).toMatch(/using your manual marker/i);
     expect(updatedInsight.nextStep).toMatch(/record three more serves/i);
     expect(updatedInsight.neutralReminder).toMatch(/not automatically a fault/i);
@@ -312,11 +312,11 @@ describe('comparisonSync — pure time-shift synchronization, dynamic sync copy,
     expect(plan.excludedMoments[0].moment).toBe('leg_extension');
 
     const insight = buildComparisonInsight(userWithKnees, ref, plan, {
-      referenceName: 'Second serve',
+      referenceName: 'Serve B',
     });
     expect(insight.status).toBe('trimmed_out_of_shared_window');
     expect(insight.clickable).toBe(false);
     expect(insight.evidenceWindowRel).toBeNull();
-    expect(insight.sentence).toMatch(/cuts off the second serve’s knees beginning to straighten/i);
+    expect(insight.sentence).toMatch(/cuts off Serve B’s knees beginning to straighten/i);
   });
 });

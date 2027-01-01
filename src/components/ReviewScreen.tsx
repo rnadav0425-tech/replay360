@@ -507,7 +507,7 @@ export function ReviewScreen({
                         <Columns2 size={15} />
                         <span>
                           {isPreparingComparison
-                            ? 'Analyzing second serve...'
+                            ? 'Analyzing Serve B...'
                             : video.isReferenceClip && video.displayLabel
                               ? `Compare my serve with ${video.displayLabel}`
                               : 'Compare with another serve'}
@@ -553,14 +553,14 @@ export function ReviewScreen({
                 )}
               </section>
 
-              {/* Evidence-grounded coaching card with "Show me" + practical exercise + next-recording check */}
+              {/* Evidence-grounded coaching card with "Show me" + optional practice experiment + multi-clip check */}
               {!video.isReferenceClip && (
                 <section
                   id="coaching-guidance-card"
                   className={`coaching-card ${
                     coachingGuidance.kind === 'needs_better_footage' ? 'coaching-card-warn' : ''
                   }`}
-                  aria-label="Serve observation and practice check"
+                  aria-label="Serve observation and practice experiment"
                 >
                   <div className="coaching-card-head">
                     <span className="section-label" style={{ margin: 0 }}>
@@ -584,12 +584,15 @@ export function ReviewScreen({
                   </p>
 
                   <div className="coaching-exercise-block">
+                    <div className="coaching-experiment-label">
+                      {coachingGuidance.experimentLabel}
+                    </div>
                     <div className="coaching-exercise-title">{coachingGuidance.exerciseTitle}</div>
                     <p className="coaching-exercise-steps">{coachingGuidance.exerciseSteps}</p>
                   </div>
 
                   <div className="coaching-check-row">
-                    <strong>Check on your next recording:</strong>{' '}
+                    <strong>Check consistency across serves:</strong>{' '}
                     <span>{coachingGuidance.nextRecordingCheck}</span>
                   </div>
                 </section>

@@ -6,16 +6,12 @@ Replay 360 runs pose tracking directly inside your browser using self-hosted Med
 
 ---
 
-## Current Milestone: Alexander Zverev First Serve (Core Ready; Verified Reference Footage Pending)
+## Current Milestone: Watch Alexander Zverev’s First Serve (Viewing Demo + Independent Serve B Compare)
 
-- **Clean Local-First Serve Review & Comparison:** Open the home screen and tap **Analyze my serve** (or **Record on this device**) to analyze any serve locally on your device, inspect the evidence in slow motion with a clip-specific **Practice focus** card (**Show me** + practical exercise + next-recording check), and tap **Compare with another serve** to align and compare any two local serve videos side by side.
-- **Verified Reference Slot (Awaiting Cleared Footage):** Both earlier placeholder players (`Sample player` and `Zarina Diyas`) have been completely removed from the public app and production bundle (retained only under `tests/fixtures/` for automated/local regression tests). No dead reference button or fake preview is displayed until verified, rights-cleared normal-speed first-serve footage of Alexander Zverev is placed in `public/reference/zverev-first-serve.mp4`.
-- **What it measures:** The observed timing relationship between two tennis serve moments:
-  1. **Highest point of the tossing hand** — highest visible position of the player’s tossing wrist (not ball release, ball apex, or racket contact).
-  2. **Knees begin to straighten** — sustained knee opening tracked independently on each leg so switching which leg is visible can never invent movement.
-- **Synchronized Motion Comparison:** Plays both serves continuously at normal speed (`1x`) first, offers **Show me the difference** (`0.25x` slow motion), pure time-shift alignment at **Highest point of the tossing hand** or **Knees begin to straighten** (with dynamically updated **What to look for**, staggered timeline ticks, and pause-on-event chips), trimmed-out moment protection (**Adjust trim** / **Inspect clips separately**), and inline manual corrections without turning differences into technique faults or scores.
-- **Device-Independent Frame Decoding:** Uses paused deterministic stepping with exact `metadata.mediaTime` presentation timestamps (`paused_seek_pts`), interior-gap rejection, decoupled `rVFC` fallback, and fresh per-clip tracker initialization.
-- **On-Device Processing:** Self-hosted `@fontsource` Latin `.woff2` fonts, self-hosted MediaPipe WASM runtime, and SHA-256 verified pinned `pose_landmarker_full.task` (v1, Float16).
+- **Replay-Tool Start Screen & On-Demand Zverev Viewing Demo:** Open the home screen and tap **Analyze my serve** (local, private on-device analysis) or **Watch Zverev’s first serve** beside it on desktop / directly beneath on mobile. Tapping Watch opens a single-player viewing-only official YouTube embed (`TennisUnleashed`, Cincinnati 2014 slow motion, `FxLdbzwcbDQ` — loaded only on demand, never downloaded or rehosted, with source credit, slow-motion notice, replay, unavailable-video fallback, and direct **Analyze my serve** handoff). Exact first-serve jump timestamps remain unverified (`null`) until visually confirmed outside YouTube’s remote bot gate.
+- **Independent Serve A vs Serve B Comparison:** From Review, tap **Compare with another serve** (or **Replace video** on Compare) to open **Prepare Serve B for comparison** with its own trim window, its own **Right-handed / Left-handed** selector, and safe **Cancel** preserving Serve A. Compares **Your serve** vs **Serve B** with pure time-shift alignment at **Highest point of the tossing hand** or **Knees begin to straighten**, dynamically updated **What to look for**, staggered timeline ticks (`Sync 0s`, `You`, `B`), and inline manual corrections.
+- **Credible Measured Observations:** Presents the measured single-serve observation first, a **Show me** (`0.25x`) slow-motion replay, a clearly labeled **Suggested practice experiment (not a diagnosed mistake)** without arbitrary millisecond cutoffs, and multi-recording comparison guidance to check repeatability.
+- **Device-Independent Frame Decoding & On-Device Privacy:** Paused deterministic stepping (`paused_seek_pts`), self-hosted `@fontsource` Latin `.woff2` fonts, self-hosted MediaPipe WASM runtime, and SHA-256 verified `pose_landmarker_full.task`. Verified synchronized pro comparison (`ACTIVE_VERIFIED_REFERENCE`) remains wired and hidden until an authorized normal-speed Zverev first-serve `.mp4` is supplied.
 
 ---
 
@@ -41,7 +37,7 @@ npm run build && npm run preview
 
 ### Testing, Linting & Export
 ```bash
-npm run test:run         # Run all 75 Vitest unit, synchronization, hygiene, invalidation, and UI tests
+npm run test:run         # Run all 77 Vitest unit, integration, synchronization, hygiene, and UI tests
 npm run lint             # Run oxlint across src/, tests/, scripts/
 npm run build            # Verify assets (prebuild), TypeScript check, and Vite production bundle
 npm run export:sanitized # Build an archive from an explicit allowlist of source & doc paths

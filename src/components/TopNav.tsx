@@ -73,7 +73,7 @@ export function TopNav({
               id="nav-tab-compare"
               type="button"
               className="nav-tab"
-              data-active={currentScreen === 'compare'}
+              data-active={currentScreen === 'compare' || currentScreen === 'compare_setup'}
               onClick={() => onNavigate('compare')}
             >
               <Columns2 size={14} />

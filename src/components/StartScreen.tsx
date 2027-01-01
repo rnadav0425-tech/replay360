@@ -5,24 +5,20 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
-  Pause,
   Play,
   Upload,
   Video,
 } from 'lucide-react';
-import type { VerifiedReferenceDescriptor } from '../analysis/precomputedDemo';
+import type { ViewingDemoClip } from '../analysis/viewingDemoConfig';
 import { FilmingGuide } from './FilmingGuide';
 
 interface StartScreenProps {
   isLoadingVideo: boolean;
   errorMessage: string | null;
   defaultGuideOpen?: boolean;
-  /** Non-null ONLY when a verified, rights-cleared reference serve clip is bundled. */
-  verifiedReference?: VerifiedReferenceDescriptor | null;
-  isLoadingReference?: boolean;
-  referenceLoadingText?: string | null;
+  viewingDemo: ViewingDemoClip;
   onSelectFile: (file: File) => void;
-  onWatchVerifiedReference?: () => void;
+  onOpenViewingDemo: () => void;
   onDismissError: () => void;
 }
 
@@ -30,19 +26,15 @@ export function StartScreen({
   isLoadingVideo,
   errorMessage,
   defaultGuideOpen = false,
-  verifiedReference = null,
-  isLoadingReference = false,
-  referenceLoadingText = null,
+  viewingDemo,
   onSelectFile,
-  onWatchVerifiedReference,
+  onOpenViewingDemo,
   onDismissError,
 }: StartScreenProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [guideOpen, setGuideOpen] = useState(defaultGuideOpen);
-  const [previewPlaying, setPreviewPlaying] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
-  const refPreviewRef = useRef<HTMLVideoElement | null>(null);
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -61,28 +53,9 @@ export function StartScreen({
     }
   };
 
-  const toggleReferencePreview = () => {
-    const el = refPreviewRef.current;
-    if (!el) return;
-    if (el.paused) {
-      void el.play().catch(() => {});
-      setPreviewPlaying(true);
-    } else {
-      el.pause();
-      setPreviewPlaying(false);
-    }
-  };
-
-  const busy = isLoadingVideo || isLoadingReference;
-  const hasVerifiedReference = Boolean(verifiedReference && onWatchVerifiedReference);
-
   return (
     <main className="page-container start-page-showcase">
-      <section
-        className={hasVerifiedReference ? 'start-layout-grid' : 'start-layout-single'}
-        aria-labelledby="start-heading"
-      >
-        {/* Primary column: Clear headline + Analyze my serve + Record + How to film */}
+      <section className="start-layout-single" aria-labelledby="start-heading">
         <div className="start-primary-col">
           <div className="start-hero-header">
             <h1 id="start-heading" className="start-title">
@@ -90,7 +63,8 @@ export function StartScreen({
             </h1>
             <p className="start-lead">
               See when your tossing hand reaches its highest point, when your knees begin to
-              straighten, and compare two serves side by side in slow motion.
+              straighten, and compare two serves side by side—or watch Alexander Zverev’s slow-motion
+              first serve first.
             </p>
           </div>
 
@@ -105,34 +79,29 @@ export function StartScreen({
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
           >
-            <div className="upload-actions-primary">
+            {/* Primary replay-tool action bar: side-by-side on desktop, stacked on mobile */}
+            <div className="start-primary-actions">
               <button
                 id="btn-choose-video"
                 type="button"
                 className="btn btn-primary btn-lg"
-                disabled={busy}
+                disabled={isLoadingVideo}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={17} />
                 <span>{isLoadingVideo ? 'Opening video...' : 'Analyze my serve'}</span>
               </button>
 
-              {hasVerifiedReference && verifiedReference && (
-                <button
-                  id="btn-watch-reference"
-                  type="button"
-                  className="btn btn-secondary-lime btn-lg"
-                  disabled={busy}
-                  onClick={onWatchVerifiedReference}
-                >
-                  <Play size={16} />
-                  <span>
-                    {isLoadingReference
-                      ? referenceLoadingText ?? 'Opening reference...'
-                      : `Watch ${verifiedReference.playerName}’s first serve`}
-                  </span>
-                </button>
-              )}
+              <button
+                id="btn-watch-zverev-demo"
+                type="button"
+                className="btn btn-secondary-lime btn-lg"
+                disabled={isLoadingVideo}
+                onClick={onOpenViewingDemo}
+              >
+                <Play size={16} />
+                <span>{viewingDemo.ctaLabel}</span>
+              </button>
             </div>
 
             <div className="upload-secondary-row">
@@ -140,7 +109,7 @@ export function StartScreen({
                 id="btn-record-video"
                 type="button"
                 className="btn btn-sm"
-                disabled={busy}
+                disabled={isLoadingVideo}
                 onClick={() => cameraInputRef.current?.click()}
               >
                 <Camera size={14} />
@@ -151,7 +120,10 @@ export function StartScreen({
 
             <div className="local-privacy-note">
               <Lock size={13} />
-              <span>Processed on your device. Your video stays private and is never uploaded.</span>
+              <span>
+                Your video stays private on your device. Zverev’s viewing clip loads through YouTube
+                only when you tap Watch.
+              </span>
             </div>
 
             <input
@@ -215,57 +187,6 @@ export function StartScreen({
             )}
           </section>
         </div>
-
-        {/* Rendered ONLY when a verified, rights-cleared reference clip is actually available */}
-        {hasVerifiedReference && verifiedReference && (
-          <section
-            id="verified-reference-card"
-            className="sample-serve-card"
-            aria-label={`Playable preview: ${verifiedReference.playerName} ${verifiedReference.subtitle}`}
-          >
-            <div className="reference-single-preview-wrap" onClick={toggleReferencePreview}>
-              <div className="start-dual-preview-tag">
-                {verifiedReference.playerName}{' '}
-                <span className="start-dual-preview-sub">· {verifiedReference.subtitle}</span>
-              </div>
-              <video
-                ref={refPreviewRef}
-                id="start-preview-reference-video"
-                className="sample-preview-video"
-                src={verifiedReference.videoUrl}
-                playsInline
-                muted
-                loop
-                preload="metadata"
-              />
-              <button
-                id="btn-reference-preview-toggle"
-                type="button"
-                className="sample-preview-play-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleReferencePreview();
-                }}
-                aria-label={previewPlaying ? 'Pause preview' : 'Play preview'}
-              >
-                {previewPlaying ? <Pause size={14} /> : <Play size={14} />}
-                <span>{previewPlaying ? 'Pause preview' : 'Play preview'}</span>
-              </button>
-            </div>
-
-            <div className="sample-serve-footer">
-              <div className="sample-serve-meta">
-                <div className="sample-serve-kicker">{verifiedReference.subtitle}</div>
-                <h2 className="sample-serve-title">{verifiedReference.playerName}</h2>
-                <p className="sample-serve-desc">
-                  Watch the full serve at normal speed, inspect both timing moments in slow motion,
-                  and compare it with your own clip.
-                </p>
-              </div>
-              <p className="sample-serve-credit">{verifiedReference.creditLine}</p>
-            </div>
-          </section>
-        )}
       </section>
     </main>
   );

@@ -64,7 +64,7 @@ function getShortLabel(fullLabel: string, fallback: string): string {
   const trimmed = fullLabel.trim();
   if (!trimmed) return fallback;
   if (trimmed.toLowerCase() === 'your serve') return 'You';
-  if (trimmed.toLowerCase() === 'second serve') return '2nd';
+  if (trimmed.toLowerCase() === 'serve b') return 'B';
   return trimmed.split(/\s+/)[0] || fallback;
 }
 
@@ -152,9 +152,9 @@ export function CompareScreen({
 
   // Derive ALL player titles, subtitles, and optional credits strictly from selected clips
   const subjectLabel = userVideo.displayLabel ?? 'Your serve';
-  const referenceLabel = referenceVideo.displayLabel ?? 'Second serve';
+  const referenceLabel = referenceVideo.displayLabel ?? 'Serve B';
   const subjectShort = getShortLabel(subjectLabel, 'You');
-  const refShortName = getShortLabel(referenceLabel, '2nd');
+  const refShortName = getShortLabel(referenceLabel, 'B');
 
   const syncPlan = useMemo(
     () => computeComparisonSyncPlan(userAnalysis, referenceAnalysis, syncAnchor),
@@ -679,14 +679,14 @@ export function CompareScreen({
           {onSelectComparisonFile && (
             <>
               <button
-                id="btn-compare-swap-video"
+                id="btn-compare-replace-video"
                 type="button"
                 className="btn btn-sm"
                 disabled={isPreparingComparison}
                 onClick={() => swapFileInputRef.current?.click()}
               >
                 <Upload size={13} />
-                <span>{isPreparingComparison ? 'Loading...' : 'Swap 2nd serve'}</span>
+                <span>{isPreparingComparison ? 'Loading...' : 'Replace video'}</span>
               </button>
               <input
                 ref={swapFileInputRef}
@@ -1142,6 +1142,20 @@ export function CompareScreen({
                   <div className="kv-label">{referenceLabel} gap</div>
                   <div className="kv-value">
                     {insight.refDeltaMs !== null ? `${(insight.refDeltaMs / 1000).toFixed(2)}s` : '—'}
+                  </div>
+                </div>
+                <div className="kv-cell">
+                  <div className="kv-label">{subjectLabel} hand &amp; trim</div>
+                  <div className="kv-value" style={{ fontSize: 12 }}>
+                    {userAnalysis.dominantHand === 'left' ? 'Left' : 'Right'} ·{' '}
+                    {userAnalysis.trimWindow.startSec.toFixed(2)}–{userAnalysis.trimWindow.endSec.toFixed(2)}s
+                  </div>
+                </div>
+                <div className="kv-cell">
+                  <div className="kv-label">{referenceLabel} hand &amp; trim</div>
+                  <div className="kv-value" style={{ fontSize: 12 }}>
+                    {referenceAnalysis.dominantHand === 'left' ? 'Left' : 'Right'} ·{' '}
+                    {referenceAnalysis.trimWindow.startSec.toFixed(2)}–{referenceAnalysis.trimWindow.endSec.toFixed(2)}s
                   </div>
                 </div>
                 <div className="kv-cell">

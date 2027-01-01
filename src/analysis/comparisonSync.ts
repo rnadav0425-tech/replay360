@@ -289,7 +289,7 @@ export function buildComparisonInsight(
   userAnalysis: ServeTimingAnalysis,
   referenceAnalysis: ServeTimingAnalysis,
   syncPlan: ComparisonSyncPlan,
-  referenceNameOrOptions: string | ComparisonInsightOptions = 'Second serve',
+  referenceNameOrOptions: string | ComparisonInsightOptions = 'Serve B',
 ): ComparisonInsight {
   const opts: ComparisonInsightOptions =
     typeof referenceNameOrOptions === 'string'
@@ -297,18 +297,16 @@ export function buildComparisonInsight(
       : referenceNameOrOptions;
 
   const subjectLabel = opts.subjectLabel?.trim() || 'Your serve';
-  const referenceName = opts.referenceName?.trim() || 'Second serve';
+  const referenceName = opts.referenceName?.trim() || 'Serve B';
   const isReferencePro = Boolean(opts.isReferencePro);
 
   const isYourServe = subjectLabel.toLowerCase() === 'your serve';
   const subjectPossessive = isYourServe ? 'your' : formatPossessive(subjectLabel);
   const subjectPossessiveCap = isYourServe ? 'Your' : formatPossessive(subjectLabel);
 
-  const isGenericSecondServe = referenceName.toLowerCase() === 'second serve';
-  const refPossessive = isGenericSecondServe ? 'the second serve’s' : formatPossessive(referenceName);
-  const refInPhrase = isGenericSecondServe
-    ? 'the second serve'
-    : `${formatPossessive(referenceName)} serve`;
+  const isServeB = referenceName.toLowerCase() === 'serve b';
+  const refPossessive = isServeB ? 'Serve B’s' : formatPossessive(referenceName);
+  const refInPhrase = isServeB ? 'Serve B' : `${formatPossessive(referenceName)} serve`;
 
   const neutralReminder = isReferencePro
     ? 'A difference from one tour player on one serve is not a technique fault or an ideal timing target—every server has their own rhythm.'

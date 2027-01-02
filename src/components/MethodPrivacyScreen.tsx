@@ -67,9 +67,10 @@ export function MethodPrivacyScreen({ onOpenLocalReference }: MethodPrivacyScree
                 lineHeight: 1.6,
               }}
             >
-              <strong>1. Tossing hand at its highest:</strong> Tracks the vertical motion of your
-              tossing wrist (not the tennis ball) and looks for a clear upward lift followed by a
-              completed peak.
+              <strong>1. Serve timing (automatic + editable):</strong> Tracks your tossing wrist’s
+              highest visible frame and your left and right knee angles independently so leg
+              occlusion never mimics movement. You can inspect and correct either marker on any
+              frame.
             </p>
             <p
               style={{
@@ -79,9 +80,10 @@ export function MethodPrivacyScreen({ onOpenLocalReference }: MethodPrivacyScree
                 lineHeight: 1.6,
               }}
             >
-              <strong>2. Knees begin to straighten:</strong> Tracks your left and right knee angles
-              independently so leg occlusion never mimics movement, then looks for sustained opening
-              out of your trophy bend.
+              <strong>2. Forehand contact review (player-marked + pose guide):</strong> You pick the
+              near-contact frame on each swing and optionally mark the ball point; the on-device
+              pose model adds a vertical hip-midpoint guide so you can compare your reference swing
+              against up to 3 follow-ups in consistent upright image units.
             </p>
             <p
               style={{
@@ -91,9 +93,10 @@ export function MethodPrivacyScreen({ onOpenLocalReference }: MethodPrivacyScree
                 lineHeight: 1.6,
               }}
             >
-              <strong>3. Honest limits:</strong> Single-camera 2D angles depend on camera position,
-              and Replay 360 does not track the tennis ball, racket head, or where the serve lands.
-              You can always step through the frames yourself and adjust either marker.
+              <strong>3. Honest limits:</strong> Single-camera 2D views depend on camera angle and
+              framing. Replay 360 does not automatically track the tennis ball, ball speed, spin,
+              racket path, or where a shot lands. Coach recaps are generated locally on your device
+              with frame images turned off by default.
             </p>
           </div>
         </section>

@@ -4953,11 +4953,10 @@ button:disabled {
 /* Balance desktop StartScreen left & right cards naturally without stretching an empty void */
 @media (min-width: 901px) {
   .workspace-split-grid {
-    align-items: stretch;
+    align-items: start;
   }
 
   .workspace-split-grid > .workspace-card {
-    height: 100%;
     display: flex;
     flex-direction: column;
     justify-content: flex-start;

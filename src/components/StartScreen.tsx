@@ -378,15 +378,15 @@ export function StartScreen({
                 <>
                   <div className="start-step-pill">
                     <span className="start-step-num">1</span>
-                    <span>Choose 1 or 2 forehands from the side</span>
+                    <span>Open 1 recording (or separate clips)</span>
                   </div>
                   <div className="start-step-pill">
                     <span className="start-step-num">2</span>
-                    <span>Pause &amp; mark the frame near contact</span>
+                    <span>Mark your reference frame near contact</span>
                   </div>
                   <div className="start-step-pill">
                     <span className="start-step-num">3</span>
-                    <span>Compare A vs B at your marks</span>
+                    <span>Hold to compare up to 3 next swings</span>
                   </div>
                 </>
               ) : (
@@ -407,7 +407,7 @@ export function StartScreen({
               )}
             </div>
 
-            <div className="local-privacy-note" style={{ marginTop: 'auto' }}>
+            <div className="local-privacy-note">
               <Lock size={13} />
               <span>Processed privately on your device—your video is never uploaded.</span>
             </div>

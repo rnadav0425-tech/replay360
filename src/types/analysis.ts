@@ -267,6 +267,15 @@ export interface ServeTimingAnalysis {
   };
   qualityIssues: QualityIssue[];
   limitations: string[];
+  /** Optional measured local performance breakdown for benchmarking (never fabricated) */
+  stageTimingsMs?: {
+    modelInitMs: number;
+    decodingAndSeekMs: number;
+    poseInferenceMs: number;
+    analysisMs: number;
+    thumbnailMs: number;
+    totalMs: number;
+  };
 }
 
 export interface AnalysisProgress {

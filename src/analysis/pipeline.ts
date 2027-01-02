@@ -1,7 +1,7 @@
 import { analyzeServeTiming, type RawPoseObservation } from './serveTimingDetector';
 import type { PoseEngineConfig, PoseEngineInstance } from '../pose/poseEngine';
 import {
-  captureLocalFrameThumbnail,
+  captureLocalFrameThumbnailsBatch,
   extractVideoFrames,
 } from '../video/frameExtractor';
 import type {
@@ -25,11 +25,12 @@ export interface RunServeAnalysisParams {
 
 /**
  * End-to-end local browser analysis pipeline:
- * 1. Dynamically load and initialize self-hosted MediaPipe Pose Landmarker (zero external network requests).
+ * 1. Dynamically load and reuse the pooled self-hosted MediaPipe Pose Landmarker (avoids rebuilding
+ *    XNNPACK on Serve 2 / Serve 3 while jumping its monotonic video clock cleanly between clips).
  * 2. Decode unique frames across the trimmed serve window using genuine presentation timestamps
  *    (resetting both observations AND the pose tracker if fallback decoding triggers).
  * 3. Compute gap-aware smoothed trajectories, independent per-leg knee curves, and timing order.
- * 4. Extract real local frame thumbnails for detected moments so the athlete can visually verify.
+ * 4. Extract local evidence frame thumbnails through a single shared video decoder.
  */
 export async function runServeAnalysisPipeline(
   params: RunServeAnalysisParams,
@@ -44,6 +45,8 @@ export async function runServeAnalysisPipeline(
     onProgress,
   } = params;
 
+  const tTotalStart = performance.now();
+
   onProgress?.({
     stage: 'loading_model',
     fraction: 0.06,
@@ -52,16 +55,17 @@ export async function runServeAnalysisPipeline(
     message: 'Preparing on-device pose model...',
   });
 
+  const tModelStart = performance.now();
   const { createPoseEngine } = await import('../pose/poseEngine');
 
-  // Always start each video analysis with a fresh MediaPipe temporal tracker so sequential clips
-  // in the same tab (e.g. a user serve followed by a comparison serve) stay 100% deterministic.
-  let poseEngine: PoseEngineInstance = await createPoseEngine({
-    ...poseConfig,
-    forceFreshInstance: true,
-  });
+  // Reuse pooled PoseLandmarker across serves in the same tab (advances monotonic timestamp offset
+  // cleanly so sequential serves stay deterministic without rebuilding XNNPACK or re-pinging init).
+  let poseEngine: PoseEngineInstance = await createPoseEngine(poseConfig);
+  const modelInitMs = Math.round(performance.now() - tModelStart);
+
   const observations: RawPoseObservation[] = [];
   let savedPreviousAttempt: RawPoseObservation[] | null = null;
+  let poseInferenceMsAccum = 0;
 
   try {
     onProgress?.({
@@ -72,18 +76,17 @@ export async function runServeAnalysisPipeline(
       message: 'Reading selected video window...',
     });
 
+    const tExtractStart = performance.now();
     const extractionSummary = await extractVideoFrames({
       objectUrl: video.objectUrl,
       trimWindow,
       signal,
       onReset: async () => {
-        // Snapshot the first attempt before clearing so a failed or weaker fallback can restore
-        // the exact matching observations atomically (or stay strictly paired with Attempt 2).
         if (observations.length > 0 && savedPreviousAttempt === null) {
           savedPreviousAttempt = observations.slice();
         }
-        // Reset BOTH collected observations AND the MediaPipe VIDEO temporal tracker
         observations.length = 0;
+        poseInferenceMsAccum = 0;
         poseEngine.close();
         poseEngine = await createPoseEngine({ ...poseConfig, forceFreshInstance: true });
       },
@@ -96,7 +99,10 @@ export async function runServeAnalysisPipeline(
         return true;
       },
       onFrame: ({ canvas, actualTimestampSec, sampleIndex, estimatedTotalSamples }) => {
+        const tInferStart = performance.now();
         const landmarks = poseEngine.detectFrame(canvas, actualTimestampSec * 1000);
+        poseInferenceMsAccum += performance.now() - tInferStart;
+
         observations.push({
           timestampSec: actualTimestampSec,
           landmarks,
@@ -113,6 +119,9 @@ export async function runServeAnalysisPipeline(
         });
       },
     });
+    const totalExtractLoopMs = performance.now() - tExtractStart;
+    const poseInferenceMs = Math.round(poseInferenceMsAccum);
+    const decodingAndSeekMs = Math.max(0, Math.round(totalExtractLoopMs - poseInferenceMsAccum));
 
     if (signal?.aborted) {
       throw new DOMException('Analysis cancelled by user.', 'AbortError');
@@ -126,6 +135,7 @@ export async function runServeAnalysisPipeline(
       message: 'Measuring tossing hand and knee checkpoints...',
     });
 
+    const tAnalysisStart = performance.now();
     const result = analyzeServeTiming({
       observations,
       dominantHand,
@@ -136,8 +146,10 @@ export async function runServeAnalysisPipeline(
       extractionMeta: extractionSummary,
     });
     result.recordingSpeed = recordingSpeed;
+    const analysisMs = Math.round(performance.now() - tAnalysisStart);
 
-    // Extract real local video thumbnails for detected moments (non-blocking if a browser rejects seek)
+    // Extract both evidence thumbnails through ONE shared decoder
+    const tThumbStart = performance.now();
     if (!signal?.aborted) {
       onProgress?.({
         stage: 'computing_timing',
@@ -146,13 +158,9 @@ export async function runServeAnalysisPipeline(
         totalFramesEstimate: observations.length,
         message: 'Preparing evidence frames...',
       });
-      const [tossThumb, legThumb] = await Promise.all([
-        result.tossWristPeak.detected && result.tossWristPeak.timestampSec !== null
-          ? captureLocalFrameThumbnail(video.objectUrl, result.tossWristPeak.timestampSec)
-          : Promise.resolve(null),
-        result.legExtensionOnset.detected && result.legExtensionOnset.timestampSec !== null
-          ? captureLocalFrameThumbnail(video.objectUrl, result.legExtensionOnset.timestampSec)
-          : Promise.resolve(null),
+      const [tossThumb, legThumb] = await captureLocalFrameThumbnailsBatch(video.objectUrl, [
+        result.tossWristPeak.detected ? result.tossWristPeak.timestampSec : null,
+        result.legExtensionOnset.detected ? result.legExtensionOnset.timestampSec : null,
       ]);
 
       if (tossThumb) {
@@ -163,6 +171,27 @@ export async function runServeAnalysisPipeline(
         result.legExtensionOnset = { ...result.legExtensionOnset, thumbnailDataUrl: legThumb };
         result.autoLegExtensionOnset = { ...result.autoLegExtensionOnset, thumbnailDataUrl: legThumb };
       }
+    }
+    const thumbnailMs = Math.round(performance.now() - tThumbStart);
+    const totalMs = Math.round(performance.now() - tTotalStart);
+
+    result.stageTimingsMs = {
+      modelInitMs,
+      decodingAndSeekMs,
+      poseInferenceMs,
+      analysisMs,
+      thumbnailMs,
+      totalMs,
+    };
+
+    if (typeof window !== 'undefined') {
+      const w = window as unknown as {
+        __replay360StageTimings?: Array<NonNullable<ServeTimingAnalysis['stageTimingsMs']>>;
+      };
+      if (!Array.isArray(w.__replay360StageTimings)) {
+        w.__replay360StageTimings = [];
+      }
+      w.__replay360StageTimings.push(result.stageTimingsMs);
     }
 
     onProgress?.({

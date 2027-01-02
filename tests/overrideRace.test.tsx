@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyzeServeTiming } from '../src/analysis/serveTimingDetector';
 import { LANDMARK } from '../src/pose/landmarks';
 import type { PoseLandmark, ServeTimingAnalysis, VideoMetadata } from '../src/types/analysis';
@@ -114,6 +114,12 @@ vi.mock('../src/video/frameExtractor', async () => {
 import App from '../src/App';
 
 describe('App handleOverrideEvent — Asynchronous Thumbnail Race Protection', () => {
+  beforeAll(async () => {
+    // Pre-warm React.lazy chunk once before assertions so parallel Vitest module transform
+    // latency never eats into waitFor's 1000ms budget (without weakening test assertions).
+    await import('../src/components/ConsistencyScreen');
+  });
+
   beforeEach(() => {
     deferredThumbs.length = 0;
     analysisCounter = 0;
@@ -254,5 +260,35 @@ describe('App handleOverrideEvent — Asynchronous Thumbnail Race Protection', (
     expect(document.getElementById('moment-card-toss_peak')!.textContent).toContain('1.00s');
     const newThumbImg = document.querySelector('#moment-card-toss_peak img') as HTMLImageElement;
     expect(newThumbImg.src).toContain('AUTO_TOSS');
+  });
+
+  it('clearing the session during an in-flight analysis aborts cleanly and ignores late results', async () => {
+    const pipelineMod = await import('../src/analysis/pipeline');
+    let resolvePendingAnalysis: ((val: ServeTimingAnalysis) => void) | null = null;
+    vi.mocked(pipelineMod.runServeAnalysisPipeline).mockImplementationOnce(
+      () =>
+        new Promise<ServeTimingAnalysis>((resolve) => {
+          resolvePendingAnalysis = resolve;
+        }),
+    );
+
+    render(<App />);
+    const file = new File(['in-flight-bytes'], 'inflight.mp4', { type: 'video/mp4' });
+    fireEvent.change(document.getElementById('input-video-file')!, { target: { files: [file] } });
+    await waitFor(() => expect(document.getElementById('btn-run-analysis')).toBeInTheDocument());
+    fireEvent.click(document.getElementById('btn-run-analysis')!);
+    await waitFor(() => expect(document.getElementById('btn-cancel-analysis')).toBeInTheDocument());
+
+    // Tap Clear session while analysis is still in flight
+    fireEvent.click(document.getElementById('btn-clear-session')!);
+    await waitFor(() => expect(document.getElementById('btn-choose-video')).toBeInTheDocument());
+
+    // Resolve the stale in-flight analysis late — MUST NOT leave Start screen or populate Review!
+    await act(async () => {
+      resolvePendingAnalysis?.(makeServeAnalysis(1.0, 1.28));
+      await Promise.resolve();
+    });
+    expect(document.getElementById('btn-choose-video')).toBeInTheDocument();
+    expect(document.getElementById('main-finding-card')).toBeNull();
   });
 });

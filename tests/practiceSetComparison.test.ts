@@ -128,4 +128,63 @@ describe('Priority 4 — Set 1 vs Set 2 Practice Loop Comparison', () => {
     expect(summary.crossSetDuplicates[0].baselineLabel).toBe('First set Serve 1');
     expect(summary.nextSetLine).toBe('Next set: hand first in 1 of 1.');
   });
+
+  it('changing one manual marker updates the main finding, recommended comparison, follow-up summary, and exported recap together', async () => {
+    const { applyUserEventOverride } = await import('../src/analysis/serveTimingDetector');
+    const { buildPracticeSetRecapText } = await import('../src/visualization/practiceRecap');
+
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'b-1', 1.0, 1.28, 'normal'),
+      makeSlot(1, 'b-2', 1.0, 1.32, 'normal'),
+      makeSlot(2, 'b-3', 1.0, 1.30, 'normal'),
+    ];
+    const baseline = {
+      slots: set1,
+      report: analyzeConsistencySet(set1),
+      capturedAtIso: '2027-01-02T00:00:00Z',
+    };
+
+    const set2Before: [
+      PracticeServeSlot | null,
+      PracticeServeSlot | null,
+      PracticeServeSlot | null,
+    ] = [
+      makeSlot(0, 'n-1', 1.0, 1.28, 'normal'),
+      makeSlot(1, 'n-2', 1.0, 1.32, 'normal'),
+      makeSlot(2, 'n-3', 1.0, 1.30, 'normal'),
+    ];
+
+    const repBefore = analyzeConsistencySet(set2Before);
+    expect(repBefore.orderSwitched).toBe(false);
+    expect(repBefore.summaryHeadline).toBe('Your tossing hand peaked first in all 3 serves.');
+
+    // Manually move Serve 2's knee straightening earlier than its tossing hand peak (0.75s < 1.00s)
+    const editedAnalysis = applyUserEventOverride(set2Before[1]!.analysis, 'leg_extension', 0.75);
+    const set2After: [
+      PracticeServeSlot | null,
+      PracticeServeSlot | null,
+      PracticeServeSlot | null,
+    ] = [set2Before[0], { ...set2Before[1]!, analysis: editedAnalysis }, set2Before[2]];
+
+    const repAfter = analyzeConsistencySet(set2After);
+    const followUpAfter = comparePracticeSets(baseline, set2After);
+    const recapAfter = buildPracticeSetRecapText({
+      slots: set2After,
+      report: repAfter,
+      includeImages: false,
+    });
+
+    // 1. Main finding updates immediately
+    expect(repAfter.orderSwitched).toBe(true);
+    expect(repAfter.summaryHeadline).toMatch(/order changed between Serve 1 and Serve 2/i);
+    // 2. Recommended comparison switches to Watch what changed on Serve 1 vs Serve 2
+    expect(repAfter.recommendedComparePair?.ctaLabel).toBe('Watch what changed');
+    expect(repAfter.recommendedComparePair?.slotIndexA).toBe(0);
+    expect(repAfter.recommendedComparePair?.slotIndexB).toBe(1);
+    // 3. Follow-up comparison reflects 2 hand-first + 1 knees-first in Next set
+    expect(followUpAfter.nextSetLine).toMatch(/hand first in 2 of 3, knees first in 1 of 3/i);
+    // 4. Exported recap carries the exact same updated headline and manual mark provenance
+    expect(recapAfter.findingHeadline).toBe(repAfter.summaryHeadline);
+    expect(recapAfter.plainTextSummary).toMatch(/knees first, includes your mark/i);
+  });
 });

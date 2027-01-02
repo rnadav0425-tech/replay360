@@ -7,27 +7,27 @@ export interface PrivacyGuarantee {
 export const LOCAL_PRIVACY_GUARANTEES: ReadonlyArray<PrivacyGuarantee> = [
   {
     id: 'local-processing',
-    title: '100% In-Browser Processing',
+    title: '100% On-Device Video Processing',
     description:
-      'Your video file, extracted frames, and pose landmarks remain inside browser memory on your device. Replay 360 never uploads video footage to an external server.',
+      'Your video file, extracted frames, filenames, and pose landmarks stay inside browser memory on your device. Replay 360 never uploads footage or analysis results to any server.',
   },
   {
     id: 'self-hosted-model',
-    title: 'Self-Hosted Pose Model Assets',
+    title: 'Self-Hosted Pose Model & Network Transparency',
     description:
-      'The MediaPipe Pose Landmarker WebAssembly runtime and model weights are served from the app itself with zero third-party API calls during video analysis.',
+      'The MediaPipe Pose Landmarker WebAssembly runtime and model weights are served from this app. During initial pose-model startup, the MediaPipe Web SDK attempts one lightweight initialization log request to odml.pa.googleapis.com/v1/log (no video, filename, frames, or pose data; no public SDK flag disables it). Replay 360 works identically if that endpoint is blocked or offline, and makes zero external calls while processing your video.',
   },
   {
     id: 'zero-tracking',
-    title: 'No Analytics, Ads, or Accounts',
+    title: 'No Replay 360 Analytics, Ads, or Accounts',
     description:
-      'No ad trackers, session recorders, behavioral analytics, or required user accounts—designed with youth and junior athlete privacy as a baseline requirement.',
+      'Replay 360 includes no ad trackers, session recorders, third-party analytics, external AI uploads, or required user accounts—designed with youth and junior athlete privacy as a baseline.',
   },
   {
     id: 'ephemeral-memory',
-    title: 'Immediate Memory Release',
+    title: 'Temporary Session & Immediate Memory Release',
     description:
-      'Replacing or removing a video immediately revokes its local object URL and clears previous pose frames and timing results from application memory.',
+      'Practice sets and baselines stay in temporary browser memory only. Refreshing the page or tapping Clear session revokes local object URLs and clears frames and timing results immediately.',
   },
 ];
 

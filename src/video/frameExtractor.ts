@@ -923,6 +923,60 @@ export async function captureLocalFrameThumbnail(
   }
 }
 
+/**
+ * Captures multiple local JPEG thumbnails sequentially using ONE shared <video> decoder
+ * instead of spawning parallel decoders for each checkpoint frame.
+ */
+export async function captureLocalFrameThumbnailsBatch(
+  objectUrl: string,
+  timestamps: Array<number | null>,
+  maxWidth: number = 360,
+): Promise<Array<string | null>> {
+  const results: Array<string | null> = timestamps.map(() => null);
+  const validIndices = timestamps
+    .map((t, i) => (t !== null && Number.isFinite(t) ? i : -1))
+    .filter((i) => i >= 0);
+
+  if (validIndices.length === 0) return results;
+
+  const video = document.createElement('video') as VideoWithRVFC;
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objectUrl;
+  const canvas = document.createElement('canvas');
+
+  try {
+    await waitForLoadedData(video);
+    const scale = video.videoWidth > maxWidth ? maxWidth / video.videoWidth : 1;
+    canvas.width = Math.max(2, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(2, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return results;
+
+    for (const idx of validIndices) {
+      const ts = timestamps[idx]!;
+      const safeT = Math.max(0, Math.min(ts, Math.max(0, video.duration - 0.02)));
+      try {
+        await seekPausedWithExactPTS(video, safeT);
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        results[idx] = canvas.toDataURL('image/jpeg', 0.82);
+      } catch {
+        results[idx] = null;
+      }
+    }
+    return results;
+  } catch {
+    return results;
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 export interface FilmstripThumb {
   timestampSec: number;
   dataUrl: string;

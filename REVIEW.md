@@ -2,120 +2,75 @@
 
 > **Live Temporary HTTPS Preview (Sanitized `dist/` Only):** [`https://rnadav0425-tech.github.io/replay360/`](https://rnadav0425-tech.github.io/replay360/)
 > - **Development Branch / PR:** `review/m1-serve-timing` · [Pull Request #1](https://github.com/rnadav0425-tech/replay360/pull/1) (unmerged — `main` remains at initial setup `92feb8f`)
-> - **Deployed Preview Branch:** Orphan `gh-pages` branch built by `scripts/deploy-gh-pages-preview.mjs` containing **only** the 29 sanitized `dist/` artifacts + `.nojekyll`.
+> - **Deployed Preview Branch:** Orphan `gh-pages` branch built by `scripts/deploy-gh-pages-preview.mjs` containing **only** the 32 sanitized `dist/` artifacts + `.nojekyll`.
 > - **How to Verify the Deployed Build:** Tap **Privacy** in the top navigation bar and read `#method-build-info` (`branch · short-sha · UTC timestamp`) — intentionally omitted from the public homepage.
-> - **Zverev First-Serve Lesson Status:** **BLOCKED** — no authorized, single-delivery Alexander Zverev first-serve clip has been supplied or cleared for public web playback yet. The public homepage keeps the Zverev lesson paused with a quiet status note while the full on-device personal coaching practice loop works live right now.
+> - **Alexander Zverev First-Serve Lesson Status:** **BLOCKED (did NOT play)** — `src/analysis/verifiedDemoSegment.json` still has `verifiedSegment: null` and zero authorized single-delivery Zverev first-serve footage has been supplied. Kept honestly paused in Serve mode only (never shown in Forehand mode, never substituted).
 
 ---
 
-## 1. What Changed in Milestone 2.8 (5 Clean, Separately Reviewable Commits)
+## 1. What Changed in Milestone 2.9 (Reviewable Commits)
 
-1. **Commit 1 (`889f1a3`) — Priority 1: Visible Order vs. Real-World Timing + Per-Source Speed Confirmation:**
-   - Updated `src/analysis/consistencyAnalyzer.ts` and `src/visualization/practiceRecap.ts` to compute two independent answers across a practice set:
-     - **Answer A (`visibleOrderServes`):** Which movement visibly happened first in each distinct continuous forward serve (works immediately even when original recording speed is left on `Not sure` / `unknown` or `slow_motion`).
-     - **Answer B (`usableIntervals`):** Which serves support real-world elapsed-time comparisons (strictly restricted to confirmed `normal` speed serves).
-   - Replaced ambiguous `"0 of 3 usable"` with honest split labels (`Order visible in 3 of 3` + optional `Timing available for X of Y` when helpful).
-   - Added collective headlines for every edge case: all 3 unknown-speed (`"Your tossing hand peaked first in all 3 serves."` + `"We can see the order, but we don’t know the original speed, so we can’t compare the time gaps."`), 1 normal + 2 unknown, 2 hand-first + 1 hidden knees, conflicting + too-close-to-call, single serve, all no-person, duplicates, and non-forward clips.
-   - Added explicit per-source `Confirm Normal speed` button (`#consistency-confirm-speed-bar` and `#btn-review-confirm-normal-speed`) that updates only matching recording windows without re-running pose detection or altering unrelated videos.
-   - Audited `src/coaching/evidenceInterpreter.ts` to remove unrelated balance/power/contact filler and gate `"while your knees were still bending"` strictly on `detectKneesStillBendingAtTossPeak(analysis)`.
-   - Permanent regression tests: `tests/visibleOrderVsTiming.test.ts` (6 cases).
+1. **Commit 1 (`483495d`) — Serve Comparison Accuracy, Signed Medians & Non-Destructive Set Switching:**
+   - **Defensible Set 1 vs Set 2 Pair Selection (`src/analysis/practiceSetComparison.ts`):** Reproduced and fixed the exact case where Set 1 is 3/3 hand-first (`1.00s` hand, `1.35/1.32/1.30s` knees) and Set 2 is 2/3 knees-first (`1.00s` hand, `1.35/0.65/0.70s` knees). Instead of picking Serve 1 from both sets, Replay 360 now picks a clean hand-first serve from Set 1 and a clean knees-first serve from Set 2 (`"See what changed · Set 1 Serve X vs Set 2 Serve Y"`) with an explicit reason. Mixed sets let the player pick their own pair; unclear follow-up sets never promise a verified comparison (`"Inspect unclear serve"` / `"Add another serve"` + honestly labeled unverified side-by-side option).
+   - **Accurate Wording & Signed Timing Medians:** Replaced hardcoded `"Six serves"` copy with `"This describes today’s distinct attempts—not a permanent change or a technique grade."` Replaced unsigned `Math.abs()` medians with signed directions (`"Hand first by about 0.40s"` vs `"Knees first by about 0.23s"`), withheld a misleading single median when confirmed normal-speed serves mix opposite orders, showed partial confirmed-speed sample counts (`2 of 3 confirmed normal-speed`), excluded cross-set duplicates cleanly from Set 2 UI counts and two-set recaps, and enriched `In` vs `Net/Long/Wide` outcome banners with each serve’s visible movement order without blaming timing for misses.
+   - **Non-Destructive First Set / Next Set Switch (`src/App.tsx`, `src/components/ConsistencyScreen.tsx`):** Replaced destructive baseline restore with `firstSetSlots` + `nextSetSlots` + `activePracticeSetKey` (`#practice-set-switcher`), plus an inline **Choose different serves** pair picker and explicit **Remove Next set** confirmation. Canceling, failed clip loads, editing markers, and returning from Compare preserve both sets.
+   - **Permanent Regression Tests (`tests/practiceSetComparison.test.ts`):** 8 tests covering every edge case above.
 
-2. **Commit 2 (`4416909`) — Priority 2 & 3: Freeze at the Same Moment, Video-First Mobile Review, Tight Homepage & Compare Return State:**
-   - Added `src/visualization/freezeCheckpointMarker.ts` (`tests/freezeCheckpointMarker.test.ts`, 3 tests): computes restrained lime/cyan landmark rings **only** when the pose frame near the checkpoint has reliable visibility (`>= 0.5`), never inventing a ring on unverified manual timestamps, and maps normalized points accurately into `object-fit: contain` boxes for both portrait and landscape clips.
-   - Added **"Freeze at the same moment"** (`#freeze-same-moment-bar`) on `ConsistencyScreen.tsx`: `Hand highest` / `Knees start to straighten`, contextual visual cue, `Show marks` / `Hide marks` toggle, and single-decoder inline `Replay moment` / `Freeze frame` slow-motion looping (`0.35×`, `±0.35s`, auto-pauses on `visibilitychange`).
-   - Tightened `StartScreen.tsx` desktop layout (`align-items: start`, 3-step practice flow strip, `"What will I see after I record?"` heading).
-   - Preserved exact frame, checkpoint, active serve, and return screen (`compareReturnScreen`) when opening and leaving `CompareScreen`.
-
-3. **Commit 3 (`393fb58`) — Priority 4: Closed Practice Loop (`Test this on my next 3 serves`):**
-   - Added `src/analysis/practiceSetComparison.ts` (`tests/practiceSetComparison.test.ts`, 3 tests): compares Set 1 (baseline) against Set 2 with cross-set duplicate rejection, honest non-graded `"First set: ... Next set: ..."` headlines (never counting unclear serves as opposite order; restricting timing comparison to when both sets have `>= 2` normal-speed serves), and a representative Set 1 vs Set 2 compare pair.
-   - Wired `#btn-start-next-set` (`Test this on my next 3 serves` with ephemeral-session warning), cancel-safe return to Set 1 (`handleCancelNextSetSetup`), `#btn-compare-set1-vs-set2`, and `#btn-restore-first-set`.
-
-4. **Commit 4 (`ebc6d95`) — Real Performance Optimization, Privacy Reconciliation & `overrideRace` Root-Cause Fix:**
-   - Removed redundant `forceFreshInstance: true` on every serve in `src/analysis/pipeline.ts` so Serve 2 and Serve 3 reuse the pooled `PoseLandmarker` (keeping `forceFreshInstance: true` strictly on `onReset` fallback retries); added single-decoder `captureLocalFrameThumbnailsBatch` in `src/video/frameExtractor.ts` and real per-stage timing instrumentation (`stageTimingsMs`).
-   - Reconciled privacy wording in `src/privacy/privacyGuard.ts` to transparently document MediaPipe's internal `odml.pa.googleapis.com/v1/log` SDK ping (zero video/filename/pose payload; no public SDK disable flag; app works identically if blocked).
-   - Fixed intermittent `tests/overrideRace.test.tsx` parallel-load timeout by pre-warming lazy `ConsistencyScreen` in `beforeAll` and added mid-analysis `Clear session` abort + unified manual-marker propagation tests.
-
-5. **Commit 5 (`5f4002b`) — Mobile Review Order & Practice Set Polish (Caught During Live Screenshot Inspection):**
-   - Fixed `@media (max-width: 900px)` flex-order selectors in `src/styles/theme.css` (`.inspector-panel` / `.inspector-scroll` with negative orders) so mobile `ReviewScreen` renders `#main-finding-card` right at the top (`cardTop: 142px`), immediately followed by the playable video (`videoTop: 570px`) and 2-frame evidence strip.
-   - Lifted `#practice-followup-card` (`Set 1 vs Set 2 Check`) right below the header on `ConsistencyScreen.tsx` and filtered `#consistency-excluded-notes` to only serves where `!e.hasVisibleOrder` so valid unknown-speed serves do not trigger a redundant `"Why couldn’t you measure?"` bar.
+2. **Commit 2 (`73a2612`) & Commit 3 (`1b78d7c`) — Forehand Review, A/B Contact Compare, Serve/Forehand Entry & Compact Mobile Review:**
+   - **Explicit Shot Type & Serve/Forehand Entry (`src/types/forehand.ts`, `src/components/StartScreen.tsx`, `src/components/TopNav.tsx`, `src/App.tsx`):** Added `ShotType = 'serve' | 'forehand'` (Serve default), `"See your shots, frame by frame."`, compact two-option `Serve | Forehand` switcher updating the workspace in place with balanced equal-height desktop columns (`0 px` height diff), shot-specific filming guides and interactive SVG illustrations, zero serve wording in Forehand mode, and non-destructive session switching.
+   - **Forehand Review (`src/components/ForehandReviewScreen.tsx`, `src/analysis/forehandAnalyzer.ts`, `src/analysis/forehandPoseHelper.ts`):**
+     - **Player-marked:** Contact frame (`Mark near contact`), approximate range (`Between these frames`), hidden contact (`Can’t see contact`), optional ball point tapped on the marked frame with a **magnified loupe offset away from the fingertip/cursor** (`Undo`/`Clear`, automatically invalidated whenever the contact frame moves!), confirmed hitting direction (`Left → Right` / `Right → Left`), handedness, mirroring (instant flip without re-decoding), optional `My reference` tag, and optional `In/Net/Long/Wide/Not sure` tag.
+     - **Automatic (on-device pose model, optional & gracefully degradable):** Compact strip of 5 nearby decoded frames (`seeked`-synchronized, flagging duplicate browser frames honestly) and a subtle **vertical hip-midpoint guide** (plus optional hitting-wrist direction note only when visibility `>= 0.55`). Never invents centimeters, never claims automatic ball/racket/spin detection, and stays fully usable if pose fails or hips are obscured.
+   - **Forehand A vs B Compare (`src/components/ForehandCompareScreen.tsx`):** Side-by-side equal-size desktop players and instant mobile `Swing A | Swing B` switcher, `Before` / `At my mark` / `After` synchronized checkpoints (shared `±0.16s` real-time offset ONLY when both clips are confirmed normal speed; honest visual alignment when speed is unknown/slow-mo), `Hide guides`, camera-scale/direction mismatch guard, same-delivery guard, and `Why this result?` provenance disclosure.
+   - **Compact Mobile Serve Review (`src/components/ReviewScreen.tsx`, `src/styles/theme.css`):** Consolidated duplicated checkpoint thumbnails into one clean set (`.moment-cards`), moved secondary actions & result tags below the video on mobile, and tightened the mobile TopNav so the finding, primary `Replay both in slow motion` button, and full playable video + playback controls all sit in the first `375×812` viewport.
+   - **Permanent Regression Tests (`tests/forehandAnalyzer.test.ts`, `tests/forehandFlow.test.tsx`):** 6 new tests (bringing suite to **22 files, `150 / 150` passed**).
 
 ---
 
 ## 2. Live Hosted HTTPS Preview QA (`https://rnadav0425-tech.github.io/replay360/`)
 
-Tested directly against the deployed GitHub Pages preview (`5f4002b`, `gh-pages` `bf60dc7`) in fresh unauthenticated headless Linux Chromium (`1280×860` desktop and `375×812` simulated narrow width):
+Tested directly on the deployed GitHub Pages preview in fresh unauthenticated headless Linux Chromium across `1440×900`, `1280×860`, `430×932`, and `375×812`:
 
 | Check | Status | Measured Live Result |
 | :--- | :--- | :--- |
-| **Build ID under Privacy matches deployed commit** | **PASS** | `#method-build-info` showed `review/m1-serve-timing · 5f4002b` (re-verified after final docs commit) |
-| **Homepage & Privacy audit** | **PASS** | `0 px` overflow at `1280 px` and `375 px`; `"What will I see after I record?"` visible; keyboard `Tab` focus reached visible `BUTTON`; Privacy page documents `odml.pa.googleapis.com` transparently |
-| **3 unknown-speed serves from 1 continuous clip (`11.56s`)** | **PASS** | Headline: `"Your tossing hand peaked first in all 3 serves."` · Subtitle: `"We can see the order, but we don’t know the original speed, so we can’t compare the time gaps."` · Badge: `"Order visible in 3 of 3"` (no `"0 of 3 usable"`, no spurious `"Why couldn’t you measure?"` bar) |
-| **Freeze at the same moment + inline replay** | **PASS** | `3` verified landmark rings on `Hand highest` and `3` on `Knees start to straighten`; `Hide marks` → `0` rings; inline `Replay moment` mounted single `<video>` and `Freeze frame` unmounted it cleanly |
-| **Per-source `Confirm Normal speed` without re-running pose** | **PASS** | Tapping `Confirm Normal speed (Serve 1–Serve 3)` revealed the movement-aligned timing chart immediately with `0` extra pose runs (`stage_timings_ms` length unchanged) |
-| **Mobile `ReviewScreen` hierarchy (`375 px`)** | **PASS** | `#main-finding-card` top `142 px` directly above playable `#review-video` (`570 px`, `480×360` intrinsic), `0 px` overflow |
-| **Set 1 → Set 2 follow-up loop + Cancel safety + Compare return** | **PASS** | Canceling Set 2 setup preserved Set 1 intact; completing Set 2 Serve 1 surfaced `"First set: hand first in 3 of 3. Next set: hand first in 1 of 1."` at top of screen; `Compare First Set vs Next Set` opened side-by-side and returned cleanly with Set 1 vs Set 2 intact |
-| **Privacy network audit & `odml` offline-block test** | **PASS** | `1` self-hosted model fetch, **`0`** external non-GitHub requests during the 4-serve session (`odml_requests: 0`, `leaked_user_filename: false`, `page_errors: []`); blocking `https://odml.pa.googleapis.com/**` via Playwright route-abort completed analysis identically (`"Your knees began to straighten 0.32s after your tossing hand peaked."`) |
-| **Physical phone test (iOS Safari / Android Chrome)** | **NOT TESTED** | Headless Chromium at `375 px` is **not** a physical phone test. See Section 6 for the 60-second phone checklist. |
+| **Build ID under Privacy matches deployed commit** | **PASS** | `#method-build-info` verified on live URL after final deploy |
+| **4-viewport responsive layout (`1440`, `1280`, `430`, `375`)** | **PASS** | `0 px` horizontal overflow at all 4 viewports; StartScreen desktop column height diff = **`0 px`** |
+| **Forehand Review UI/decoder flow (permitted test clip)** | **PASS (UI/software check)** | Opened directly on `ForehandReviewScreen` without a blocking form; `Mark near contact` extracted `5` distinct adjacent decoded frames (`1.19s`–`1.33s`) and placed verified `#forehand-hip-guide`; ball tap placed `#forehand-ball-dot` and produced plain-English spacing finding |
+| **Forehand A vs B Compare (desktop & `375px` mobile)** | **PASS (UI/software check)** | Side-by-side `A` (`MY REFERENCE`) & `B` aligned at marks, `Before` / `At my mark` / `After` stepped cleanly, `Hide guides` worked, mobile `Swing A | Swing B` switcher had `0 px` overflow |
+| **Compact mobile Serve Review (`375×812` first viewport)** | **PASS** | Finding headline, lime `Replay both in slow motion` CTA, entire playable video, timeline, and playback controls fit in the first `812 px` phone screen (`duplicateStripGone: true`, `overflow: false`) |
+| **Non-destructive First set / Next set switcher** | **PASS** | Switched `First set` ↔ `Next set` cleanly preserving both sets (`non_destructive_switch_ok: true`) |
+| **Privacy network audit** | **PASS** | `1` self-hosted model fetch, **`0`** external non-GitHub requests during test session, `leaked_filename: false`, `page_errors: []` |
+| **Physical phone test (iOS Safari / Android Chrome)** | **NOT TESTED** | Automated browser checks used headless Linux Chromium at simulated phone widths (`375×812`, `430×932`) — **not** a physical iPhone/Android device. |
 
 ---
 
-## 3. Real Before-vs-After Performance & Per-Stage Breakdown
+## 3. Honest Validation Footage Inventory & Private Forehand Filming Checklist
 
-Measured on the exact same hosted GitHub Pages preview in CPU-only headless Linux Chromium (no GPU delegate):
-
-| Workload | Before (`c13c280`) | After (`5f4002b`) | Improvement |
-| :--- | :---: | :---: | :---: |
-| **Cold 3-serve continuous batch (`11.56s`, 3 serves)** | `25.87 s` | **`21.35 s`** | **`-4.52 s` (`-17.5%`)** |
-| **Warm single short serve (`2.52s`, 25 fps, 63 frames)** | `9.33 s` | **`7.02 s`** | **`-2.31 s` (`-24.8%`)** |
-
-**Per-stage breakdown (`window.__replay360StageTimings`, `5f4002b`):**
-
-| Serve | `modelInitMs` | `decodingAndSeekMs` | `poseInferenceMs` | `analysisMs` | `thumbnailMs` | `totalMs` |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Set 1 · Serve 1 (cold)** | `1,390 ms` | `4,113 ms` | `2,508 ms` | `4 ms` | `81 ms` | `8,096 ms` |
-| **Set 1 · Serve 2 (pooled)** | `2 ms` | `3,936 ms` | `2,177 ms` | `1 ms` | `67 ms` | `6,183 ms` |
-| **Set 1 · Serve 3 (pooled)** | `3 ms` | `4,063 ms` | `2,260 ms` | `1 ms` | `73 ms` | `6,400 ms` |
-| **Set 2 · Serve 1 (warm)** | `11 ms` | `4,449 ms` | `2,417 ms` | `1 ms` | `84 ms` | `6,962 ms` |
-
-**Why privacy also improved:** MediaPipe `TaskRunner` flushes `odml.pa.googleapis.com/v1/log` only on `landmarker.close()` or every 60 seconds (`setInterval`). Reusing the pooled `PoseLandmarker` across serves eliminated the `close()` calls between serves, dropping external pings during a <60s session from `5` (`c13c280`) to **`0`** (`5f4002b`) while still transparently documenting MediaPipe's 60s/close-time SDK telemetry on the Privacy screen.
+- **Serve recordings in excluded `tests/fixtures/`:** Still `2` genuine independent serve videos (`sample-serve-side-view.mp4`, `pro-serve-zarina-diyas-wimbledon.mp4`).
+- **Real forehand recordings in repo:** **`0` genuine forehand clips** exist in `tests/fixtures/` yet. The live browser Forehand QA above exercised decoding, frame stepping, hip-guide pose alignment, ball tapping, and A/B comparison using a permitted side-view clip strictly for **software/UI verification** — **NOT** real-world forehand accuracy validation.
+- **Short private filming checklist for validating Forehand Review on court:**
+  1. Prop your phone steadily to the **side** of the baseline (no panning) showing your full body, racket swing, bounce if possible, and clear space in front of your body.
+  2. Film **two genuinely different forehands** from that exact same camera position (e.g., one that felt clean/in front and one that felt late/jammed) at 60 fps if available.
+  3. Open the live preview on your phone (never upload personal footage to GitHub), select **Forehand**, pick your clip, confirm hitting direction, mark near contact + tap the ball on both swings, and check A vs B.
 
 ---
 
-## 4. Honest Validation Footage Inventory & Filming Checklist
+## 4. Alexander Zverev First-Serve Lesson (Still Blocked)
 
-- **Genuine independent serve recordings tested (`2` total, kept as excluded `tests/fixtures/`):**
-  1. `sample-serve-side-view.mp4` (25 fps, 63 frames) — blind human marks `1.520s` / `1.840s` vs. live detector `1.52s` / `1.84s` (**0 frames** discrepancy).
-  2. `pro-serve-zarina-diyas-wimbledon.mp4` (23.976 fps, 61 frames) — blind human marks `0.918s` / `1.460s` vs. live detector `0.92s` / `1.46s` (**0 frames** discrepancy).
-- **Transformed / synthetic QA variants (`8` clips, NOT independent players):** `continuous_3_serves.mp4` (3× concatenation of Fixture 1 — useful for multi-serve selection, decoding, and repeatability only, **not** independent accuracy proof across distinct deliveries), `lefthanded_serve.mp4`, `portrait_serve.mp4`, `slowmo_export.mp4`, `cropped_no_knees.mp4`, `cropped_no_wrist.mp4`, `no_person_court.mp4`, `corrupt_file.mp4`.
-- **Short filming checklist for independent court-side phone validation:**
-  1. Stand or prop phone to the **side** of the baseline (steady tripod/fence mount, no panning).
-  2. Frame **shoes to above the raised tossing hand** with room above the hand (portrait or landscape both work).
-  3. Record **3 serves in one continuous normal-speed clip** (30 fps or 60 fps preferred), then record a **second 3-serve clip** after making one cue adjustment.
-  4. Never upload private player footage to this public repository — analyze it directly on your phone via the live HTTPS preview.
+- **Did the Zverev first-serve lesson play?** **No — BLOCKED.** No authorized single-delivery Alexander Zverev first-serve clip has been supplied, and the TennisUnleashed YouTube embed remains blocked by error `150/101`.
+- **Single action needed from founder to unblock:** Supply (or approve licensing via [`https://www.tennisunleashed.net/contact/`](https://www.tennisunleashed.net/contact/)) one continuous Alexander Zverev first-serve MP4 cleared for interactive web playback, replay, and two freeze-frame checkpoints.
 
 ---
 
-## 5. Zverev First-Serve Source Status (Still Blocked)
-
-- **Status:** **BLOCKED** — no openly licensed, single-delivery Alexander Zverev first-serve clip exists yet, and TennisUnleashed's Cincinnati 2014 YouTube embed (`FxLdbzwcbDQ`) remains blocked by embed error `150/101`.
-- **Single founder action if you want to unblock it:** Send the prepared permission request via [`https://www.tennisunleashed.net/contact/`](https://www.tennisunleashed.net/contact/) asking for one continuous Alexander Zverev first-serve MP4 cleared for interactive inline web playback, replay, and two freeze-frame checkpoints (with full attribution). We did not contact anyone on your behalf.
-
----
-
-## 6. Automated Verification, Screenshots & 60-Second Physical-Phone Checklist
+## 5. Automated Verification & Public-Safe Screenshots
 
 - **`npm run lint`:** `0` warnings, `0` errors (`oxlint`)
-- **`npm run test:run`:** **20 test files, `139 / 139` passed** (2 consecutive full parallel runs, including `tests/overrideRace.test.tsx`)
-- **`npm run build`:** Passed (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`, `0` chunk warnings)
+- **`npm run test:run`:** **22 test files, `150 / 150` passed** (Vitest)
+- **`npm run build`:** Passed (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`)
 
-Public-safe screenshots committed to `docs/screenshots/` (using only cleared/permitted test fixture footage):
-- [`docs/screenshots/m28-start-1280.png`](./docs/screenshots/m28-start-1280.png) & [`docs/screenshots/m28-start-375.png`](./docs/screenshots/m28-start-375.png) — Tight 3-step homepage + `"What will I see after I record?"`
-- [`docs/screenshots/m28-freeze-checkpoint-1280.png`](./docs/screenshots/m28-freeze-checkpoint-1280.png) & [`docs/screenshots/m28-freeze-checkpoint-375.png`](./docs/screenshots/m28-freeze-checkpoint-375.png) — 3 unknown-speed serves showing `"Order visible in 3 of 3"`, `"Confirm Normal speed"`, and **"Freeze at the same moment"** with restrained landmark rings
-- [`docs/screenshots/m28-mobile-review-375.png`](./docs/screenshots/m28-mobile-review-375.png) — Mobile-first Review: single takeaway card directly above big playable video & 2-frame evidence strip
-- [`docs/screenshots/m28-followup-set1-set2-1280.png`](./docs/screenshots/m28-followup-set1-set2-1280.png) & [`docs/screenshots/m28-followup-set1-set2-375.png`](./docs/screenshots/m28-followup-set1-set2-375.png) — Closed practice loop: `Set 1 vs Set 2 Check` banner at top + `Compare First Set vs Next Set`
-
-**60-Second Physical-Phone Walkthrough (iOS Safari / Android Chrome):**
-1. Open [`https://rnadav0425-tech.github.io/replay360/`](https://rnadav0425-tech.github.io/replay360/) → tap **Privacy** → confirm `#method-build-info` matches the latest `review/m1-serve-timing` commit.
-2. Return home → tap **Analyze my serve** → pick a continuous 3-serve video (leave speed on **Not sure**) → mark 3 serves → run analysis.
-3. Confirm you immediately see **“Your tossing hand peaked first in all 3 serves.”** (or your actual visible order) and **“Order visible in 3 of 3”**, toggle **Freeze at the same moment** (`Hand highest` ↔ `Knees start to straighten`), tap **Replay moment**, and tap **Confirm Normal speed** (verifying instant update with no re-analysis).
-4. Tap **Inspect / mark** on Serve 1 → confirm the single takeaway card sits directly above the playable video → return via **Back to my set** → tap **Test this on my next 3 serves** to check Set 2 against Set 1.
+Public-safe screenshots committed to `docs/screenshots/` (permitted test material only):
+- [`docs/screenshots/m29-start-serve-1280.png`](./docs/screenshots/m29-start-serve-1280.png) & [`docs/screenshots/m29-start-forehand-1280.png`](./docs/screenshots/m29-start-forehand-1280.png) & [`docs/screenshots/m29-start-forehand-375.png`](./docs/screenshots/m29-start-forehand-375.png) — Balanced Serve / Forehand entry screen
+- [`docs/screenshots/m29-forehand-contact-1280.png`](./docs/screenshots/m29-forehand-contact-1280.png) & [`docs/screenshots/m29-forehand-contact-375.png`](./docs/screenshots/m29-forehand-contact-375.png) — Contact-frame marking, 5 adjacent decoded frames, vertical hip line, and player-marked ball point
+- [`docs/screenshots/m29-forehand-compare-1280.png`](./docs/screenshots/m29-forehand-compare-1280.png) & [`docs/screenshots/m29-forehand-compare-375.png`](./docs/screenshots/m29-forehand-compare-375.png) — Forehand A vs B synchronized comparison (side-by-side desktop & instant A/B mobile switch)
+- [`docs/screenshots/m29-mobile-review-375-viewport.png`](./docs/screenshots/m29-mobile-review-375-viewport.png) — Compact `375×812` first viewport on Serve Review (finding + replay + full playable video visible immediately)
+- [`docs/screenshots/m29-serve-sets-1280.png`](./docs/screenshots/m29-serve-sets-1280.png) — Non-destructive First set / Next set switcher and defensible comparison CTA

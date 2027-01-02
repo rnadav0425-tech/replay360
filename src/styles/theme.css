@@ -4855,6 +4855,14 @@ button:disabled {
   .start-session-steps {
     grid-template-columns: 1fr;
   }
+
+  .top-nav-right:has(#btn-clear-session) .privacy-indicator {
+    display: none;
+  }
+
+  .top-nav-right:has(#btn-clear-session) {
+    margin-left: auto;
+  }
 }
 
 .practice-followup-box {

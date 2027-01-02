@@ -2,6 +2,20 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.16.0-m2.9] — Milestone: Defensible Serve Set Comparison, Non-Destructive Set Switching & Forehand Review (A vs B Contact Alignment)
+
+### Commit 1 (`483495d`) — Serve Set Comparison Accuracy, Signed Medians & Non-Destructive First/Next Set Switch
+- **Defensible Set 1 vs Set 2 Pair Selection (`src/analysis/practiceSetComparison.ts`, `tests/practiceSetComparison.test.ts`):** When Set 1 and Set 2 have different dominant movement orders (e.g., 3/3 hand-first vs 2/3 knees-first), automatically selects one serve of each order (`"See what changed · Set 1 Serve X vs Set 2 Serve Y"`) with an explicit selection reason; withholds auto-selection on mixed sets or unclear follow-ups (`Inspect unclear serve` / `Add another serve`).
+- **Signed Timing Medians & Accurate Accounting (`src/analysis/practiceSetComparison.ts`, `src/analysis/consistencyAnalyzer.ts`, `src/visualization/practiceRecap.ts`):** Replaced unsigned `Math.abs()` timing medians with signed directions (`Hand first by about 0.40s` vs `Knees first by about 0.23s`), refused a single misleading median on mixed confirmed orders, displayed partial confirmed-speed counts, removed hardcoded `"Six serves"` copy, excluded cross-set duplicates from Set 2 counts and two-set recaps, and added visible-order summaries to `In` vs `Net/Long/Wide` comparison banners.
+- **Non-Destructive First Set / Next Set Switching (`src/App.tsx`, `src/components/ConsistencyScreen.tsx`):** Preserved both `firstSetSlots` and `nextSetSlots` across switching, canceling, load failures, marker edits, and Compare navigation, with an explicit `Remove Next set` confirmation and inline custom serve pair selector.
+
+### Commit 2 (`73a2612`) & Commit 3 (`1b78d7c`) — Forehand Review, A/B Contact Compare, Shot Switcher & Compact Mobile Review
+- **Forehand Data Model, Analyzer & Pose Helper (`src/types/forehand.ts`, `src/analysis/forehandAnalyzer.ts`, `src/analysis/forehandPoseHelper.ts`, `tests/forehandAnalyzer.test.ts`):** Added explicit `ShotType = 'serve' | 'forehand'`, letterboxing/zoom/mirror-aware coordinate mapping, automatic ball-point invalidation when contact frames move, `seeked`-synchronized 5-frame adjacent strip with duplicate-frame detection, pooled on-device vertical hip-midpoint guide, and strict 6-gate positional & A/B comparison evaluation.
+- **Forehand Review & A/B Compare UI (`src/components/ForehandReviewScreen.tsx`, `src/components/ForehandCompareScreen.tsx`, `tests/forehandFlow.test.tsx`):** Built direct-entry contact marking (`Mark near contact`, `Between these frames`, `Can’t see contact`), optional ball tap with offset magnifier loupe, instant direction/mirror flip without re-decoding, `My reference` tag, side-by-side desktop and mobile A/B comparison with `Before` / `At my mark` / `After`, `Hide guides`, and `Why this result?` provenance.
+- **Launch & Mobile Review Polish (`src/components/StartScreen.tsx`, `src/components/TopNav.tsx`, `src/components/ReviewScreen.tsx`, `src/styles/theme.css`):** Updated entry to `"See your shots, frame by frame."` with `Serve | Forehand` switcher and equal-height desktop columns (`0 px` diff), consolidated duplicated Serve Review thumbnails into one clean set, and compacted mobile `ReviewScreen` + `TopNav` so the takeaway, replay CTA, and playable video appear in the first `375×812` phone viewport (`150 / 150` tests passing, `0` lint warnings).
+
+---
+
 ## [0.15.0-m2.8] — Milestone: Visible-Order Practice Set, Freeze at the Same Moment, Set 1 → Set 2 Practice Loop & Pooled Pose Reuse
 
 ### Commit 1 (`889f1a3`) — Visible Movement Order vs. Real-World Timing & Per-Source Speed Confirmation

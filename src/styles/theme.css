@@ -4805,14 +4805,12 @@ button:disabled {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    padding: 12px 12px 24px;
   }
 
   .review-stage-column,
-  .review-panel-column {
-    display: contents;
-  }
-
-  .review-panel-scroll {
+  .inspector-panel,
+  .inspector-scroll {
     display: contents;
   }
 
@@ -4820,23 +4818,25 @@ button:disabled {
   #no-person-card,
   #device-skipped-card,
   #blind-validation-panel {
-    order: 1;
+    order: -3;
   }
 
   .review-stage-column > .video-workspace {
-    order: 2;
+    order: -2;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
   }
 
   #review-evidence-strip {
-    order: 3;
+    order: -1;
+    padding: 0;
   }
 
-  .review-panel-scroll > :not(#main-finding-card):not(#no-person-card):not(#device-skipped-card):not(#blind-validation-panel) {
-    order: 4;
-  }
-
-  .review-panel-footer {
+  .review-footer-actions {
     order: 5;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
   }
 }
 

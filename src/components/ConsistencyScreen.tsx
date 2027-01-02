@@ -435,6 +435,68 @@ export function ConsistencyScreen({
         </div>
       </div>
 
+      {/* Prominent Set 1 vs Set 2 comparison banner near the top when athlete is checking a follow-up set */}
+      {followUpComparison && (
+        <section
+          id="practice-followup-card"
+          className="practice-followup-box"
+          aria-label="Set 1 vs Set 2 practice check"
+        >
+          <div className="finding-card-top">
+            <span className="section-label" style={{ margin: 0, color: 'var(--accent-lime)' }}>
+              Set 1 vs Set 2 Check (this private session)
+            </span>
+            {baselineSet && onRestoreBaselineSet && (
+              <button
+                id="btn-restore-first-set"
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={onRestoreBaselineSet}
+              >
+                View First Set
+              </button>
+            )}
+          </div>
+          <strong id="practice-followup-headline" style={{ fontSize: 16, color: 'var(--text-primary)' }}>
+            {followUpComparison.combinedHeadline}
+          </strong>
+          {followUpComparison.timingNote && (
+            <p className="finding-sub" style={{ margin: 0, fontSize: 12.5 }}>
+              {followUpComparison.timingNote}
+            </p>
+          )}
+          {followUpComparison.crossSetDuplicates.length > 0 && (
+            <div className="alert-box alert-box-warn" role="alert" style={{ padding: '8px 10px', fontSize: 12 }}>
+              <AlertCircle size={14} style={{ flexShrink: 0 }} />
+              <span>
+                {followUpComparison.crossSetDuplicates.map((d) => d.reason).join(' ')}
+              </span>
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {followUpComparison.representativePair && onCompareBaselineVsNext && (
+              <button
+                id="btn-compare-set1-vs-set2"
+                type="button"
+                className="btn btn-sm btn-secondary-lime"
+                onClick={() =>
+                  onCompareBaselineVsNext(
+                    followUpComparison.representativePair!.baselineSlot,
+                    followUpComparison.representativePair!.nextSlot,
+                  )
+                }
+              >
+                <Columns2 size={13} />
+                <span>Compare First Set vs Next Set</span>
+              </button>
+            )}
+          </div>
+          <p className="finding-sub" style={{ margin: 0, fontSize: 11.5 }}>
+            {followUpComparison.caveatLine}
+          </p>
+        </section>
+      )}
+
       {/* Explicit per-source original speed confirmation (applies only to that recording without re-running pose tracking) */}
       {report.unknownSpeedSources.length > 0 && onConfirmSourceSpeed && (
         <section
@@ -1079,61 +1141,65 @@ export function ConsistencyScreen({
       )}
 
       {/* Excluded / missing / duplicate serve actions + collapsible "Why couldn't you measure this?" */}
-      {report.excludedServes.length > 0 && (
-        <section id="consistency-excluded-notes" className="collapsible-panel">
-          <button
-            id="btn-why-not-measured"
-            type="button"
-            className="collapsible-trigger"
-            aria-expanded={whyOpen}
-            onClick={() => setWhyOpen((o) => !o)}
-          >
-            <span className="collapsible-trigger-left">
-              <AlertCircle size={15} style={{ color: 'var(--status-warn)' }} />
-              <span>
-                Why couldn’t you measure{' '}
-                {report.excludedServes.map((n) => n.label).join(' & ')}?
+      {(() => {
+        const blockingExcludedNotes = report.excludedServes.filter((e) => !e.hasVisibleOrder);
+        if (blockingExcludedNotes.length === 0) return null;
+        return (
+          <section id="consistency-excluded-notes" className="collapsible-panel">
+            <button
+              id="btn-why-not-measured"
+              type="button"
+              className="collapsible-trigger"
+              aria-expanded={whyOpen}
+              onClick={() => setWhyOpen((o) => !o)}
+            >
+              <span className="collapsible-trigger-left">
+                <AlertCircle size={15} style={{ color: 'var(--status-warn)' }} />
+                <span>
+                  Why couldn’t you measure{' '}
+                  {blockingExcludedNotes.map((n) => n.label).join(' & ')}?
+                </span>
               </span>
-            </span>
-            {whyOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-          </button>
+              {whyOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
 
-          {whyOpen && (
-            <div className="collapsible-body consistency-excluded-list">
-              {report.excludedServes.map((note) => (
-                <div key={note.slotIndex} className="alert-box alert-box-warn">
-                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-                  <div style={{ flex: 1 }}>
-                    <span>{note.explanation}</span>
-                    {(note.reasonKind === 'missing_moments' ||
-                      note.reasonKind === 'duplicate_serve' ||
-                      note.reasonKind === 'possible_duplicate') && (
-                      <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => onInspectSlot(note.slotIndex)}
-                        >
-                          {note.reasonKind === 'missing_moments'
-                            ? `Mark ${note.label} manually`
-                            : `Preview ${note.label}`}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => fileInputRefs.current[note.slotIndex]?.click()}
-                        >
-                          Replace {note.label}
-                        </button>
-                      </div>
-                    )}
+            {whyOpen && (
+              <div className="collapsible-body consistency-excluded-list">
+                {blockingExcludedNotes.map((note) => (
+                  <div key={note.slotIndex} className="alert-box alert-box-warn">
+                    <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <div style={{ flex: 1 }}>
+                      <span>{note.explanation}</span>
+                      {(note.reasonKind === 'missing_moments' ||
+                        note.reasonKind === 'duplicate_serve' ||
+                        note.reasonKind === 'possible_duplicate') && (
+                        <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onInspectSlot(note.slotIndex)}
+                          >
+                            {note.reasonKind === 'missing_moments'
+                              ? `Mark ${note.label} manually`
+                              : `Preview ${note.label}`}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => fileInputRefs.current[note.slotIndex]?.click()}
+                          >
+                            Replace {note.label}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Evidence-grounded Next check card + real "Test this on my next 3 serves" loop */}
       <section id="consistency-next-check" className="panel consistency-next-check-card">
@@ -1141,62 +1207,7 @@ export function ConsistencyScreen({
           <span className="section-label" style={{ margin: 0 }}>
             Next practice check
           </span>
-          {baselineSet && onRestoreBaselineSet && (
-            <button
-              id="btn-restore-first-set"
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={onRestoreBaselineSet}
-            >
-              View First Set
-            </button>
-          )}
         </div>
-
-        {followUpComparison && (
-          <div id="practice-followup-card" className="practice-followup-box">
-            <span className="section-label" style={{ margin: 0, color: 'var(--accent-lime)' }}>
-              Set 1 vs Set 2 Check (this private session)
-            </span>
-            <strong id="practice-followup-headline" style={{ fontSize: 15, color: 'var(--text-primary)' }}>
-              {followUpComparison.combinedHeadline}
-            </strong>
-            {followUpComparison.timingNote && (
-              <p className="finding-sub" style={{ margin: 0, fontSize: 12.5 }}>
-                {followUpComparison.timingNote}
-              </p>
-            )}
-            {followUpComparison.crossSetDuplicates.length > 0 && (
-              <div className="alert-box alert-box-warn" role="alert" style={{ padding: '8px 10px', fontSize: 12 }}>
-                <AlertCircle size={14} style={{ flexShrink: 0 }} />
-                <span>
-                  {followUpComparison.crossSetDuplicates.map((d) => d.reason).join(' ')}
-                </span>
-              </div>
-            )}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              {followUpComparison.representativePair && onCompareBaselineVsNext && (
-                <button
-                  id="btn-compare-set1-vs-set2"
-                  type="button"
-                  className="btn btn-sm btn-secondary-lime"
-                  onClick={() =>
-                    onCompareBaselineVsNext(
-                      followUpComparison.representativePair!.baselineSlot,
-                      followUpComparison.representativePair!.nextSlot,
-                    )
-                  }
-                >
-                  <Columns2 size={13} />
-                  <span>Compare First Set vs Next Set</span>
-                </button>
-              )}
-            </div>
-            <p className="finding-sub" style={{ margin: 0, fontSize: 11.5 }}>
-              {followUpComparison.caveatLine}
-            </p>
-          </div>
-        )}
 
         <p className="finding-sub" style={{ margin: 0 }}>
           {report.nextCheckSuggestion}

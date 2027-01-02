@@ -115,33 +115,35 @@ export async function extractForehandAdjacentFrames(params: {
 
 function seekVideoForFrame(video: HTMLVideoElement, targetSec: number): Promise<number> {
   return new Promise<number>((resolve) => {
+    const safeTarget = Math.max(0, Math.min(video.duration || targetSec, targetSec));
+    if (Math.abs(video.currentTime - safeTarget) < 0.002 && video.readyState >= 2) {
+      resolve(Number(video.currentTime.toFixed(4)));
+      return;
+    }
+
     let settled = false;
-    let rvfcId: number | null = null;
-    const finish = (reportedTime?: number) => {
+    const finish = () => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
       video.removeEventListener('seeked', onSeeked);
-      const t =
-        typeof reportedTime === 'number' && Number.isFinite(reportedTime)
-          ? reportedTime
-          : video.currentTime;
+      const t = Number.isFinite(video.currentTime) ? video.currentTime : safeTarget;
       resolve(Number(t.toFixed(4)));
     };
-    const onSeeked = () => finish(video.currentTime);
-    const timer = window.setTimeout(() => finish(video.currentTime), 800);
-
-    if (typeof video.requestVideoFrameCallback === 'function') {
-      rvfcId = video.requestVideoFrameCallback((_now, meta) => {
-        if (rvfcId !== null) rvfcId = null;
-        finish(meta.mediaTime);
-      });
-    }
+    const onSeeked = () => {
+      // Allow one paint tick so canvas.drawImage reads the newly decoded frame
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => finish());
+      } else {
+        finish();
+      }
+    };
+    const timer = window.setTimeout(finish, 1200);
     video.addEventListener('seeked', onSeeked, { once: true });
     try {
-      video.currentTime = targetSec;
+      video.currentTime = safeTarget;
     } catch {
-      finish(targetSec);
+      finish();
     }
   });
 }

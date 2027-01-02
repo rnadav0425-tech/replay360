@@ -4942,7 +4942,7 @@ button:disabled {
   outline-offset: 2px;
 }
 
-/* Balance desktop StartScreen left & right cards so zero empty void sits below the left panel */
+/* Balance desktop StartScreen left & right cards naturally without stretching an empty void */
 @media (min-width: 901px) {
   .workspace-split-grid {
     align-items: stretch;
@@ -4952,7 +4952,17 @@ button:disabled {
     height: 100%;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    justify-content: flex-start;
+    gap: 14px;
+  }
+
+  .workspace-illustration-card .illustration-stage-clean {
+    min-height: 196px;
+    max-height: 214px;
+  }
+
+  .workspace-illustration-card .illustration-svg-tall {
+    max-height: 196px;
   }
 }
 

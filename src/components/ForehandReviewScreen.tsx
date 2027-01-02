@@ -348,9 +348,10 @@ export function ForehandReviewScreen({
   const handleConfirmMark = useCallback(
     (kind: 'single_frame' | 'between_frames' | 'cannot_see', overrideTimeSec?: number) => {
       const v = videoRef.current;
-      if (v && !v.paused) v.pause();
+      const wasPlaying = Boolean(v && !v.paused);
+      if (v && wasPlaying) v.pause();
       const t =
-        overrideTimeSec ?? (v && v.readyState >= 2 ? v.currentTime : currentTimeSec);
+        overrideTimeSec ?? (wasPlaying && v && v.readyState >= 2 ? v.currentTime : currentTimeSec);
       const thumb = captureCurrentThumb();
       const intervalEnd =
         kind === 'between_frames'

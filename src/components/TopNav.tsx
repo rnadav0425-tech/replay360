@@ -141,7 +141,7 @@ export function TopNav({
               onClick={() => onNavigate('forehand_compare')}
             >
               <Columns2 size={14} />
-              <span>A vs B</span>
+              <span>Compare</span>
             </button>
           )}
 

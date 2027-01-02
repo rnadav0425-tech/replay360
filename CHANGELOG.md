@@ -2,6 +2,22 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.17.0-m3.0] — Milestone: Court-Ready Forehand Practice Session, Frame-Accurate Stepping, Upright Camera Math & Hold-to-Compare
+
+### Commit 1 (`b50462c`) — Frame-Accurate Stepping, Frame-ID Binding, Upright Camera Math & Post-Replay Guide Truth
+- **Presentation-Order Decoded Frame Stepping (`src/analysis/forehandPoseHelper.ts`, `src/components/ForehandReviewScreen.tsx`):** Replaced hardcoded `1/30s` stepping with bounded `requestVideoFrameCallback` presentation-order frame capture + adaptive seek fallback, verified live at exact single-frame steps on `24`, `30`, `60`, and `120` fps engineering videos (`41.67`, `33.33`, `16.67`, `8.33 ms`) and VFR, with honest approximate labeling where exact cadence is unavailable.
+- **Stable Frame-ID Binding & Dual Between-Frames (`src/types/forehand.ts`, `src/analysis/forehandAnalyzer.ts`):** Tied every mark, thumbnail, ball point, and pose snapshot to a stable `frameId` so moving `1/240s` (`4.17ms`) to a different frame clears old ball dots while identical decoded frames preserve them; captured both actual bounding frames for `Between these frames`.
+- **Aspect-Consistent Camera Math & View Guards (`src/analysis/forehandAnalyzer.ts`, `tests/forehandAnalyzer.test.ts`):** Normalized spacing in consistent upright image units `(signedOffsetNormX * uprightAspect) / torsoHeightNorm` across landscape and portrait videos, refused assumed torso scale when missing, flagged rear/front camera views, added perturbation-aware uncertainty margin, fixed edge-safe magnifier crosshair clamping (`computeEdgeSafeLoupeGeometry`), cleared stale wrist trajectories on hand switch (`updateForehandDominantHand`), and hid Compare guides after replay stops until **Return to my marks**.
+
+### Commit 2 (`ad743a9`) — Multi-Swing Timeline Picker (`6s → 19s`), Hold-to-Compare, Practice Takeaway & Coach Recap
+- **Full-Timeline Swing Picker (`src/components/ForehandTimelinePicker.tsx`, `src/App.tsx`):** Separated full recording timeline (`0..durationSec`) from swing windows so players can mark 1 Reference + up to 3 follow-up swings anywhere in a long recording (verified `6s → 19s → 12.5s` on a `25s` clip) with used-window ticks and duplicate-overlap protection.
+- **Signature Hold-to-Compare & Practice Set Takeaway (`src/components/ForehandCompareScreen.tsx`, `src/analysis/forehandPracticeSet.ts`, `tests/forehandPracticeSet.test.ts`):** Built zero-flash, zero-shift single-player **Hold to see Reference** (plus accessible tap switch, `R` key hold, and desktop **Side by side** toggle), single-reference dynamic switching, horizontal 4-swing attempt strip, honest multi-attempt takeaway with direct outlier jump (`Show Swing X`), **Try another set (keep reference)**, and privacy-safe local **Coach Recap** (`buildForehandRecapText`, images OFF by default).
+
+### Commit 3 (`4f64c1f` + polish) — StartScreen Balance, Mobile Polish & Privacy/Method Copy
+- Removed artificial desktop StartScreen card stretch void (`align-items: start`), converted nearby decoded frames to a single horizontal scrollable row, added portrait-friendly stage sizing + paused zoom (`Reset view`), added inline hitting-direction prompt + collapsible `Swing settings`, updated `TopNav` compare tab to `Compare`, added dynamic `document.title`, and updated Privacy & How It Works for both Serve and Forehand (`23` test files, `158 / 158` passing, `0` lint warnings).
+
+---
+
 ## [0.16.0-m2.9] — Milestone: Defensible Serve Set Comparison, Non-Destructive Set Switching & Forehand Review (A vs B Contact Alignment)
 
 ### Commit 1 (`483495d`) — Serve Set Comparison Accuracy, Signed Medians & Non-Destructive First/Next Set Switch

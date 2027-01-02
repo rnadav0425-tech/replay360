@@ -682,15 +682,17 @@ export function ForehandCompareScreen({
             </button>
           </div>
 
-          <button
-            id="btn-forehand-compare-back"
-            type="button"
-            className="btn btn-sm"
-            onClick={() => (onEditSwing ? onEditSwing(swingB.id) : onEditSwingA())}
-          >
-            <ArrowLeft size={14} />
-            <span>Edit mark</span>
-          </button>
+          {layoutMode === 'side_by_side' && (
+            <button
+              id="btn-forehand-compare-back"
+              type="button"
+              className="btn btn-sm"
+              onClick={() => (onEditSwing ? onEditSwing(swingB.id) : onEditSwingA())}
+            >
+              <ArrowLeft size={14} />
+              <span>Edit mark</span>
+            </button>
+          )}
 
           <button
             id="btn-forehand-coach-recap"
@@ -895,7 +897,12 @@ export function ForehandCompareScreen({
                 setTapShowRef(false);
                 setIsHoldingRef(true);
               }}
+              onMouseDown={() => {
+                setTapShowRef(false);
+                setIsHoldingRef(true);
+              }}
               onPointerUp={() => setIsHoldingRef(false)}
+              onMouseUp={() => setIsHoldingRef(false)}
               onPointerCancel={() => setIsHoldingRef(false)}
               onLostPointerCapture={() => setIsHoldingRef(false)}
             >

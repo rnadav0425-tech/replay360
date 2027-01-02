@@ -12,12 +12,12 @@ Replay 360 runs pose tracking directly inside your browser using self-hosted Med
 - **Development Branch:** `review/m1-serve-timing` (open Pull Request #1 — `main` remains untouched at initial setup).
 - **Check Which Build You Are Viewing:** Tap **Privacy** in the top bar and read the build identifier (`branch · short-sha · UTC timestamp`) — omitted from the public homepage.
 
-## Current Milestone: Serve Practice Sets & Forehand Review
+## Current Milestone: Court-Ready Forehand Practice Session & Serve Practice Sets (M3.0)
 
-- **Two Real Shot Modes (`Serve` & `Forehand`):** Switch in place on the entry screen (`See your shots, frame by frame.`) with balanced desktop columns, shot-specific side-view filming guides, and independent session preservation across modes.
-- **Forehand Review & A/B Contact Compare:** Choose 1 or 2 forehands, pause near contact (`Mark near contact`, `Between these frames`, or `Can’t see contact`), refine across 5 adjacent decoded frames, optionally tap the ball with an offset magnifier loupe, see an on-device vertical hip-midpoint guide (gracefully degradable if pose is unavailable), and compare `A vs B` across `Before` / `At my mark` / `After` with `Hide guides` and `My reference`.
+- **Two Real Shot Modes (`Serve` & `Forehand`):** Switch in place on the entry screen (`See your shots, frame by frame.`) with balanced desktop columns, shot-specific side-view filming guides, dynamic tab titles, and independent session preservation across modes.
+- **Court-Ready Forehand Practice Session (1 Reference + Up to 3 Follow-Ups):** Open one long recording (or separate clips), step frame by frame in presentation order across 24/30/60/120 fps & VFR, mark your near-contact reference frame (with frame-ID bound ball dots, edge-safe offset magnifier, and aspect-consistent upright camera math), scrub the full recording timeline to mark up to 3 more swings, flip instantly with **Hold to see Reference** (`0 px` shift) or **Side by side**, inspect one concise practice takeaway, and export a privacy-safe local **Coach Recap** (frame images off by default).
 - **Defensible Serve Set Comparison & Non-Destructive Set Switching:** Automatically pairs serves that illustrate the actual Set 1 vs Set 2 finding (`See what changed · Set 1 Serve X vs Set 2 Serve Y`), reports signed timing directions (`Hand first by about ...` vs `Knees first by about ...`), excludes cross-set duplicates cleanly, and lets you switch **First set** ↔ **Next set** without losing either set.
-- **Compact Mobile Video-First Review:** Consolidated single set of extracted checkpoint frames and compact top header so the main finding, primary slow-motion replay, and playable serve video sit right inside the first phone viewport.
+- **Compact Mobile Video-First Review:** Consolidated single set of extracted checkpoint frames and compact top header so the main finding, primary slow-motion replay, and playable serve video sit right inside the first phone viewport (`videoTop <= 300 px`).
 - **Zverev First-Serve Demo Status:** **BLOCKED** pending an authorized single-delivery clip; remains quietly paused in Serve mode only.
 - **Session Privacy & Cleanup:** Self-hosted MediaPipe WASM pose tracking, self-hosted Latin `.woff2` fonts, SHA-256 verified `pose_landmarker_full.task`, temporary-by-default sessions, and **Clear session** releasing all Serve and Forehand object URLs.
 
@@ -47,7 +47,7 @@ npm run preview:mark-serve
 
 ### Testing, Linting & Export
 ```bash
-npm run test:run         # Run all 150 Vitest unit, integration, serve, forehand, recap, race, and UI tests
+npm run test:run         # Run all 158 Vitest unit, integration, serve, forehand, practice-set, recap, race, and UI tests
 npm run lint             # Run oxlint across src/, tests/, scripts/
 npm run build            # Verify assets (prebuild), TypeScript check, and Vite production bundle
 npm run export:sanitized # Build an archive from an explicit allowlist of source & doc paths

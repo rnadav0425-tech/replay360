@@ -892,16 +892,16 @@ export function compareForehandSwings(
   const evalB = evaluateForehandPosition(swingB);
 
   if (evalA.isLikelyRearOrFrontView || evalB.isLikelyRearOrFrontView) {
-    whyDetails.push('At least one clip appears filmed from behind or in front rather than the side.');
+    whyDetails.push('At least one clip appears filmed from behind the baseline or in front rather than the side.');
     return {
       isSameDeliveryWarning: false,
       sameDeliveryMessage: null,
       needsCameraViewConfirmation: false,
       comparableSpacing: false,
       spacingRelation: 'unavailable',
-      headline: 'Compare visually—side view needed to compare contact depth.',
-      observation: 'At least one clip appears angled from behind or in front, so ahead-vs-behind spacing is withheld.',
-      nextPracticeQuestion: 'Prop your phone to the side of the baseline on your next recording.',
+      headline: 'You can compare these swings visually, but this angle doesn’t show how far in front you met the ball.',
+      observation: 'Flip between both marked frames or step Before and After—side-view footage is needed to measure ahead-of-hip contact depth.',
+      nextPracticeQuestion: 'Try three forehands from a steady side view when you want to compare where you meet the ball.',
       outcomeNote,
       whyDetails,
       checkpoints,

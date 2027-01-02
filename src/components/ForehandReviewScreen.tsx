@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -31,6 +32,7 @@ import {
   Upload,
   ZoomIn,
 } from 'lucide-react';
+import { formatRallyTimestamp } from '../data/shotLibrary';
 import {
   computeEdgeSafeLoupeGeometry,
   evaluateForehandPosition,
@@ -56,6 +58,15 @@ import type {
 } from '../types/forehand';
 import type { DominantHand, RecordingSpeedScale, ServeResultTag } from '../types/analysis';
 
+export interface RallyForehandReviewContext {
+  step: 'review_first' | 'review_second';
+  bookmarkTimeSec: number;
+  otherForehandLabel: string;
+  otherForehandConfirmed: boolean;
+  onPrimaryContinue: () => void;
+  onBackToRally: () => void;
+}
+
 interface ForehandReviewScreenProps {
   swing: ForehandSwingAttempt;
   hasSecondSwing: boolean;
@@ -69,6 +80,8 @@ interface ForehandReviewScreenProps {
   onNewVideo: () => void;
   /** Optional slot for M3.0 multi-swing attempt strip rendered directly below the player */
   attemptStripNode?: React.ReactNode;
+  /** Optional context when reviewing 2 forehands launched directly from Rally Review */
+  rallyCompareContext?: RallyForehandReviewContext;
 }
 
 const SPEED_OPTIONS = [0.25, 0.5, 1] as const;
@@ -174,6 +187,7 @@ export function ForehandReviewScreen({
   onCancelSecondSwing,
   onNewVideo,
   attemptStripNode,
+  rallyCompareContext,
 }: ForehandReviewScreenProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -881,8 +895,8 @@ export function ForehandReviewScreen({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span className="section-label" style={{ margin: 0 }}>
-              {isMarkingSecondSwing
-                ? `Forehand · ${swing.label}`
+              {rallyCompareContext
+                ? `Rally · ${swing.label} (${rallyCompareContext.step === 'review_first' ? '1 of 2' : '2 of 2'})`
                 : `Forehand · ${swing.label}`}
             </span>
             {hasConfirmedMark && (
@@ -899,31 +913,47 @@ export function ForehandReviewScreen({
           <h1 id="forehand-main-headline" className="forehand-headline">
             {hasConfirmedMark
               ? assessment.headline
-              : 'Pause near contact and mark your frame.'}
+              : rallyCompareContext
+                ? `We opened near your mark (${formatRallyTimestamp(rallyCompareContext.bookmarkTimeSec)}). Choose the clearest frame.`
+                : 'Pause near contact and mark your frame.'}
           </h1>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          {isMarkingSecondSwing && onCancelSecondSwing && (
+          {rallyCompareContext ? (
             <button
-              id="btn-cancel-forehand-b"
+              id="btn-back-to-rally"
               type="button"
               className="btn btn-sm"
-              onClick={onCancelSecondSwing}
+              onClick={rallyCompareContext.onBackToRally}
             >
-              Cancel
+              <ArrowLeft size={14} />
+              <span>Back to rally</span>
             </button>
-          )}
-          {hasSecondSwing && !isMarkingSecondSwing && (
-            <button
-              id="btn-open-forehand-compare"
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={onOpenCompare}
-            >
-              <Columns2 size={14} />
-              <span>Compare swings</span>
-            </button>
+          ) : (
+            <>
+              {isMarkingSecondSwing && onCancelSecondSwing && (
+                <button
+                  id="btn-cancel-forehand-b"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onCancelSecondSwing}
+                >
+                  Cancel
+                </button>
+              )}
+              {hasSecondSwing && !isMarkingSecondSwing && (
+                <button
+                  id="btn-open-forehand-compare"
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={onOpenCompare}
+                >
+                  <Columns2 size={14} />
+                  <span>Compare swings</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -1543,7 +1573,31 @@ export function ForehandReviewScreen({
             )}
 
             {/* Primary Compare / Next Swing CTA (ONE primary lime button per step!) */}
-            {!isMarkingSecondSwing ? (
+            {rallyCompareContext ? (
+              <button
+                id={
+                  rallyCompareContext.step === 'review_first'
+                    ? 'btn-rally-compare-next'
+                    : 'btn-rally-compare-open'
+                }
+                type="button"
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+                disabled={!hasConfirmedMark}
+                onClick={rallyCompareContext.onPrimaryContinue}
+              >
+                <Columns2 size={15} />
+                <span>
+                  {!hasConfirmedMark
+                    ? 'Mark near contact to continue'
+                    : rallyCompareContext.step === 'review_first'
+                      ? rallyCompareContext.otherForehandConfirmed
+                        ? 'Compare both forehands'
+                        : `Review second forehand (${rallyCompareContext.otherForehandLabel})`
+                      : 'Compare both forehands'}
+                </span>
+              </button>
+            ) : !isMarkingSecondSwing ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {hasSecondSwing && (
                   <button
@@ -1761,16 +1815,29 @@ export function ForehandReviewScreen({
           </section>
 
           <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              id="btn-forehand-new-video"
-              type="button"
-              className="btn btn-sm"
-              style={{ flex: 1 }}
-              onClick={onNewVideo}
-            >
-              <Film size={13} />
-              <span>New video</span>
-            </button>
+            {rallyCompareContext ? (
+              <button
+                id="btn-back-to-rally-footer"
+                type="button"
+                className="btn btn-sm"
+                style={{ flex: 1 }}
+                onClick={rallyCompareContext.onBackToRally}
+              >
+                <ArrowLeft size={13} />
+                <span>Back to rally</span>
+              </button>
+            ) : (
+              <button
+                id="btn-forehand-new-video"
+                type="button"
+                className="btn btn-sm"
+                style={{ flex: 1 }}
+                onClick={onNewVideo}
+              >
+                <Film size={13} />
+                <span>New video</span>
+              </button>
+            )}
           </div>
         </aside>
       </div>

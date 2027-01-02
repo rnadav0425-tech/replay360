@@ -92,21 +92,53 @@ if (!indexHtml.includes(BASE_PATH)) {
 
 const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'replay360-gh-pages-'));
 try {
+  const remoteHeads = capture(`git ls-remote --heads "${originUrl}" gh-pages`);
+  const hasRemoteGhPages = remoteHeads.length > 0;
+  let previousDeployCommit = null;
+
+  if (hasRemoteGhPages) {
+    run(
+      `git clone --branch gh-pages --single-branch --depth 1 "${originUrl}" "${stageDir}"`,
+      REPO_ROOT,
+    );
+    previousDeployCommit = capture('git rev-parse --short HEAD', stageDir);
+    // Clear previous tracked files while preserving .git history for instant rollback
+    for (const entry of fs.readdirSync(stageDir)) {
+      if (entry === '.git') continue;
+      fs.rmSync(path.join(stageDir, entry), { recursive: true, force: true });
+    }
+  } else {
+    run('git init -b gh-pages', stageDir);
+    run(`git remote add origin "${originUrl}"`, stageDir);
+  }
+
   fs.cpSync(DIST_DIR, stageDir, { recursive: true });
   fs.writeFileSync(path.join(stageDir, '.nojekyll'), '');
 
-  run('git init -b gh-pages', stageDir);
   run('git config user.name "Replay 360 Preview Builder"', stageDir);
   run('git config user.email "noreply@replay360.local"', stageDir);
   run('git add -A', stageDir);
-  run(
-    `git commit -m "Deploy sanitized preview from ${sourceBranch}@${sourceCommit}"`,
-    stageDir,
-  );
-  run(`git remote add origin "${originUrl}"`, stageDir);
-  run('git push --force origin gh-pages:gh-pages', stageDir);
 
-  console.log(`[deploy-preview] Published ${distFiles.length} sanitized files from ${sourceBranch}@${sourceCommit} to origin/gh-pages.`);
+  const pendingChanges = capture('git status --porcelain', stageDir);
+  if (!pendingChanges) {
+    console.log(
+      `[deploy-preview] No asset changes compared to current gh-pages@${previousDeployCommit ?? 'none'}. Skipping empty commit.`,
+    );
+  } else {
+    const rollbackNote = previousDeployCommit
+      ? ` (parent gh-pages@${previousDeployCommit} preserved for rollback)`
+      : '';
+    run(
+      `git commit -m "Deploy sanitized preview from ${sourceBranch}@${sourceCommit}${rollbackNote}"`,
+      stageDir,
+    );
+    // Non-force push preserves prior gh-pages deployments for safe rollback
+    run('git push origin gh-pages:gh-pages', stageDir);
+    const deployedCommit = capture('git rev-parse --short HEAD', stageDir);
+    console.log(
+      `[deploy-preview] Published ${distFiles.length} sanitized files from ${sourceBranch}@${sourceCommit} to origin/gh-pages@${deployedCommit}${rollbackNote}.`,
+    );
+  }
 } finally {
   fs.rmSync(stageDir, { recursive: true, force: true });
 }

@@ -8,9 +8,11 @@ import {
 } from 'react';
 import {
   AlertCircle,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Columns2,
   Film,
   ListFilter,
   MoreHorizontal,
@@ -25,6 +27,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  resolveRallyForehandSelection,
+  toggleRallyForehandSelection,
+} from '../analysis/rallyForehandBridge';
 import {
   addRallyMark,
   buildRallyFilterOptions,
@@ -48,6 +54,20 @@ import { AllShotsPanel } from './AllShotsPanel';
 interface RallyReviewScreenProps {
   session: RallySession;
   onUpdateMarks: (marks: RallyShotMark[]) => void;
+  onUpdateSessionState?: (
+    patch: Partial<
+      Pick<RallySession, 'activeFilterId' | 'savedTimeSec' | 'selectedForehandIds' | 'lastShotId'>
+    >,
+  ) => void;
+  onStartForehandCompare?: (
+    markA: RallyShotMark,
+    markB: RallyShotMark,
+    snapshot: {
+      savedTimeSec: number;
+      activeFilterId: string;
+      selectedForehandIds: string[];
+    },
+  ) => void;
   onReplaceVideo: (file: File) => void;
   onBackToStart: () => void;
 }
@@ -62,19 +82,44 @@ interface ActiveReplayState {
   sequenceMode: boolean;
 }
 
+function captureCompactVideoStill(v: HTMLVideoElement | null): string | null {
+  if (!v || v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) {
+    return null;
+  }
+  try {
+    const cw = 160;
+    const ch = Math.max(72, Math.round((v.videoHeight / v.videoWidth) * cw));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(v, 0, 0, cw, ch);
+    return canvas.toDataURL('image/jpeg', 0.65);
+  } catch {
+    return null;
+  }
+}
+
 export function RallyReviewScreen({
   session,
   onUpdateMarks,
+  onUpdateSessionState,
+  onStartForehandCompare,
   onReplaceVideo,
   onBackToStart,
 }: RallyReviewScreenProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const wasPlayingBeforeMarkRef = useRef(false);
+  const pendingThumbRef = useRef<string | null>(null);
+
+  const durationSec = Math.max(0.2, session.video.durationSec);
+  const initialSavedSec = clampRallyTimestamp(session.savedTimeSec ?? 0, durationSec);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
-  const [currentTimeSec, setCurrentTimeSec] = useState<number>(0);
+  const [currentTimeSec, setCurrentTimeSec] = useState<number>(initialSavedSec);
 
   // Pending new-shot mark flow: pauses immediately and locks the exact tapped timestamp
   const [pendingMarkSec, setPendingMarkSec] = useState<number | null>(null);
@@ -85,12 +130,15 @@ export function RallyReviewScreen({
   const [editingMarkId, setEditingMarkId] = useState<string | null>(null);
   const [editingMoreOpen, setEditingMoreOpen] = useState(false);
 
-  // Dynamic filtering & bounded replay
-  const [activeFilterId, setActiveFilterId] = useState<string>('all');
+  // Dynamic filtering, 3+ forehand selection & bounded replay
+  const [activeFilterId, setActiveFilterId] = useState<string>(session.activeFilterId ?? 'all');
+  const [selectedForehandIds, setSelectedForehandIds] = useState<string[]>(
+    session.selectedForehandIds ?? [],
+  );
+  const [lastShotId, setLastShotId] = useState<string | null>(session.lastShotId ?? null);
   const [activeReplay, setActiveReplay] = useState<ActiveReplayState | null>(null);
   const [replayNotice, setReplayNotice] = useState<string | null>(null);
 
-  const durationSec = Math.max(0.2, session.video.durationSec);
   const orderedMarks = useMemo(() => sortRallyMarks(session.marks), [session.marks]);
   const filterOptions = useMemo(() => buildRallyFilterOptions(orderedMarks), [orderedMarks]);
 
@@ -105,26 +153,36 @@ export function RallyReviewScreen({
     [orderedMarks, effectiveFilterId],
   );
 
-  // Reset local playback/editing UI cleanly whenever a new video replaces the rally clip
+  // Live eligibility for Rally -> Guided Forehand comparison (canonical 'forehand' only)
+  const forehandSelection = useMemo(
+    () => resolveRallyForehandSelection(orderedMarks, selectedForehandIds),
+    [orderedMarks, selectedForehandIds],
+  );
+
+  // Restore saved paused position & filter cleanly whenever the rally session initializes or video is replaced
   useEffect(() => {
+    const restoreSec = clampRallyTimestamp(session.savedTimeSec ?? 0, Math.max(0.2, session.video.durationSec));
     setIsPlaying(false);
-    setCurrentTimeSec(0);
+    setCurrentTimeSec(restoreSec);
     setPendingMarkSec(null);
     setPendingDuplicate(null);
     setMorePickerOpen(false);
     setEditingMarkId(null);
     setEditingMoreOpen(false);
-    setActiveFilterId('all');
+    setActiveFilterId(session.activeFilterId ?? 'all');
+    setSelectedForehandIds(session.selectedForehandIds ?? []);
+    setLastShotId(session.lastShotId ?? null);
     setActiveReplay(null);
     setReplayNotice(null);
     if (videoRef.current) {
       try {
         videoRef.current.pause();
-        videoRef.current.currentTime = 0;
+        videoRef.current.currentTime = restoreSec;
       } catch {
         // ignore jsdom
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, session.video.objectUrl]);
 
   useEffect(() => {
@@ -304,6 +362,7 @@ export function RallyReviewScreen({
       durationSec,
     );
     if (v && !v.paused) v.pause();
+    pendingThumbRef.current = captureCompactVideoStill(v);
     setIsPlaying(false);
     setActiveReplay(null);
     setReplayNotice(null);
@@ -316,6 +375,7 @@ export function RallyReviewScreen({
   };
 
   const finishPendingAndMaybeResume = () => {
+    pendingThumbRef.current = null;
     setPendingMarkSec(null);
     setPendingDuplicate(null);
     setMorePickerOpen(false);
@@ -332,6 +392,9 @@ export function RallyReviewScreen({
 
   const handleSaveMarkWithShot = (shotId: string, forceAddNearDuplicate = false) => {
     if (pendingMarkSec === null) return;
+    setLastShotId(shotId);
+    onUpdateSessionState?.({ lastShotId: shotId });
+
     if (pendingDuplicate && !forceAddNearDuplicate) {
       // Update existing nearby mark cleanly instead of creating an accidental double-tap duplicate
       const next = updateRallyMarkLabel(orderedMarks, pendingDuplicate.id, shotId);
@@ -345,6 +408,7 @@ export function RallyReviewScreen({
       shotId,
       durationSec,
       allowNearDuplicate: forceAddNearDuplicate,
+      thumbnailDataUrl: pendingThumbRef.current,
     });
     if (res.duplicateOf) {
       setPendingDuplicate(res.duplicateOf);
@@ -356,6 +420,7 @@ export function RallyReviewScreen({
 
   const handleCancelPendingMark = () => {
     wasPlayingBeforeMarkRef.current = false;
+    pendingThumbRef.current = null;
     setPendingMarkSec(null);
     setPendingDuplicate(null);
     setMorePickerOpen(false);
@@ -391,6 +456,36 @@ export function RallyReviewScreen({
     if (file) onReplaceVideo(file);
   };
 
+  const handleToggleForehandPick = (markId: string) => {
+    const nextIds = toggleRallyForehandSelection(
+      forehandSelection.selectedIds,
+      markId,
+      forehandSelection.eligible,
+    );
+    setSelectedForehandIds(nextIds);
+    onUpdateSessionState?.({ selectedForehandIds: nextIds });
+  };
+
+  const handleLaunchForehandCompare = () => {
+    if (!onStartForehandCompare || !forehandSelection.canCompare || !forehandSelection.selectedPair) {
+      return;
+    }
+    const v = videoRef.current;
+    if (v && !v.paused) v.pause();
+    setIsPlaying(false);
+    setActiveReplay(null);
+    const savedSec = clampRallyTimestamp(
+      v && Number.isFinite(v.currentTime) && v.readyState >= 2 ? v.currentTime : currentTimeSec,
+      durationSec,
+    );
+    const [markA, markB] = forehandSelection.selectedPair;
+    onStartForehandCompare(markA, markB, {
+      savedTimeSec: savedSec,
+      activeFilterId: effectiveFilterId,
+      selectedForehandIds: forehandSelection.selectedIds,
+    });
+  };
+
   // If the player opened Rally from the homepage "All shots" panel with a specific shot (e.g., Backhand slice),
   // keep it one tap away at the front of the quick bar!
   const preferredShotDef = useMemo(() => {
@@ -398,6 +493,13 @@ export function RallyReviewScreen({
     if (RALLY_QUICK_SHOTS.some((s) => s.id === session.preferredShotId)) return null;
     return getShotDefinitionById(session.preferredShotId);
   }, [session.preferredShotId]);
+
+  // One-tap reuse of the player's last chosen label (strictly labeled as last choice, never a prediction)
+  const lastShotDef = useMemo(() => {
+    if (!lastShotId) return null;
+    if (preferredShotDef && lastShotId === preferredShotDef.id) return null;
+    return getShotDefinitionById(lastShotId);
+  }, [lastShotId, preferredShotDef]);
 
   const activeReplayIdx = activeReplay
     ? visibleMarks.findIndex((m) => m.id === activeReplay.markId)
@@ -481,6 +583,16 @@ export function RallyReviewScreen({
               muted
               preload="auto"
               className="forehand-stage-video"
+              onLoadedMetadata={() => {
+                if (videoRef.current && initialSavedSec > 0) {
+                  try {
+                    videoRef.current.pause();
+                    videoRef.current.currentTime = initialSavedSec;
+                  } catch {
+                    // ignore jsdom
+                  }
+                }
+              }}
             />
             <div className="forehand-hud-chip mono">
               {formatRallyTimestamp(currentTimeSec, true)} / {formatRallyTimestamp(durationSec)} ·{' '}
@@ -669,6 +781,19 @@ export function RallyReviewScreen({
                     ★ {preferredShotDef.label}
                   </button>
                 )}
+                {lastShotDef && (
+                  <button
+                    id="btn-quick-repeat-last"
+                    type="button"
+                    className="btn btn-sm btn-secondary-lime"
+                    title="Reuse the last shot label you chose"
+                    onClick={() =>
+                      handleSaveMarkWithShot(lastShotDef.id, pendingDuplicate === null)
+                    }
+                  >
+                    Last: {lastShotDef.shortLabel}
+                  </button>
+                )}
                 {RALLY_QUICK_SHOTS.map((shot) => (
                   <button
                     key={shot.id}
@@ -720,6 +845,119 @@ export function RallyReviewScreen({
               </div>
             </div>
 
+            {/* Quiet, progressive Rally -> Guided Forehand Comparison entry (standard 'forehand' marks only) */}
+            {onStartForehandCompare && forehandSelection.mode === 'need_one_more' && (
+              <p id="rally-forehand-hint" className="rally-forehand-hint">
+                Mark one more forehand to compare.
+              </p>
+            )}
+
+            {onStartForehandCompare && forehandSelection.mode === 'ready_pair' && (
+              <div id="rally-forehand-compare-bar" className="rally-forehand-compare-bar">
+                {forehandSelection.canCompare && forehandSelection.selectedPair ? (
+                  <button
+                    id="btn-rally-compare-forehands"
+                    type="button"
+                    className="btn btn-primary rally-compare-cta"
+                    onClick={handleLaunchForehandCompare}
+                  >
+                    <Columns2 size={15} />
+                    <span>
+                      Compare forehands ·{' '}
+                      {formatRallyTimestamp(forehandSelection.selectedPair[0].timestampSec)} &amp;{' '}
+                      {formatRallyTimestamp(forehandSelection.selectedPair[1].timestampSec)}
+                    </span>
+                  </button>
+                ) : (
+                  forehandSelection.tooCloseReason && (
+                    <p id="rally-compare-too-close" className="rally-forehand-hint">
+                      {forehandSelection.tooCloseReason}
+                    </p>
+                  )
+                )}
+              </div>
+            )}
+
+            {onStartForehandCompare && forehandSelection.mode === 'choose_two' && (
+              <div
+                id="rally-forehand-picker"
+                className="rally-forehand-picker"
+                aria-label="Choose two forehands to compare"
+              >
+                <div className="rally-forehand-picker-top">
+                  <span className="rally-forehand-picker-title">
+                    Compare two forehands ({forehandSelection.eligible.length} marked)
+                  </span>
+                  <span className="rally-forehand-picker-sub">
+                    {forehandSelection.selectedPair
+                      ? `${formatRallyTimestamp(forehandSelection.selectedPair[0].timestampSec)} & ${formatRallyTimestamp(forehandSelection.selectedPair[1].timestampSec)} selected`
+                      : `Choose ${2 - forehandSelection.selectedIds.length} more`}
+                  </span>
+                </div>
+
+                <div className="rally-forehand-choice-grid" role="group" aria-label="Forehand shots">
+                  {forehandSelection.eligible.map((fh, idx) => {
+                    const selIdx = forehandSelection.selectedIds.indexOf(fh.id);
+                    const isSelected = selIdx >= 0;
+                    const badgeLabel =
+                      selIdx === 0 ? '1st' : selIdx === 1 ? '2nd' : null;
+                    return (
+                      <button
+                        key={fh.id}
+                        id={`btn-rally-pick-fh-${fh.id}`}
+                        type="button"
+                        className="rally-forehand-choice"
+                        data-selected={isSelected}
+                        aria-pressed={isSelected}
+                        onClick={() => handleToggleForehandPick(fh.id)}
+                      >
+                        {fh.thumbnailDataUrl && (
+                          <img
+                            src={fh.thumbnailDataUrl}
+                            alt={`Forehand at ${formatRallyTimestamp(fh.timestampSec)}`}
+                            className="rally-forehand-choice-thumb"
+                          />
+                        )}
+                        <span className="rally-forehand-choice-meta">
+                          <span className="mono rally-forehand-choice-time">
+                            {formatRallyTimestamp(fh.timestampSec)}
+                          </span>
+                          <span className="rally-forehand-choice-label">FH {idx + 1}</span>
+                        </span>
+                        {badgeLabel && (
+                          <span className="rally-forehand-choice-badge">
+                            <Check size={10} />
+                            {badgeLabel}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {forehandSelection.tooCloseReason && (
+                  <p id="rally-compare-too-close" className="rally-forehand-hint">
+                    {forehandSelection.tooCloseReason}
+                  </p>
+                )}
+
+                <button
+                  id="btn-rally-compare-forehands"
+                  type="button"
+                  className="btn btn-primary rally-compare-cta"
+                  disabled={!forehandSelection.canCompare}
+                  onClick={handleLaunchForehandCompare}
+                >
+                  <Columns2 size={15} />
+                  <span>
+                    {forehandSelection.canCompare && forehandSelection.selectedPair
+                      ? `Compare forehands · ${formatRallyTimestamp(forehandSelection.selectedPair[0].timestampSec)} & ${formatRallyTimestamp(forehandSelection.selectedPair[1].timestampSec)}`
+                      : 'Choose 2 forehands to compare'}
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Compact Dynamic Filters — shown ONLY once > 1 shot type is marked */}
             {filterOptions.length > 0 && (
               <div id="rally-filter-bar" className="rally-filter-bar" role="group" aria-label="Filter shots by type">
@@ -733,6 +971,7 @@ export function RallyReviewScreen({
                     data-active={effectiveFilterId === opt.id}
                     onClick={() => {
                       setActiveFilterId(opt.id);
+                      onUpdateSessionState?.({ activeFilterId: opt.id });
                       setActiveReplay(null);
                       setReplayNotice(null);
                     }}
@@ -864,11 +1103,14 @@ export function RallyReviewScreen({
                                   v && Number.isFinite(v.currentTime) && v.readyState >= 2
                                     ? v.currentTime
                                     : currentTimeSec;
+                                const movedStill = captureCompactVideoStill(v);
                                 const next = moveRallyMarkTime(
                                   orderedMarks,
                                   mark.id,
                                   nowSec,
                                   durationSec,
+                                ).map((m) =>
+                                  m.id === mark.id ? { ...m, thumbnailDataUrl: movedStill } : m,
                                 );
                                 onUpdateMarks(next);
                                 setEditingMarkId(null);

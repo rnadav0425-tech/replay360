@@ -60,6 +60,10 @@ interface ForehandCompareScreenProps {
   onUndoLastSwing?: () => void;
   onTryAnotherSet?: () => void;
   onNewVideo: () => void;
+  /** Optional return context when comparing two forehands launched directly from Rally Review */
+  rallyCompareReturn?: {
+    onBackToRally: () => void;
+  };
 }
 
 type SyncPhase = 'before' | 'at_mark' | 'after';
@@ -83,6 +87,7 @@ export function ForehandCompareScreen({
   onUndoLastSwing,
   onTryAnotherSet,
   onNewVideo,
+  rallyCompareReturn,
 }: ForehandCompareScreenProps) {
   const videoARef = useRef<HTMLVideoElement | null>(null);
   const videoBRef = useRef<HTMLVideoElement | null>(null);
@@ -658,6 +663,18 @@ export function ForehandCompareScreen({
         </div>
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {rallyCompareReturn && (
+            <button
+              id="btn-compare-back-to-rally"
+              type="button"
+              className="btn btn-sm btn-secondary-lime"
+              onClick={rallyCompareReturn.onBackToRally}
+            >
+              <ArrowLeft size={14} />
+              <span>Back to rally</span>
+            </button>
+          )}
+
           {/* Layout Mode Switch: Single-Player Hold/Flip vs Side-by-Side */}
           <div className="consistency-phase-pills" role="group" aria-label="Comparison view layout">
             <button
@@ -1067,144 +1084,146 @@ export function ForehandCompareScreen({
         </>
       )}
 
-      {/* Horizontal Attempt Strip (1 Reference + up to 3 follow-ups!) */}
-      <section id="forehand-attempt-strip" className="panel forehand-attempt-strip" aria-label="Forehand session swings">
-        <div className="finding-card-top" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <span className="section-label" style={{ margin: 0 }}>
-            Your swings ({sessionSwings.length} of 4 max)
-          </span>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {canPickFromSameVideo && (
+      {/* Horizontal Attempt Strip (1 Reference + up to 3 follow-ups — standalone Forehand mode only) */}
+      {!rallyCompareReturn && (
+        <section id="forehand-attempt-strip" className="panel forehand-attempt-strip" aria-label="Forehand session swings">
+          <div className="finding-card-top" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <span className="section-label" style={{ margin: 0 }}>
+              Your swings ({sessionSwings.length} of 4 max)
+            </span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {canPickFromSameVideo && (
+                <button
+                  id="btn-strip-add-same-video"
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={onAddSwingFromSameVideo}
+                >
+                  <Scissors size={13} />
+                  <span>Mark next swing</span>
+                </button>
+              )}
+              {canAddMoreSwings && onAddSwingFromFile && (
+                <button
+                  id="btn-strip-add-file"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => addFileInputRef.current?.click()}
+                >
+                  <Plus size={13} />
+                  <span>Add video</span>
+                </button>
+              )}
               <button
-                id="btn-strip-add-same-video"
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={onAddSwingFromSameVideo}
-              >
-                <Scissors size={13} />
-                <span>Mark next swing</span>
-              </button>
-            )}
-            {canAddMoreSwings && onAddSwingFromFile && (
-              <button
-                id="btn-strip-add-file"
-                type="button"
-                className="btn btn-sm"
-                onClick={() => addFileInputRef.current?.click()}
-              >
-                <Plus size={13} />
-                <span>Add video</span>
-              </button>
-            )}
-            <button
-              id="btn-forehand-replace-b"
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => replaceBInputRef.current?.click()}
-            >
-              <Upload size={13} />
-              <span>Replace {swingB.label}</span>
-            </button>
-            {onUndoLastSwing && sessionSwings.length > 2 && (
-              <button
-                id="btn-strip-undo-last"
+                id="btn-forehand-replace-b"
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={onUndoLastSwing}
+                onClick={() => replaceBInputRef.current?.click()}
               >
-                <Undo2 size={13} />
-                <span>Remove last</span>
+                <Upload size={13} />
+                <span>Replace {swingB.label}</span>
               </button>
-            )}
-          </div>
-        </div>
-
-        <div className="forehand-attempt-row">
-          {sessionSwings.map((s) => {
-            const isRef = s.id === swingA.id;
-            const isActiveTarget = s.id === swingB.id;
-            const followUpInfo = practiceSummary?.followUps.find((f) => f.swing.id === s.id);
-            return (
-              <div
-                key={s.id}
-                className="forehand-attempt-chip"
-                data-active={isActiveTarget}
-                data-reference={isRef}
-              >
+              {onUndoLastSwing && sessionSwings.length > 2 && (
                 <button
-                  id={`btn-attempt-select-${s.id}`}
+                  id="btn-strip-undo-last"
                   type="button"
-                  className="forehand-attempt-main-btn"
-                  onClick={() => {
-                    if (!isRef && onSelectCompareTarget) {
-                      onSelectCompareTarget(s.id);
-                    } else if (onEditSwing) {
-                      onEditSwing(s.id);
-                    }
-                  }}
+                  className="btn btn-sm btn-ghost"
+                  onClick={onUndoLastSwing}
                 >
-                  {s.contactMark.thumbnailDataUrl ? (
-                    <img
-                      src={s.contactMark.thumbnailDataUrl}
-                      alt={s.label}
-                      className="forehand-attempt-thumb"
-                      style={s.isMirrored ? { transform: 'scaleX(-1)' } : undefined}
-                    />
-                  ) : (
-                    <div className="forehand-attempt-thumb forehand-attempt-thumb-empty mono">
-                      {s.contactMark.timestampSec.toFixed(1)}s
-                    </div>
-                  )}
-                  <div className="forehand-attempt-meta">
-                    <span className="forehand-attempt-title">
-                      {isRef ? `★ ${s.label}` : s.label}
-                    </span>
-                    <span className="forehand-attempt-tag">
-                      {isRef ? 'My reference' : followUpInfo?.shortTag ?? `${s.contactMark.timestampSec.toFixed(1)}s`}
-                    </span>
-                  </div>
+                  <Undo2 size={13} />
+                  <span>Remove last</span>
                 </button>
-                {!isRef && onSelectReference && (
+              )}
+            </div>
+          </div>
+
+          <div className="forehand-attempt-row">
+            {sessionSwings.map((s) => {
+              const isRef = s.id === swingA.id;
+              const isActiveTarget = s.id === swingB.id;
+              const followUpInfo = practiceSummary?.followUps.find((f) => f.swing.id === s.id);
+              return (
+                <div
+                  key={s.id}
+                  className="forehand-attempt-chip"
+                  data-active={isActiveTarget}
+                  data-reference={isRef}
+                >
                   <button
+                    id={`btn-attempt-select-${s.id}`}
                     type="button"
-                    className="forehand-attempt-ref-btn"
-                    title={`Make ${s.label} my reference`}
-                    onClick={() => onSelectReference(s.id)}
+                    className="forehand-attempt-main-btn"
+                    onClick={() => {
+                      if (!isRef && onSelectCompareTarget) {
+                        onSelectCompareTarget(s.id);
+                      } else if (onEditSwing) {
+                        onEditSwing(s.id);
+                      }
+                    }}
                   >
-                    Use as ref
+                    {s.contactMark.thumbnailDataUrl ? (
+                      <img
+                        src={s.contactMark.thumbnailDataUrl}
+                        alt={s.label}
+                        className="forehand-attempt-thumb"
+                        style={s.isMirrored ? { transform: 'scaleX(-1)' } : undefined}
+                      />
+                    ) : (
+                      <div className="forehand-attempt-thumb forehand-attempt-thumb-empty mono">
+                        {s.contactMark.timestampSec.toFixed(1)}s
+                      </div>
+                    )}
+                    <div className="forehand-attempt-meta">
+                      <span className="forehand-attempt-title">
+                        {isRef ? `★ ${s.label}` : s.label}
+                      </span>
+                      <span className="forehand-attempt-tag">
+                        {isRef ? 'My reference' : followUpInfo?.shortTag ?? `${s.contactMark.timestampSec.toFixed(1)}s`}
+                      </span>
+                    </div>
                   </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  {!isRef && onSelectReference && (
+                    <button
+                      type="button"
+                      className="forehand-attempt-ref-btn"
+                      title={`Make ${s.label} my reference`}
+                      onClick={() => onSelectReference(s.id)}
+                    >
+                      Use as ref
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
 
-        <input
-          ref={addFileInputRef}
-          id="input-forehand-add-file"
-          type="file"
-          accept="video/*,.mp4,.mov,.webm,.m4v"
-          style={{ display: 'none' }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f && onAddSwingFromFile) onAddSwingFromFile(f);
-          }}
-        />
-        <input
-          ref={replaceBInputRef}
-          type="file"
-          accept="video/*,.mp4,.mov,.webm,.m4v"
-          style={{ display: 'none' }}
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) onReplaceSwingBFromFile(f);
-          }}
-        />
-      </section>
+          <input
+            ref={addFileInputRef}
+            id="input-forehand-add-file"
+            type="file"
+            accept="video/*,.mp4,.mov,.webm,.m4v"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f && onAddSwingFromFile) onAddSwingFromFile(f);
+            }}
+          />
+          <input
+            ref={replaceBInputRef}
+            type="file"
+            accept="video/*,.mp4,.mov,.webm,.m4v"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) onReplaceSwingBFromFile(f);
+            }}
+          />
+        </section>
+      )}
 
-      {/* Next practice question + Try another set + Why this result */}
+      {/* Next practice question + Return / Try another set + Why this result */}
       <section className="panel" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className="finding-card-top" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div style={{ flex: '1 1 260px' }}>
@@ -1216,21 +1235,35 @@ export function ForehandCompareScreen({
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {onTryAnotherSet && (
+            {rallyCompareReturn ? (
               <button
-                id="btn-forehand-try-another-set"
+                id="btn-compare-back-to-rally-footer"
                 type="button"
-                className="btn btn-sm btn-secondary-lime"
-                onClick={onTryAnotherSet}
+                className="btn btn-sm btn-primary"
+                onClick={rallyCompareReturn.onBackToRally}
               >
-                <RotateCcw size={13} />
-                <span>Try another set (keep reference)</span>
+                <ArrowLeft size={13} />
+                <span>Back to rally</span>
               </button>
+            ) : (
+              <>
+                {onTryAnotherSet && (
+                  <button
+                    id="btn-forehand-try-another-set"
+                    type="button"
+                    className="btn btn-sm btn-secondary-lime"
+                    onClick={onTryAnotherSet}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Try another set (keep reference)</span>
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm" onClick={onNewVideo}>
+                  <Film size={13} />
+                  <span>New video</span>
+                </button>
+              </>
             )}
-            <button type="button" className="btn btn-sm" onClick={onNewVideo}>
-              <Film size={13} />
-              <span>New video</span>
-            </button>
           </div>
         </div>
 

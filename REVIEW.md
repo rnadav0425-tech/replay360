@@ -1,43 +1,48 @@
 # Replay 360 — Independent Reviewer Guide (`REVIEW.md`)
 
-> **Latest Work (Rally Review Draft — Local / Branch Only, NOT Published to `gh-pages` Yet):**
-> - **Branch:** `review/m1-serve-timing` · [Pull Request #1](https://github.com/rnadav0425-tech/replay360/pull/1) (`main` untouched; public `gh-pages` preview intentionally kept at M3.0 `b33b0dd` because this draft did not publish a new public deployment).
-> - **How to Open This Draft Locally:** Pull `review/m1-serve-timing`, run `npm install && npm run build && npm run preview`, and open `http://localhost:4173/`.
+> **Latest Work (Rally Review → Compare Two Forehands → Back to Rally — Published to Public Website):**
+> - **Live Public Website:** [`https://rnadav0425-tech.github.io/replay360/`](https://rnadav0425-tech.github.io/replay360/) (deployed from `review/m1-serve-timing` via rollback-preserving non-force push to `gh-pages`; verify exact build ID under **Privacy** → `#method-build-info`).
+> - **Branch & PR:** `review/m1-serve-timing` · [Pull Request #1](https://github.com/rnadav0425-tech/replay360/pull/1) (`main` untouched; zero force pushes).
 > - **Alexander Zverev First-Serve Lesson Status:** **Still BLOCKED** — `src/analysis/verifiedDemoSegment.json` remains `null`, untouched in this run, and kept quietly paused in Serve mode only (never shown in Forehand or Rally).
 
 ---
 
-## 0. Rally Review & All Shots Library Handoff (Draft Ready to Try)
+## 0. Rally Review → Compare Two Forehands → Back to Rally
 
 ### What Works End-to-End
-1. **Homepage Entry (`StartScreen.tsx`, `TopNav.tsx`):**
-   - Added **Rally** alongside **Serve** and **Forehand** (`Serve · Forehand · Rally`, comfortable full-width 3-column grid on mobile without shrinking text) and a small **All shots** link directly below it.
-   - Selecting **Rally** switches the main action to **Open a rally video** (plus phone camera record) with `"Play your video and mark each shot you hit."`
-2. **Organized Shot Library (`src/data/shotLibrary.ts`, `src/components/AllShotsPanel.tsx`):**
-   - Single canonical list shared by the homepage **All shots** panel and Rally’s **More** button (zero conflicting names).
-   - Grouped into **Serves** (Serve + Flat, Slice, Kick, Underarm), **Groundstrokes** (Forehand, Backhand + One-handed, Two-handed, Backhand slice), **Returns** (Forehand return, Backhand return), **Net play** (Volley, Overhead smash + Forehand volley, Backhand volley, Half-volley, Swinging volley), **Specialty shots** (Approach shot, Drop shot, Lob + Passing shot, Tweener), and **Other / Not sure**.
-   - Common choices are immediately visible; extra variations stay collapsed per group until opened.
-   - Includes `"Serve and forehand have guided review. You can mark and replay the other shots."` Selecting Serve or Forehand from the homepage switches to guided review; selecting any other shot switches to Rally with that label ready to mark. Selecting any shot inside Rally saves it as **one** shot (e.g., `Backhand slice`) and keeps you in the rally.
-3. **Mixed-Shot Rally Timeline & Filtered Replay (`src/analysis/rallyTimeline.ts`, `src/components/RallyReviewScreen.tsx`):**
-   - **Fast marking:** Tapping **Mark shot** pauses immediately and locks the exact timestamp tapped. Quick one-tap choices (**Serve, Forehand, Backhand, Volley, Overhead, More**, plus **Cancel**) appear cleanly **below** the video (verified never covering the video on desktop or `375px` phone). If the video was playing when tapped, saving a label resumes playback right away.
-   - **Chronological ordering & edits:** Supports unlimited shots (no 4-swing cap), always sorts in chronological video order even when scrubbing backward to add an earlier shot, guards against accidental double taps (`<= 0.35s`) by offering to update the existing mark instead of trapping the player, and supports changing labels, moving a mark to the current time, and deleting mistakes.
-   - **Short bounded replay & dynamic filters:** Tapping any row replays `[max(0, t - 1s), min(duration, t + 1s)]` inside the existing `<video>` element (clamped cleanly near `0s` and end of clip), highlights the active row, and provides **Normal playback**. Once more than one shot type is marked, compact filters appear based **only** on marked shots (e.g., `All 5`, `Forehand 2`, `Serve 1`, `Backhand slice 1`, `Volley 1`) with **Watch N in order** plus reliable **Prev / Next** shot stepping (so mobile autoplay limits never strand playback).
-   - **Clean replacement:** Replacing the rally video clears all previous marks and releases the prior object URL so old marks never carry over. Existing Serve and Forehand sessions stay completely separate and intact.
+1. **Shortest Route from Rally to Guided Forehand Comparison (`src/analysis/rallyForehandBridge.ts`, `src/components/RallyReviewScreen.tsx`, `src/App.tsx`):**
+   - **Canonical eligibility:** Only standard **Forehand** groundstrokes (`shotId === 'forehand'`) qualify; `forehand_volley`, `forehand_return`, `lob`, and `approach_shot` are never silently pulled into groundstroke comparison.
+   - **Progressive discovery without clutter:**
+     - `0` forehands: clean Rally player & **Mark shot** focus.
+     - `1` forehand: quiet inline hint (`"Mark one more forehand to compare."`), no disabled button or popup.
+     - `2` forehands: one lime **`Compare forehands · 0:05 & 0:14`** button (with `<= 0.35s` same-swing protection explaining briefly instead of comparing a swing to itself).
+     - `3+` forehands (no 4-swing cap — works across 3, 8, or more forehands): chronological picker inside **My shots** showing timestamps, optional real video stills captured from the player’s own recording (never fabricated placeholders), and 1-tap `1st` / `2nd` swaps that prune immediately if a shot is deleted or relabeled.
+   - **Bookmark-first guided 2-step review (`ForehandReviewScreen.tsx`, `ForehandCompareScreen.tsx`):**
+     - Rally taps are treated as **bookmarks, never confirmed contact frames** (`provisional: true`, `thumbnailDataUrl: null`, `frameId: null`). Forehand 1 opens paused near its mark inside a clamped `[t - 1.5s, t + 1.5s]` window with `"We opened near your mark (0:05). Choose the clearest frame."`, real decoded frame stepping, `Between these frames`, and `Can’t see contact`.
+     - After confirming Forehand 1, one clear **`Review second forehand`** button carries over recording-level settings (`dominantHand`, `isMirrored`, `recordingSpeed`) onto Forehand 2 **without** silently assuming hitting direction.
+     - After confirming Forehand 2, one clear **`Compare both forehands`** button opens `ForehandCompareScreen` (Hold/Flip, Side-by-side, `Before` / `At my mark` / `After`, `Hide guides`, `My reference`, behind-baseline non-error message `"You can compare these swings visually, but this angle doesn’t show how far in front you met the ball."`, and 1 grounded practice question).
+   - **Effortless, isolated return to Rally:** Temporary comparison state lives strictly in `rallyCompareSession` (never overwriting standalone Forehand or Serve sessions, never revoking Rally’s `objectUrl`). Tapping **`Back to rally`** from Step 1, Step 2, or Compare restores the exact Rally video paused at its saved timestamp with all marks, labels, active filter, and selected pair intact. Replacing the Rally video clears stale marks and comparison state cleanly.
+   - **Bonus quick ergonomics:** Rally’s inline `Mark shot` bar includes a 1-tap `Last: [Shot]` pill clearly labeled as the player’s last choice (never a prediction).
+2. **Homepage Entry, Organized Shot Library & Filtered Rally Replay (`StartScreen.tsx`, `AllShotsPanel.tsx`, `rallyTimeline.ts`):**
+   - **Serve · Forehand · Rally** selector plus **All shots** library directly beneath it, shared identically with Rally’s **More** button.
+   - Unlimited chronological rally shot marking, inline edits, double-tap protection (`<= 0.35s`), dynamic filters based only on marked shots, bounded `[t - 1s, t + 1s]` replay, and Prev/Next shot stepping.
+3. **Rollback-Safe Non-Force Deployment (`scripts/deploy-gh-pages-preview.mjs`):**
+   - Clones existing `origin/gh-pages`, replaces tracked files with the freshly audited `dist/` + `.nojekyll`, creates a normal child commit preserving prior `gh-pages` deployments for rollback, and pushes without `--force`.
 
-### What Still Requires Manual Input & What Was Skipped
-- **Manual marking:** Marking when you swing and picking the shot label is 100% manual (`"Moments you chose"` — never claimed as automatic ball contact or shot recognition).
-- **Automatic swing suggestions (`Find possible swings`): SKIPPED intentionally.** The repository has **0** genuine rally recordings in `tests/fixtures/` to validate automatic pose-based swing proposals on real points. Per product discipline, no unvalidated automatic suggestion button, fake loading screen, or guessed labels were added to the UI.
-- **Not built in this draft:** No multi-player tracking, scorekeeping, video export/rendering, accounts, cloud uploads, or new public `gh-pages` deployment.
+### What Still Requires Manual Input & Future Automatic Detection Note
+- **Manual marking & contact confirmation:** Marking rally shots and choosing exact contact frames remain 100% manual (`"Moments you chose"` — never claimed as automatic ball contact or shot recognition).
+- **Automatic swing suggestions:** Intentionally skipped until validated on real points. To test future automatic swing detection honestly, we need a few steady 15–30 second 60 fps real-court rally recordings (with a full-body side or diagonal view showing multiple distinct groundstrokes and pauses between points) that we have explicit permission to use for local validation.
 
-### Verification (Local Production Build + Automated Suite)
+### Verification (Automated Suite + Production Build + Live Public Website QA)
 - **`npm run lint`:** `0` warnings, `0` errors
-- **`npm run test:run`:** **25 test files, `163 / 163` passed** (including `tests/rallyTimeline.test.ts` and `tests/rallyFlow.test.tsx`)
+- **`npm run test:run`:** **26 test files, `170 / 170` passed** (including `tests/rallyForehandBridge.test.ts` and expanded `tests/rallyFlow.test.tsx`)
 - **`npm run build`:** Passed (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`)
-- **Local Playwright Browser QA (`http://localhost:4173/` at `1280×860` & `375×812`):** Tested the full Rally flow using a local `25s` synthetic test clip (software/controls QA only — **not** tennis recognition proof): verified `menuBelowVideo: true`, `0 px` horizontal overflow, 6 shots marked out of order → chronological sort → edit label via `More…` → delete mistake → filter to `Forehand 2` → bounded replay (`4.21s`, `10.20s`) → restore `All 5` → replace video (`0` carried marks) → Serve & Forehand entry regressions passed with `0` console/page errors.
+- **Browser QA (Desktop `1280×860` & Phone `375×812`):** Verified the full flow (`Rally → mark 5 mixed shots → 1-FH hint → 2-FH Compare forehands → Step 1 bookmark → Step 2 without assumed direction → Compare → Back to rally preserving marks, Forehand filter & paused state → 3rd forehand earlier & nonconsecutive selection with real video stills → cancel halfway → replace video`) using synthetic `25s` and `60fps` engineering clips (software/controls QA only — **not** real tennis recognition proof) with `0` page errors, `0` app console errors, `0` failed requests, and `0 px` horizontal overflow.
+- **Physical phone test (iOS Safari / Android Chrome):** **NOT TESTED** in the sandbox — verified in headless Chromium at simulated `375×812` mobile viewport; ready for you to test directly on your own phone via the live link above.
 
 ### One Simple Test With Your Own Phone Recording
-1. Run `npm run build && npm run preview` on your computer (or open the local preview URL on your phone on the same Wi-Fi with `npm run preview -- --host`), switch to **Rally**, and tap **Open a rally video** with one 15–30 second point clip.
-2. Press **Play**, tap **Mark shot** as you hit at least 4–5 shots (including 2 forehands and 1 other shot), tap **Forehand 2** in the filter bar, and tap **Watch 2 Forehand in order** (or **Prev / Next**) to jump straight between just your forehands.
+1. Open [`https://rnadav0425-tech.github.io/replay360/`](https://rnadav0425-tech.github.io/replay360/) on your phone, tap **Rally** → **Open a rally video**, and choose one point recording.
+2. **Open Rally → mark two forehands → Compare forehands → Back to rally.**
 
 ---
 

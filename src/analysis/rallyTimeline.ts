@@ -69,6 +69,7 @@ export function addRallyMark(
     id?: string;
     createdAtMs?: number;
     allowNearDuplicate?: boolean;
+    thumbnailDataUrl?: string | null;
   },
 ): {
   marks: RallyShotMark[];
@@ -92,6 +93,7 @@ export function addRallyMark(
     shotLabel: def.label,
     category: def.category,
     createdAtMs,
+    thumbnailDataUrl: params.thumbnailDataUrl ?? null,
   };
 
   return {

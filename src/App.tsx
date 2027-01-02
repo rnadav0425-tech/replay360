@@ -71,8 +71,17 @@ import type {
   TrimWindow,
   VideoMetadata,
 } from './types/analysis';
+import {
+  carryRecordingSettingsToSecondForehand,
+  createRallyForehandCompareSession,
+} from './analysis/rallyForehandBridge';
 import type { ForehandSwingAttempt, ShotType } from './types/forehand';
-import type { RallySession, RallyShotMark, TennisShotDefinition } from './types/rally';
+import type {
+  RallyForehandCompareSession,
+  RallySession,
+  RallyShotMark,
+  TennisShotDefinition,
+} from './types/rally';
 
 const DEFAULT_CONTEXT: AthleteContext = {
   dominantHand: 'right',
@@ -198,6 +207,8 @@ export function App({
 
   // Independent mixed-shot Rally session (never forces Forehand's 4-swing cap or Serve analysis)
   const [rallySession, setRallySession] = useState<RallySession | null>(null);
+  const [rallyCompareSession, setRallyCompareSession] =
+    useState<RallyForehandCompareSession | null>(null);
   const [rallyPreferredShotId, setRallyPreferredShotId] = useState<string | null>(null);
   const rallyOwnedUrlRef = useRef<string | null>(null);
   const rallyLoadSeqRef = useRef(0);
@@ -348,6 +359,7 @@ export function App({
       releaseVideoObjectUrl(rallyOwnedUrlRef.current);
       rallyOwnedUrlRef.current = null;
       setRallySession(null);
+      setRallyCompareSession(null);
       setRallyPreferredShotId(null);
       setSessionDemoPreview(null);
       setVideo(null);
@@ -1587,6 +1599,9 @@ export function App({
       if (nextScreen === 'review') {
         setActiveReviewSlotIndex(null);
       }
+      if (nextScreen === 'rally_review') {
+        setRallyCompareSession(null);
+      }
       setForehandPickerOpen(false);
       if (nextScreen === 'forehand_review' && forehandReference && !activeForehandId) {
         setActiveForehandId(forehandReference.id);
@@ -1614,7 +1629,11 @@ export function App({
   // Keep browser tab title honest across Serve, Forehand, and Rally workflows
   useEffect(() => {
     if (screen === 'rally_review') {
-      document.title = 'Replay 360 — Rally Review';
+      document.title = rallyCompareSession
+        ? rallyCompareSession.step === 'compare'
+          ? 'Replay 360 — Rally Forehand Compare'
+          : 'Replay 360 — Rally Forehand Review'
+        : 'Replay 360 — Rally Review';
     } else if (screen === 'forehand_review') {
       document.title = forehandPickerOpen
         ? 'Replay 360 — Pick Forehand Swing'
@@ -1633,7 +1652,7 @@ export function App({
             ? 'Replay 360 — Forehand Video Review'
             : 'Replay 360 — Tennis Video Review';
     }
-  }, [screen, shotType, forehandPickerOpen]);
+  }, [screen, shotType, forehandPickerOpen, rallyCompareSession]);
 
   const handleChangeShotType = useCallback(
     (nextShot: ShotType) => {
@@ -1898,6 +1917,8 @@ export function App({
   const handleSelectRallyFile = useCallback(
     async (file: File) => {
       const seq = ++rallyLoadSeqRef.current;
+      // Clear any active temporary Rally comparison immediately so stale async work never leaks onto the new recording
+      setRallyCompareSession(null);
       setUploadError(null);
       setIsLoadingVideo(true);
 
@@ -1917,8 +1938,13 @@ export function App({
           video: { ...meta, displayLabel: 'Rally' },
           marks: [],
           preferredShotId: rallyPreferredShotId,
+          lastShotId: null,
+          activeFilterId: 'all',
+          savedTimeSec: 0,
+          selectedForehandIds: [],
         };
         setShotType('rally');
+        setRallyCompareSession(null);
         setRallySession(freshSession);
         setScreen('rally_review');
       } catch (err) {
@@ -1939,7 +1965,123 @@ export function App({
   );
 
   const handleUpdateRallyMarks = useCallback((nextMarks: RallyShotMark[]) => {
+    setRallyCompareSession(null);
     setRallySession((prev) => (prev ? { ...prev, marks: nextMarks } : prev));
+  }, []);
+
+  const handleUpdateRallySessionState = useCallback(
+    (
+      patch: Partial<
+        Pick<RallySession, 'activeFilterId' | 'savedTimeSec' | 'selectedForehandIds' | 'lastShotId'>
+      >,
+    ) => {
+      setRallySession((prev) => (prev ? { ...prev, ...patch } : prev));
+    },
+    [],
+  );
+
+  const handleStartRallyForehandCompare = useCallback(
+    (
+      markA: RallyShotMark,
+      markB: RallyShotMark,
+      snapshot: {
+        savedTimeSec: number;
+        activeFilterId: string;
+        selectedForehandIds: string[];
+      },
+    ) => {
+      if (!rallySession) return;
+      const updatedSession: RallySession = {
+        ...rallySession,
+        savedTimeSec: snapshot.savedTimeSec,
+        activeFilterId: snapshot.activeFilterId,
+        selectedForehandIds: snapshot.selectedForehandIds,
+      };
+      const compareSession = createRallyForehandCompareSession({
+        session: updatedSession,
+        markA,
+        markB,
+        dominantHand: athleteContext.dominantHand,
+      });
+      if (!compareSession) return;
+      setRallySession(updatedSession);
+      setRallyCompareSession(compareSession);
+    },
+    [rallySession, athleteContext.dominantHand],
+  );
+
+  const handleUpdateRallyCompareSwing = useCallback((updated: ForehandSwingAttempt) => {
+    setRallyCompareSession((prev) => {
+      if (!prev) return prev;
+      const isConfirmed =
+        updated.provisional === false ||
+        Boolean(
+          updated.contactMark.thumbnailDataUrl ||
+            updated.contactMark.frameId ||
+            updated.contactMark.kind === 'cannot_see',
+        );
+      if (updated.id === prev.swing1.id) {
+        return {
+          ...prev,
+          swing1: updated,
+          swing2: updated.isMyReference ? { ...prev.swing2, isMyReference: false } : prev.swing2,
+          swing1Confirmed: prev.swing1Confirmed || isConfirmed,
+        };
+      }
+      if (updated.id === prev.swing2.id) {
+        return {
+          ...prev,
+          swing1: updated.isMyReference ? { ...prev.swing1, isMyReference: false } : prev.swing1,
+          swing2: updated,
+          swing2Confirmed: prev.swing2Confirmed || isConfirmed,
+        };
+      }
+      return prev;
+    });
+  }, []);
+
+  const handleAdvanceRallyCompareFromFirst = useCallback(() => {
+    setRallyCompareSession((prev) => {
+      if (!prev) return prev;
+      if (prev.swing2Confirmed) {
+        return { ...prev, step: 'compare' };
+      }
+      return {
+        ...prev,
+        step: 'review_second',
+        swing2: carryRecordingSettingsToSecondForehand(prev.swing1, prev.swing2),
+      };
+    });
+  }, []);
+
+  const handleOpenRallyCompareView = useCallback(() => {
+    setRallyCompareSession((prev) => (prev ? { ...prev, step: 'compare' } : prev));
+  }, []);
+
+  const handleSelectRallyCompareReference = useCallback((swingId: string) => {
+    setRallyCompareSession((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        swing1: { ...prev.swing1, isMyReference: prev.swing1.id === swingId },
+        swing2: { ...prev.swing2, isMyReference: prev.swing2.id === swingId },
+      };
+    });
+  }, []);
+
+  const handleEditRallyCompareSwing = useCallback((swingId: string) => {
+    setRallyCompareSession((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        step: swingId === prev.swing1.id ? 'review_first' : 'review_second',
+      };
+    });
+  }, []);
+
+  const handleBackToRally = useCallback(() => {
+    // Never revoke rallySession.video.objectUrl — Rally owns the recording!
+    setRallyCompareSession(null);
   }, []);
 
   const handleSelectLibraryShot = useCallback(
@@ -2495,16 +2637,90 @@ export function App({
             </main>
           }
         >
-          <RallyReviewScreen
-            key={rallySession.id}
-            session={rallySession}
-            onUpdateMarks={handleUpdateRallyMarks}
-            onReplaceVideo={(file) => void handleSelectRallyFile(file)}
-            onBackToStart={() => {
-              setShotType('rally');
-              setScreen('start');
-            }}
-          />
+          {rallyCompareSession && rallyCompareSession.rallySessionId === rallySession.id ? (
+            rallyCompareSession.step === 'compare' ? (
+              (() => {
+                const swingA = rallyCompareSession.swing2.isMyReference
+                  ? rallyCompareSession.swing2
+                  : rallyCompareSession.swing1;
+                const swingB =
+                  swingA.id === rallyCompareSession.swing1.id
+                    ? rallyCompareSession.swing2
+                    : rallyCompareSession.swing1;
+                return (
+                  <ForehandCompareScreen
+                    key={`rally-cmp-${swingA.id}-${swingB.id}`}
+                    swingA={swingA}
+                    swingB={swingB}
+                    allSwings={[swingA, swingB]}
+                    onUpdateSwing={handleUpdateRallyCompareSwing}
+                    onUpdateSwingA={handleUpdateRallyCompareSwing}
+                    onUpdateSwingB={handleUpdateRallyCompareSwing}
+                    onSelectReference={handleSelectRallyCompareReference}
+                    onEditSwing={handleEditRallyCompareSwing}
+                    onEditSwingA={() => handleEditRallyCompareSwing(swingA.id)}
+                    onEditSwingB={() => handleEditRallyCompareSwing(swingB.id)}
+                    onReplaceSwingBFromFile={() => {}}
+                    onNewVideo={handleBackToRally}
+                    rallyCompareReturn={{
+                      onBackToRally: handleBackToRally,
+                    }}
+                  />
+                );
+              })()
+            ) : (
+              (() => {
+                const isFirst = rallyCompareSession.step === 'review_first';
+                const activeSwing = isFirst
+                  ? rallyCompareSession.swing1
+                  : rallyCompareSession.swing2;
+                const otherSwing = isFirst
+                  ? rallyCompareSession.swing2
+                  : rallyCompareSession.swing1;
+                const bookmarkSec = isFirst
+                  ? rallyCompareSession.markATimeSec
+                  : rallyCompareSession.markBTimeSec;
+                return (
+                  <ForehandReviewScreen
+                    key={activeSwing.id}
+                    swing={activeSwing}
+                    hasSecondSwing={true}
+                    isMarkingSecondSwing={!isFirst}
+                    onUpdateSwing={handleUpdateRallyCompareSwing}
+                    onCompareAnotherFromFile={() => {}}
+                    onCompareAnotherFromSameVideo={() => {}}
+                    onOpenCompare={handleOpenRallyCompareView}
+                    onNewVideo={handleBackToRally}
+                    rallyCompareContext={{
+                      step: rallyCompareSession.step,
+                      bookmarkTimeSec: bookmarkSec,
+                      otherForehandLabel: otherSwing.label,
+                      otherForehandConfirmed: isFirst
+                        ? rallyCompareSession.swing2Confirmed
+                        : rallyCompareSession.swing1Confirmed,
+                      onPrimaryContinue: isFirst
+                        ? handleAdvanceRallyCompareFromFirst
+                        : handleOpenRallyCompareView,
+                      onBackToRally: handleBackToRally,
+                    }}
+                  />
+                );
+              })()
+            )
+          ) : (
+            <RallyReviewScreen
+              key={rallySession.id}
+              session={rallySession}
+              onUpdateMarks={handleUpdateRallyMarks}
+              onUpdateSessionState={handleUpdateRallySessionState}
+              onStartForehandCompare={handleStartRallyForehandCompare}
+              onReplaceVideo={(file) => void handleSelectRallyFile(file)}
+              onBackToStart={() => {
+                setShotType('rally');
+                setScreen('start');
+              }}
+            />
+          )}
         </Suspense>
       )}
 

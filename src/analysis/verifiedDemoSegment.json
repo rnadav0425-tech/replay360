@@ -1,0 +1,9 @@
+{
+  "lessonId": "zverev-first-serve-guided-demo",
+  "athleteName": "Alexander Zverev",
+  "serveType": "first_serve",
+  "lessonQuestion": "What moves first: the tossing hand reaching its highest point or the knees starting to straighten?",
+  "segmentsBySource": {},
+  "verifiedSegment": null,
+  "notes": "Store separately verified first-serve lessons keyed by stable sourceKey (including assetId, revision, and deliveryId). Each complete guided lesson requires two distinct verified checkpoints (tossing_hand and knees). Never copy test timestamps or transfer timestamps across sources."
+}

@@ -2,6 +2,26 @@
 
 All notable changes to Replay 360 will be documented in this file.
 
+## [0.15.0-m2.8] — Milestone: Visible-Order Practice Set, Freeze at the Same Moment, Set 1 → Set 2 Practice Loop & Pooled Pose Reuse
+
+### Commit 1 (`889f1a3`) — Visible Movement Order vs. Real-World Timing & Per-Source Speed Confirmation
+- **Separated Visible Order from Real-World Seconds (`src/analysis/consistencyAnalyzer.ts`, `src/visualization/practiceRecap.ts`, `tests/visibleOrderVsTiming.test.ts`):** Calculated `visibleOrderServes` independently from confirmed-normal-speed `usableIntervals`, replacing ambiguous `"0 of 3 usable"` with `"Order visible in X of Y"` (and optional `"Timing available for X of Y"`). Added honest collective headlines for 3 unknown-speed serves, mixed normal/unknown sets, missing joints, too-close-to-call serves, and non-forward clips.
+- **Instant Per-Source Speed Confirmation (`src/App.tsx`, `src/components/ConsistencyScreen.tsx`, `src/components/ReviewScreen.tsx`):** Added one-tap `Confirm Normal speed` scoped strictly to matching recording windows without re-running pose tracking or altering unrelated clips.
+- **Strict Evidence-Only Coaching (`src/coaching/evidenceInterpreter.ts`):** Removed unrelated balance/power/contact filler and gated `"while your knees were still bending"` strictly on surrounding-frame knee-angle evidence (`detectKneesStillBendingAtTossPeak`).
+
+### Commit 2 (`4416909`) — Freeze at the Same Moment, Tight Homepage & Compare Return State
+- **Freeze at the Same Moment (`src/visualization/freezeCheckpointMarker.ts`, `src/components/ConsistencyScreen.tsx`, `tests/freezeCheckpointMarker.test.ts`):** Added checkpoint switcher (`Hand highest` / `Knees start to straighten`) with contextual cues, restrained verified-landmark rings (`visibility >= 0.5`, never invented for unverified manual marks), `Hide marks` toggle, and single-decoder inline `Replay moment` / `Freeze frame` slow-motion looping (`0.35×`, `±0.35s`, `visibilitychange` auto-pause).
+- **Tight Homepage & Compare State Preservation (`src/components/StartScreen.tsx`, `src/components/ReviewScreen.tsx`, `src/App.tsx`):** Added 3-step practice flow strip and `"What will I see after I record?"` heading with zero dead desktop space; preserved exact serve, playhead frame, focus, and return screen across `CompareScreen`.
+
+### Commit 3 (`393fb58`) — Set 1 → Set 2 Follow-Up Practice Loop
+- **Closed Practice Loop (`src/analysis/practiceSetComparison.ts`, `src/App.tsx`, `src/components/ConsistencyScreen.tsx`, `tests/practiceSetComparison.test.ts`):** Added `"Test this on my next 3 serves"` with ephemeral-session warning, cancel-safe Set 1 restoration, cross-set duplicate rejection, non-graded `"First set: ... Next set: ..."` summary, `Compare First Set vs Next Set`, and `View First Set`.
+
+### Commit 4 (`ebc6d95`) & Commit 5 (`5f4002b`) — Pooled Pose Reuse, Privacy Transparency, `overrideRace` Fix & Mobile Review Order
+- **Real Performance Gain (`src/analysis/pipeline.ts`, `src/video/frameExtractor.ts`, `src/types/analysis.ts`):** Reused pooled `PoseLandmarker` across serves (reducing cold 3-serve batch from `25.87s` → `21.35s` [`-17.5%`] and warm single serve from `9.33s` → `7.02s` [`-24.8%`]), added single-decoder thumbnail batching and per-stage `stageTimingsMs`, and eliminated inter-serve `close()` telemetry flushes (`0` external requests during a 4-serve session under 60s).
+- **Privacy Reconciliation & Stability (`src/privacy/privacyGuard.ts`, `tests/overrideRace.test.tsx`, `src/styles/theme.css`, `src/components/ConsistencyScreen.tsx`):** Transparently documented MediaPipe's 60s/close-time `odml.pa.googleapis.com` SDK ping (verified identical analysis when blocked), fixed intermittent `overrideRace` parallel timeout via `beforeAll` lazy pre-warm, fixed mobile `ReviewScreen` flex order (`#main-finding-card` directly above video), lifted `Set 1 vs Set 2 Check` to the top of `ConsistencyScreen`, and filtered excluded-serve warnings to non-visible-order serves (`139 / 139` tests passing, `0` lint warnings, verified live on `https://rnadav0425-tech.github.io/replay360/`).
+
+---
+
 ## [0.14.0-m2.7] — Milestone: One Continuous Recording → 3-Serve Coaching Session, Unified Coaching Hierarchy & Aspect-Preserving Practice Recap
 
 ### Commit 1 (`150649f`) — Coaching Evidence Hierarchy, Async Override Race Guard & Zverev Lesson Consistency

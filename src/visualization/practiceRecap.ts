@@ -4,7 +4,9 @@ import {
 } from '../coaching/evidenceInterpreter';
 import type { ConsistencyReport } from '../analysis/consistencyAnalyzer';
 import type { PracticeSetComparisonSummary } from '../analysis/practiceSetComparison';
+import type { ForehandPracticeSetSummary } from '../analysis/forehandPracticeSet';
 import type { PracticeServeSlot, ServeResultTag, ServeTimingAnalysis } from '../types/analysis';
+import type { ForehandSwingAttempt } from '../types/forehand';
 
 export interface RecapImageAsset {
   label: string;
@@ -251,6 +253,75 @@ export function buildPracticeSetRecapText(input: PracticeSetRecapInput): Practic
     provenanceLine: badgeSummary,
     caveatLine,
     nextCheck,
+    serveLines,
+    plainTextSummary: plainLines.join('\n'),
+  };
+}
+
+export interface ForehandRecapInput {
+  summary: ForehandPracticeSetSummary;
+  includeImages: boolean;
+}
+
+/**
+ * Builds the privacy-safe text model for a Forehand practice recap (no filenames or uploads).
+ * Explicitly distinguishes player-marked contact frames & ball points from pose-model hip guides.
+ */
+export function buildForehandRecapText(input: ForehandRecapInput): PracticeRecapTextModel {
+  const { summary } = input;
+  const ref = summary.reference;
+
+  const formatSwingLine = (
+    swing: ForehandSwingAttempt,
+    roleNote: string,
+  ): string => {
+    const markDesc =
+      swing.contactMark.kind === 'cannot_see'
+        ? 'contact not visible'
+        : swing.contactMark.kind === 'between_frames'
+          ? `marked between ${swing.contactMark.timestampSec.toFixed(2)}s–${(swing.contactMark.intervalEndSec ?? swing.contactMark.timestampSec).toFixed(2)}s`
+          : `marked at ${swing.contactMark.timestampSec.toFixed(2)}s`;
+    const ballDesc = swing.contactMark.ballPoint ? ', ball point marked by you' : '';
+    const hipDesc = swing.poseSnapshot.available ? ', hip guide (pose model)' : ', no hip guide';
+    const tagDesc =
+      swing.resultTag && swing.resultTag !== 'not_sure'
+        ? ` · Result: ${swing.resultTag} (player-entered)`
+        : '';
+    return `${swing.label} (${roleNote}): ${markDesc}${ballDesc}${hipDesc}${tagDesc}`;
+  };
+
+  const serveLines = [
+    formatSwingLine(ref, 'My reference'),
+    ...summary.followUps.map((f) => formatSwingLine(f.swing, f.shortTag)),
+  ];
+
+  const provenanceLine =
+    'Contact frames & ball points: Marked by you · Vertical hip guides: On-device pose model (2D camera view only)';
+  const anyUnconfirmedSpeed = [ref, ...summary.followUps.map((f) => f.swing)].some(
+    (s) => s.recordingSpeed !== 'normal',
+  );
+  const caveatLine = anyUnconfirmedSpeed
+    ? 'Original recording speed was not confirmed on every clip; comparisons reflect visual frame alignment in this camera view.'
+    : '2D side-view frame comparison only (no 3D ball speed, spin, or racket-path tracking).';
+
+  const plainLines = [
+    `Replay 360 — Forehand Practice Recap (${summary.distinctFollowUpCount} follow-up${summary.distinctFollowUpCount === 1 ? '' : 's'} vs ${ref.label})`,
+    `Takeaway: ${summary.headline}`,
+    summary.detail,
+    ...serveLines,
+    `Provenance: ${provenanceLine}`,
+    `Next check: ${summary.nextPracticeQuestion}`,
+    `Note: ${caveatLine}`,
+  ];
+
+  return {
+    title: 'Forehand Practice Recap',
+    subtitle: 'Created locally on your device · No video or filename included',
+    findingHeadline: summary.headline,
+    findingDetail: summary.detail,
+    provenanceLine,
+    caveatLine,
+    nextCheck: summary.nextPracticeQuestion,
     serveLines,
     plainTextSummary: plainLines.join('\n'),
   };

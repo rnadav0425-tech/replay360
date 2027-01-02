@@ -25,6 +25,10 @@ import {
   formatServeResultTag,
   type ExcludedServeNote,
 } from '../analysis/consistencyAnalyzer';
+import {
+  comparePracticeSets,
+  type BaselinePracticeSet,
+} from '../analysis/practiceSetComparison';
 import { getRecordingSpeed, isRealTimeTimingAllowed } from '../analysis/recordingSpeedPolicy';
 import {
   mapNormPointIntoContainedBox,
@@ -43,6 +47,8 @@ import type {
 
 interface ConsistencyScreenProps {
   slots: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null];
+  /** Optional saved First Set baseline when reviewing a follow-up Next Set in the same private session */
+  baselineSet?: BaselinePracticeSet | null;
   /** Allows picking another serve window from Serve 1's video (same longer practice clip) */
   canReuseServe1Video: boolean;
   onAddSlotFromFile: (slotIndex: 0 | 1 | 2, file: File) => void;
@@ -51,6 +57,9 @@ interface ConsistencyScreenProps {
   onUpdateResultTag: (slotIndex: 0 | 1 | 2, tag: ServeResultTag | null) => void;
   onCompareSlots: (slotIndexA: 0 | 1 | 2, slotIndexB: 0 | 1 | 2) => void;
   onConfirmSourceSpeed?: (sourceFingerprint: string, nextSpeed: RecordingSpeedScale) => void;
+  onStartNextSetFromFile?: (file: File) => void;
+  onCompareBaselineVsNext?: (baselineSlot: PracticeServeSlot, nextSlot: PracticeServeSlot) => void;
+  onRestoreBaselineSet?: () => void;
   onBackToReview: () => void;
 }
 
@@ -103,6 +112,7 @@ function buildShortActionableSlotMessage(
 
 export function ConsistencyScreen({
   slots,
+  baselineSet = null,
   canReuseServe1Video,
   onAddSlotFromFile,
   onAddSlotFromExistingVideo,
@@ -110,9 +120,17 @@ export function ConsistencyScreen({
   onUpdateResultTag,
   onCompareSlots,
   onConfirmSourceSpeed,
+  onStartNextSetFromFile,
+  onCompareBaselineVsNext,
+  onRestoreBaselineSet,
   onBackToReview,
 }: ConsistencyScreenProps) {
   const report = useMemo(() => analyzeConsistencySet(slots), [slots]);
+  const followUpComparison = useMemo(
+    () => (baselineSet ? comparePracticeSets(baselineSet, slots) : null),
+    [baselineSet, slots],
+  );
+  const nextSetFileInputRef = useRef<HTMLInputElement | null>(null);
   const [thumbPhase, setThumbPhase] = useState<ComparisonSyncAnchor>('toss_peak');
   const [timelineAnchor, setTimelineAnchor] = useState<ComparisonSyncAnchor>('toss_peak');
   const [mobileActiveSlot, setMobileActiveSlot] = useState<0 | 1 | 2>(0);
@@ -1117,14 +1135,102 @@ export function ConsistencyScreen({
         </section>
       )}
 
-      {/* Evidence-grounded Next check card */}
+      {/* Evidence-grounded Next check card + real "Test this on my next 3 serves" loop */}
       <section id="consistency-next-check" className="panel consistency-next-check-card">
-        <span className="section-label" style={{ margin: 0 }}>
-          Next check
-        </span>
+        <div className="finding-card-top">
+          <span className="section-label" style={{ margin: 0 }}>
+            Next practice check
+          </span>
+          {baselineSet && onRestoreBaselineSet && (
+            <button
+              id="btn-restore-first-set"
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={onRestoreBaselineSet}
+            >
+              View First Set
+            </button>
+          )}
+        </div>
+
+        {followUpComparison && (
+          <div id="practice-followup-card" className="practice-followup-box">
+            <span className="section-label" style={{ margin: 0, color: 'var(--accent-lime)' }}>
+              Set 1 vs Set 2 Check (this private session)
+            </span>
+            <strong id="practice-followup-headline" style={{ fontSize: 15, color: 'var(--text-primary)' }}>
+              {followUpComparison.combinedHeadline}
+            </strong>
+            {followUpComparison.timingNote && (
+              <p className="finding-sub" style={{ margin: 0, fontSize: 12.5 }}>
+                {followUpComparison.timingNote}
+              </p>
+            )}
+            {followUpComparison.crossSetDuplicates.length > 0 && (
+              <div className="alert-box alert-box-warn" role="alert" style={{ padding: '8px 10px', fontSize: 12 }}>
+                <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                <span>
+                  {followUpComparison.crossSetDuplicates.map((d) => d.reason).join(' ')}
+                </span>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              {followUpComparison.representativePair && onCompareBaselineVsNext && (
+                <button
+                  id="btn-compare-set1-vs-set2"
+                  type="button"
+                  className="btn btn-sm btn-secondary-lime"
+                  onClick={() =>
+                    onCompareBaselineVsNext(
+                      followUpComparison.representativePair!.baselineSlot,
+                      followUpComparison.representativePair!.nextSlot,
+                    )
+                  }
+                >
+                  <Columns2 size={13} />
+                  <span>Compare First Set vs Next Set</span>
+                </button>
+              )}
+            </div>
+            <p className="finding-sub" style={{ margin: 0, fontSize: 11.5 }}>
+              {followUpComparison.caveatLine}
+            </p>
+          </div>
+        )}
+
         <p className="finding-sub" style={{ margin: 0 }}>
           {report.nextCheckSuggestion}
         </p>
+
+        {onStartNextSetFromFile && report.totalFilledCount >= 1 && (
+          <div className="next-set-action-row">
+            <button
+              id="btn-start-next-set"
+              type="button"
+              className="btn btn-primary"
+              onClick={() => nextSetFileInputRef.current?.click()}
+            >
+              <Upload size={15} />
+              <span>Test this on my next 3 serves</span>
+            </button>
+            <span className="finding-sub" style={{ margin: 0, fontSize: 11.5 }}>
+              Keeps this set as your baseline in this private session. Refreshing or tapping Clear
+              session discards it—use Save set recap first if you want a local copy.
+            </span>
+            <input
+              ref={nextSetFileInputRef}
+              id="input-next-set-file"
+              type="file"
+              accept="video/*,.mp4,.mov,.webm,.m4v"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) onStartNextSetFromFile(file);
+              }}
+            />
+          </div>
+        )}
       </section>
 
       {/* Secondary expandable details view: measured intervals, median, range, and caveat */}

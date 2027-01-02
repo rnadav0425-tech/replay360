@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { analyzeConsistencySet } from '../src/analysis/consistencyAnalyzer';
+import { comparePracticeSets } from '../src/analysis/practiceSetComparison';
+import { analyzeServeTiming, type RawPoseObservation } from '../src/analysis/serveTimingDetector';
+import type {
+  PoseLandmark,
+  PracticeServeSlot,
+  RecordingSpeedScale,
+  VideoMetadata,
+} from '../src/types/analysis';
+
+function makeSlot(
+  slotIndex: 0 | 1 | 2,
+  id: string,
+  tossSec: number,
+  kneeSec: number,
+  recordingSpeed: RecordingSpeedScale = 'unknown',
+  options: { hideKnees?: boolean; fp?: string; startSec?: number; endSec?: number } = {},
+): PracticeServeSlot {
+  const obs: RawPoseObservation[] = [];
+  for (let i = 0; i < 75; i += 1) {
+    const t = i / 30;
+    const lms: PoseLandmark[] = Array.from({ length: 33 }, () => ({
+      x: 0.5,
+      y: 0.5,
+      z: 0,
+      visibility: 0.95,
+    }));
+    lms[11] = { x: 0.48, y: 0.35, z: 0, visibility: 0.98 };
+    lms[12] = { x: 0.52, y: 0.35, z: 0, visibility: 0.98 };
+    lms[23] = { x: 0.48, y: 0.55, z: 0, visibility: options.hideKnees ? 0 : 0.98 };
+    lms[24] = { x: 0.52, y: 0.55, z: 0, visibility: options.hideKnees ? 0 : 0.98 };
+    const lift = 0.24 * Math.exp(-((t - tossSec) ** 2) / (2 * 0.22 * 0.22));
+    lms[15] = { x: 0.43, y: 0.46 - lift, z: 0, visibility: 0.97 };
+    const bend = Math.exp(-((t - kneeSec) ** 2) / (2 * 0.22 * 0.22));
+    const vis = options.hideKnees ? 0 : 0.97;
+    lms[25] = { x: 0.48 + 0.14 * bend, y: 0.72, z: 0, visibility: vis };
+    lms[26] = { x: 0.52 + 0.14 * bend, y: 0.72, z: 0, visibility: vis };
+    lms[27] = { x: 0.48, y: 0.9, z: 0, visibility: vis };
+    lms[28] = { x: 0.52, y: 0.9, z: 0, visibility: vis };
+    obs.push({ timestampSec: t, landmarks: lms });
+  }
+  const startSec = options.startSec ?? 0;
+  const endSec = options.endSec ?? 2.5;
+  const analysis = analyzeServeTiming({
+    observations: obs,
+    dominantHand: 'right',
+    aspectRatio: 16 / 9,
+    trimWindow: { startSec, endSec },
+    delegateUsed: 'TEST',
+    modelName: 'Test Model',
+  });
+  analysis.recordingSpeed = recordingSpeed;
+
+  const video: VideoMetadata = {
+    fileName: `${id}.mp4`,
+    fileSizeBytes: 300_000,
+    mimeType: 'video/mp4',
+    durationSec: 6.0,
+    width: 1280,
+    height: 720,
+    aspectRatio: 16 / 9,
+    orientation: 'landscape',
+    objectUrl: `blob:test-${id}`,
+    sourceFingerprint: options.fp ?? `fp-${id}`,
+  };
+
+  return {
+    slotIndex,
+    label: `Serve ${slotIndex + 1}`,
+    video,
+    trimWindow: { startSec, endSec },
+    dominantHand: 'right',
+    recordingSpeed,
+    resultTag: null,
+    analysis,
+  };
+}
+
+describe('Priority 4 — Set 1 vs Set 2 Practice Loop Comparison', () => {
+  it('summarizes First set vs Next set honestly (including unclear attempts) without grading or claiming improvement', () => {
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 's1-1', 1.0, 1.28, 'unknown'),
+      makeSlot(1, 's1-2', 1.0, 1.32, 'unknown'),
+      makeSlot(2, 's1-3', 1.0, 1.30, 'unknown', { hideKnees: true }),
+    ];
+    const set2: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 's2-1', 1.0, 1.26, 'unknown'),
+      makeSlot(1, 's2-2', 1.0, 1.31, 'unknown'),
+      makeSlot(2, 's2-3', 1.0, 1.35, 'unknown'),
+    ];
+
+    const summary = comparePracticeSets(
+      { slots: set1, report: analyzeConsistencySet(set1), capturedAtIso: '2027-01-02T00:00:00Z' },
+      set2,
+    );
+
+    expect(summary.combinedHeadline).toBe(
+      'First set: hand first in 2 of 3, 1 unclear. Next set: hand first in 3 of 3.',
+    );
+    expect(summary.crossSetDuplicates).toHaveLength(0);
+    expect(summary.representativePair).not.toBeNull();
+    expect(summary.caveatLine).toMatch(/not a permanent change or a technique grade/i);
+    expect(summary.combinedHeadline).not.toMatch(/improved|better|%/i);
+  });
+
+  it('prevents a reused delivery from Set 1 from masquerading as a new attempt in Set 2', () => {
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 's1-shared', 1.0, 1.28, 'normal', { fp: 'fp-continuous', startSec: 0, endSec: 2.5 }),
+      makeSlot(1, 's1-b', 1.0, 1.32, 'normal', { fp: 'fp-other-1' }),
+      null,
+    ];
+    const set2: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      // Exact same delivery reused from Set 1!
+      makeSlot(0, 's2-reused', 1.0, 1.28, 'normal', { fp: 'fp-continuous', startSec: 0.05, endSec: 2.45 }),
+      // Genuinely new recording
+      makeSlot(1, 's2-new', 1.0, 1.35, 'normal', { fp: 'fp-new-2' }),
+      null,
+    ];
+
+    const summary = comparePracticeSets(
+      { slots: set1, report: analyzeConsistencySet(set1), capturedAtIso: '2027-01-02T00:00:00Z' },
+      set2,
+    );
+
+    expect(summary.crossSetDuplicates).toHaveLength(1);
+    expect(summary.crossSetDuplicates[0].nextLabel).toBe('Serve 1');
+    expect(summary.crossSetDuplicates[0].baselineLabel).toBe('First set Serve 1');
+    expect(summary.nextSetLine).toBe('Next set: hand first in 1 of 1.');
+  });
+});

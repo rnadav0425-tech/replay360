@@ -6,7 +6,10 @@ import type {
   TimestampPrecision,
   VideoMetadata,
 } from '../types/analysis';
-import { formatServeResultTag } from '../analysis/consistencyAnalyzer';
+import {
+  detectKneesStillBendingAtTossPeak,
+  formatServeResultTag,
+} from '../analysis/consistencyAnalyzer';
 import {
   describeSingleNonNormalReason,
   getRecordingSpeed,
@@ -511,11 +514,15 @@ export function buildServeCoachingGuidance(
   }
 
   // 4. Both checkpoints visible and order is clearly distinguishable — apply recording-speed rule
+  const kneesStillBending = detectKneesStillBendingAtTossPeak(analysis);
+
   if (!ev.realTimeAllowed) {
     const visualObs =
       analysis.timing.category === 'leg_after_toss_peak'
-        ? 'In this clip, your tossing hand reached its highest point before your knees began straightening. Tap either frame below or press Show me to watch the transition.'
-        : 'In this clip, your knees began straightening before your tossing hand reached its highest point. Tap either frame below or press Show me to watch the transition.';
+        ? kneesStillBending
+          ? 'In this clip, your tossing hand reached the top while your knees were still bending. Tap Show me or either frame below to verify.'
+          : 'In this clip, your tossing hand reached its highest point before your knees began straightening. Tap Show me or either frame below to verify.'
+        : 'In this clip, your knees began straightening before your tossing hand reached its highest point. Tap Show me or either frame below to verify.';
 
     return {
       kind: 'supported',
@@ -525,18 +532,13 @@ export function buildServeCoachingGuidance(
       manualCorrectionNote: ev.manualCorrectionNote,
       speedCaveat: ev.speedCaveat,
       athleteReportedNote,
-      showMeTarget: { mode: 'replay_both', label: 'Show me' },
-      experimentLabel: 'What to try (optional practice experiment)',
-      exerciseTitle:
-        ev.recordingSpeed === 'unknown'
-          ? 'Confirm normal speed or film 3 normal-speed serves'
-          : 'Record 3 normal-speed serves from this same side angle',
+      showMeTarget: { mode: 'replay_both', label: 'Watch the same moment' },
+      experimentLabel: 'Practice experiment',
+      exerciseTitle: 'Check whether this starting order repeats',
       exerciseSteps:
-        ev.recordingSpeed === 'unknown'
-          ? 'If this clip was recorded at normal phone speed, tap Adjust clip and pick Normal speed to unlock exact seconds—or keep reviewing visually.'
-          : 'Use your phone’s normal-speed camera (30 or 60 fps) so Replay 360 can measure real-world timing across three serves.',
+        'Keep your usual serve motion. Record three serves from this same side angle to see whether the same movement order repeats—and confirm Normal speed if you want to compare the time gaps.',
       nextRecordingCheck:
-        'Use Check two more serves to see whether this visual sequence repeats.',
+        'One serve cannot tell you whether this order repeats. Use Check two more serves from this same side angle.',
     };
   }
 
@@ -557,31 +559,35 @@ export function buildServeCoachingGuidance(
       observation: `In this single serve, your knees began straightening at ${legTime}—about ${absSec}s before your tossing hand reached its highest point at ${tossTime}${minKneeText}. Neither order is automatically right or wrong.`,
       manualCorrectionNote: ev.manualCorrectionNote,
       athleteReportedNote,
-      showMeTarget: { mode: 'replay_both', label: 'Show me' },
-      experimentLabel: 'What to try (optional practice experiment)',
-      exerciseTitle: 'Notice how your toss lift and leg drive feel together',
+      showMeTarget: { mode: 'replay_both', label: 'Watch the same moment' },
+      experimentLabel: 'Practice experiment',
+      exerciseTitle: 'Check whether your knees start first every time',
       exerciseSteps:
-        'Hit three relaxed serves at your natural rhythm and pay attention to whether starting leg drive while the tossing arm is still lifting feels balanced or rushed—you can also test pausing your knees slightly longer on one rep to compare the feel.',
+        'Keep your usual serve motion. Use the same starting rhythm for three attempts from this side angle, then check whether your knees keep straightening before your tossing hand peaks or whether the order shifts.',
       nextRecordingCheck:
-        'One recording does not establish a habit. Use Check two more serves from this same side angle to see whether this order repeats.',
+        'One recording does not establish a pattern. Use Check two more serves from this same side angle to see whether this order repeats.',
     };
   }
 
-  // leg_after_toss_peak — neutral, zero unvalidated ms cutoffs or ideal-order assumptions
+  // leg_after_toss_peak — grounded strictly in observed tossing-hand / knee order (no unrelated balance/power claims)
+  const afterObservation = kneesStillBending
+    ? `In this single serve, your tossing hand reached the top at ${tossTime} while your knees were still bending, and visible knee straightening began about ${absSec}s later at ${legTime}${minKneeText}. Neither order is automatically ideal.`
+    : `In this single serve, your tossing hand reached its highest point at ${tossTime} and visible knee straightening began about ${absSec}s later at ${legTime}${minKneeText}. Neither order is automatically ideal.`;
+
   return {
     kind: 'supported',
     kicker: 'What should I look at on my next serve?',
     evidenceLayerTitle: ev.evidenceLayerTitle,
-    observation: `In this single serve, your tossing hand reached its highest point at ${tossTime} and visible knee straightening began about ${absSec}s later at ${legTime}${minKneeText}. Neither order is automatically ideal.`,
+    observation: afterObservation,
     manualCorrectionNote: ev.manualCorrectionNote,
     athleteReportedNote,
-    showMeTarget: { mode: 'replay_both', label: 'Show me' },
-    experimentLabel: 'What to try (optional practice experiment)',
-    exerciseTitle: 'Check balance from toss lift into leg drive',
+    showMeTarget: { mode: 'replay_both', label: 'Watch the same moment' },
+    experimentLabel: 'Practice experiment',
+    exerciseTitle: 'Check whether this starting order repeats',
     exerciseSteps:
-      'Hit three relaxed serves paying attention to how your knee bend transitions into upward leg drive after your tossing hand reaches its peak—notice whether the motion feels smooth and repeatable.',
+      'Keep your usual serve motion. Use the same starting rhythm for three attempts from this side angle, then check whether your tossing hand keeps peaking before your knees straighten and whether the time gap stays steady.',
     nextRecordingCheck:
-      'One serve cannot tell you how consistent your timing is. Use Check two more serves from this same side angle to see whether this timing repeats.',
+      'One serve cannot tell you whether this timing repeats. Use Check two more serves from this same side angle to test a 3-serve set.',
   };
 }
 

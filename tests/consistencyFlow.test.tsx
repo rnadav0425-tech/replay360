@@ -603,7 +603,7 @@ describe('App — Check my consistency workflow, cancellation, manual edit recom
     fireEvent.click(document.getElementById('btn-run-analysis')!);
     await waitFor(() => expect(document.getElementById('consistency-excluded-notes')).toBeInTheDocument());
     expect(document.getElementById('consistency-excluded-notes')!.textContent).toMatch(/Serve 3/i);
-    expect(document.getElementById('consistency-usable-badge')!.textContent).toMatch(/2 of 3 usable/i);
+    expect(document.getElementById('consistency-usable-badge')!.textContent).toMatch(/Order visible in 2 of 3/i);
 
     // 4. Inspect Serve 3 & manually mark missing knee straightening -> consistency immediately recomputes with 3 usable serves!
     fireEvent.click(document.getElementById('btn-inspect-slot-3')!);

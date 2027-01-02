@@ -256,7 +256,7 @@ describe('Practice Recap — Aspect Preservation, Measured Wrapping, Privacy & F
 
     const report = analyzeConsistencySet(slots);
     const setRecap = buildPracticeSetRecapText({ slots, report, includeImages: false });
-    expect(setRecap.title).toMatch(/2 of 2 usable/i);
+    expect(setRecap.title).toMatch(/Order visible in 2 of 2/i);
     expect(setRecap.serveLines).toHaveLength(2);
     expect(setRecap.plainTextSummary).not.toContain('private-1.mp4');
   });

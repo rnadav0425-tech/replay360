@@ -29,6 +29,7 @@ import {
 import type {
   ComparisonSyncAnchor,
   PracticeServeSlot,
+  RecordingSpeedScale,
   ServeResultTag,
 } from '../types/analysis';
 
@@ -41,6 +42,7 @@ interface ConsistencyScreenProps {
   onInspectSlot: (slotIndex: 0 | 1 | 2) => void;
   onUpdateResultTag: (slotIndex: 0 | 1 | 2, tag: ServeResultTag | null) => void;
   onCompareSlots: (slotIndexA: 0 | 1 | 2, slotIndexB: 0 | 1 | 2) => void;
+  onConfirmSourceSpeed?: (sourceFingerprint: string, nextSpeed: RecordingSpeedScale) => void;
   onBackToReview: () => void;
 }
 
@@ -70,7 +72,14 @@ function buildShortActionableSlotMessage(
     return `Overlaps ${excluded.duplicateOfLabel ?? 'another slot'} — preview or re-trim`;
   }
   if (excluded.reasonKind === 'non_normal_speed') {
-    return 'Replay only — real-time timing withheld';
+    // Serves with verified visible order show their order verdict directly instead of an error message
+    return excluded.hasVisibleOrder ? null : 'Replay only — real-time timing withheld';
+  }
+  if (excluded.reasonKind === 'no_person') {
+    return 'No clear player detected — refilm from side view';
+  }
+  if (excluded.reasonKind === 'non_forward_sequence') {
+    return 'Skipped or non-continuous frames — retry or replace';
   }
   if (excluded.missingLeg && !excluded.missingToss) {
     return 'Knees out of frame — replace this serve';
@@ -92,6 +101,7 @@ export function ConsistencyScreen({
   onInspectSlot,
   onUpdateResultTag,
   onCompareSlots,
+  onConfirmSourceSpeed,
   onBackToReview,
 }: ConsistencyScreenProps) {
   const report = useMemo(() => analyzeConsistencySet(slots), [slots]);
@@ -256,12 +266,17 @@ export function ConsistencyScreen({
               <Layers size={12} style={{ marginRight: 5, verticalAlign: '-1px' }} />
               Does my serve start the same way each time? ({report.totalFilledCount} of 3)
             </span>
-            {report.totalFilledCount >= 2 && (
+            {report.totalFilledCount >= 1 && (
               <span
                 id="consistency-usable-badge"
-                className={`badge ${report.usableIntervals.length < report.totalFilledCount ? 'badge-warn' : 'badge-ok'}`}
+                className={`badge ${report.orderVisibleCount < report.totalFilledCount ? 'badge-warn' : 'badge-ok'}`}
               >
-                {report.usableIntervals.length} of {report.totalFilledCount} usable
+                {report.orderBadgeLabel}
+              </span>
+            )}
+            {report.timingBadgeLabel && (
+              <span id="consistency-timing-badge" className="badge">
+                {report.timingBadgeLabel}
               </span>
             )}
           </div>
@@ -292,7 +307,7 @@ export function ConsistencyScreen({
               }
             >
               <Columns2 size={15} />
-              <span>Compare the difference</span>
+              <span>{report.recommendedComparePair.ctaLabel}</span>
             </button>
           ) : null}
           {validPair &&
@@ -330,6 +345,44 @@ export function ConsistencyScreen({
           </button>
         </div>
       </div>
+
+      {/* Explicit per-source original speed confirmation (applies only to that recording without re-running pose tracking) */}
+      {report.unknownSpeedSources.length > 0 && onConfirmSourceSpeed && (
+        <section
+          id="consistency-confirm-speed-bar"
+          className="consistency-speed-confirm-bar panel"
+          aria-label="Confirm original recording speed"
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <strong style={{ fontSize: 13 }}>Want to compare the time gaps too?</strong>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              Original recording speed is currently Not sure. Confirming Normal speed updates only
+              that recording immediately without re-analyzing your video.
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {report.unknownSpeedSources.map((src, idx) => {
+              const scopeText =
+                src.slotLabels.length === 1
+                  ? src.slotLabels[0]
+                  : src.slotLabels.length === 2
+                    ? `${src.slotLabels[0]} & ${src.slotLabels[1]}`
+                    : `${src.slotLabels[0]}–${src.slotLabels[src.slotLabels.length - 1]}`;
+              return (
+                <button
+                  key={src.sourceFingerprint}
+                  id={`btn-confirm-source-normal-${idx + 1}`}
+                  type="button"
+                  className="btn btn-sm btn-secondary-lime"
+                  onClick={() => onConfirmSourceSpeed(src.sourceFingerprint, 'normal')}
+                >
+                  Confirm Normal speed ({scopeText})
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {setRecapOpen && (
         <section
@@ -556,6 +609,7 @@ export function ConsistencyScreen({
           const isManual =
             slot.analysis.timing.provenance === 'manually_marked' ||
             slot.analysis.timing.provenance === 'mixed';
+          const visibleOrder = report.visibleOrderServes.find((v) => v.slotIndex === idx);
           const excludedNote = report.excludedServes.find((e) => e.slotIndex === idx);
           const actionableShort = buildShortActionableSlotMessage(slot, excludedNote);
 
@@ -565,10 +619,10 @@ export function ConsistencyScreen({
               : slot.analysis.legExtensionOnset;
           const thumb = phaseEvent.thumbnailDataUrl ?? null;
           const phaseLabel =
-            thumbPhase === 'toss_peak' ? 'Tossing hand highest' : 'Knees start to straighten';
+            thumbPhase === 'toss_peak' ? 'Hand highest' : 'Knees start to straighten';
           const usable =
             normalSpeed &&
-            !excludedNote &&
+            Boolean(visibleOrder) &&
             slot.analysis.timing.available &&
             slot.analysis.timing.deltaMs !== null;
           const localRes = Math.max(
@@ -601,12 +655,16 @@ export function ConsistencyScreen({
                   <span>{slot.label}</span>
                 </button>
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                  {!normalSpeed && <span className="badge badge-warn">Replay only</span>}
+                  {!normalSpeed && (
+                    <span className="badge">
+                      {visibleOrder ? 'Order only' : 'Replay only'}
+                    </span>
+                  )}
                   {excludedNote?.reasonKind === 'duplicate_serve' && (
                     <span className="badge badge-warn">Duplicate</span>
                   )}
                   {isManual && <span className="badge badge-lime">Manually marked</span>}
-                  {normalSpeed && excludedNote?.reasonKind === 'missing_moments' && (
+                  {excludedNote?.reasonKind === 'missing_moments' && (
                     <span className="badge badge-warn">Missing moment</span>
                   )}
                 </div>
@@ -662,6 +720,19 @@ export function ConsistencyScreen({
                         : slot.analysis.timing.deltaMs < -localRes
                           ? 'knees before tossing hand'
                           : 'too close to separate'}
+                    </span>
+                  </>
+                ) : visibleOrder ? (
+                  <>
+                    <strong style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>
+                      {visibleOrder.orderClass === 'knees_after_toss'
+                        ? 'Hand peaked first'
+                        : visibleOrder.orderClass === 'knees_before_toss'
+                          ? 'Knees straightened first'
+                          : 'Too close to tell'}
+                    </strong>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {speed === 'slow_motion' ? 'slow motion · order only' : 'speed not confirmed'}
                     </span>
                   </>
                 ) : (

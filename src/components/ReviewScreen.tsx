@@ -64,6 +64,8 @@ interface ReviewScreenProps {
   onChangeResultTag?: (tag: ServeResultTag | null) => void;
   /** Opens the 3-serve "Check my consistency" workflow starting with this serve as Serve 1 */
   onOpenConsistency?: () => void;
+  /** Explicitly confirms normal original speed for this recording source without re-running pose tracking */
+  onConfirmNormalSpeed?: () => void;
   /** Optional badge label when inspecting a serve inside an active consistency set (e.g. "Serve 2") */
   activeServeLabel?: string;
   /** Optional learning question carried over from the guided demo */
@@ -103,6 +105,7 @@ export function ReviewScreen({
   resultTag = null,
   onChangeResultTag,
   onOpenConsistency,
+  onConfirmNormalSpeed,
   activeServeLabel,
   carryoverQuestion = null,
   initialFocusCheckpoint = null,
@@ -907,17 +910,31 @@ export function ReviewScreen({
                   )}
 
                   {coachingGuidance.speedCaveat && (
-                    <p
-                      id="coaching-speed-caveat"
-                      style={{
-                        margin: 0,
-                        fontSize: 12,
-                        color: 'var(--status-warn)',
-                        lineHeight: 1.45,
-                      }}
-                    >
-                      {coachingGuidance.speedCaveat}
-                    </p>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <p
+                        id="coaching-speed-caveat"
+                        style={{
+                          margin: 0,
+                          fontSize: 12,
+                          color: 'var(--status-warn)',
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        {coachingGuidance.speedCaveat}
+                      </p>
+                      {effectiveSpeed === 'unknown' && onConfirmNormalSpeed && (
+                        <div>
+                          <button
+                            id="btn-review-confirm-normal-speed"
+                            type="button"
+                            className="btn btn-sm btn-secondary-lime"
+                            onClick={onConfirmNormalSpeed}
+                          >
+                            Confirm Normal speed (no re-analysis)
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {coachingGuidance.athleteReportedNote && (

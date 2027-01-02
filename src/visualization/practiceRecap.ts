@@ -162,38 +162,54 @@ export function buildSingleServeRecapText(input: SingleServeRecapInput): Practic
 export function buildPracticeSetRecapText(input: PracticeSetRecapInput): PracticeRecapTextModel {
   const { report, slots } = input;
   const filled = slots.filter((s): s is PracticeServeSlot => s !== null);
-  const usableCount = report.usableIntervals.length;
 
   const serveLines = filled.map((slot) => {
-    const usable = report.usableIntervals.find((u) => u.slotIndex === slot.slotIndex);
+    const visible = report.visibleOrderServes.find((v) => v.slotIndex === slot.slotIndex);
     const excluded = report.excludedServes.find((e) => e.slotIndex === slot.slotIndex);
-    const tagStr = slot.resultTag && slot.resultTag !== 'not_sure' ? ` · Marked ${slot.resultTag}` : '';
-    if (usable) {
+    const tagStr =
+      slot.resultTag && slot.resultTag !== 'not_sure'
+        ? ` · Marked ${slot.resultTag} (player-entered)`
+        : '';
+    if (visible) {
       const orderStr =
-        usable.orderClass === 'knees_after_toss'
+        visible.orderClass === 'knees_after_toss'
           ? 'hand first'
-          : usable.orderClass === 'knees_before_toss'
+          : visible.orderClass === 'knees_before_toss'
             ? 'knees first'
             : 'too close to separate';
-      return `${slot.label}: Usable (${orderStr}${usable.isManual ? ', includes your mark' : ''})${tagStr}`;
-    }
-    if (excluded?.reasonKind === 'non_normal_speed') {
-      return `${slot.label}: Visual replay only (recording speed not normal)${tagStr}`;
+      const speedSuffix = !visible.isTimingEligible
+        ? visible.recordingSpeed === 'slow_motion'
+          ? ', order only (slow motion)'
+          : ', order only (speed not confirmed)'
+        : '';
+      const manualSuffix = visible.isManual ? ', includes your mark' : '';
+      return `${slot.label}: ${orderStr}${manualSuffix}${speedSuffix}${tagStr}`;
     }
     if (excluded?.reasonKind === 'duplicate_serve' || excluded?.reasonKind === 'possible_duplicate') {
       return `${slot.label}: Excluded duplicate of ${excluded.duplicateOfLabel ?? 'another serve'}`;
     }
+    if (excluded?.reasonKind === 'no_person') {
+      return `${slot.label}: No player body detected${tagStr}`;
+    }
+    if (excluded?.reasonKind === 'non_forward_sequence') {
+      return `${slot.label}: Skipped or non-continuous frames${tagStr}`;
+    }
+    if (excluded?.missingLeg && !excluded.missingToss) {
+      return `${slot.label}: Knees not clearly visible${tagStr}`;
+    }
+    if (excluded?.missingToss && !excluded.missingLeg) {
+      return `${slot.label}: Tossing hand not clearly visible${tagStr}`;
+    }
     return `${slot.label}: Not verified (missing body checkpoint)${tagStr}`;
   });
 
-  const nextCheck = report.orderSwitched
-    ? 'Record another short 3-serve set from this same side view to check whether the order change repeats.'
-    : report.usableIntervals.length < 2
-      ? 'Film 2–3 distinct normal-speed serves from the side with shoes and raised tossing hand in view.'
-      : 'Film another short set from this same side view or pick one serve feel cue to test next.';
+  const badgeParts = [report.orderBadgeLabel];
+  if (report.timingBadgeLabel) badgeParts.push(report.timingBadgeLabel);
+  const badgeSummary = badgeParts.join(' · ');
+  const nextCheck = report.nextCheckSuggestion;
 
   const plainLines = [
-    `Replay 360 — Practice Set Recap (${usableCount} of ${filled.length} usable)`,
+    `Replay 360 — Practice Set Recap (${badgeSummary})`,
     `Answer: ${report.summaryHeadline}`,
     report.summarySentence,
     ...serveLines,
@@ -202,11 +218,11 @@ export function buildPracticeSetRecapText(input: PracticeSetRecapInput): Practic
   ];
 
   return {
-    title: `Practice Set Recap (${usableCount} of ${filled.length} usable)`,
+    title: `Practice Set Recap (${report.orderBadgeLabel})`,
     subtitle: 'Created locally on your device · No video or filename included',
     findingHeadline: report.summaryHeadline,
     findingDetail: report.summarySentence,
-    provenanceLine: `${usableCount} of ${filled.length} distinct serves usable for normal-speed timing.`,
+    provenanceLine: badgeSummary,
     caveatLine: report.caveatLine,
     nextCheck,
     serveLines,

@@ -256,6 +256,6 @@ describe('One-Recording, Three-Serve Selection Flow', () => {
     expect(pipelineCalls.every((c) => c.dominantHand === 'left' && c.recordingSpeed === 'normal')).toBe(
       true,
     );
-    expect(document.getElementById('consistency-usable-badge')!.textContent).toMatch(/3 of 3 usable/i);
+    expect(document.getElementById('consistency-usable-badge')!.textContent).toMatch(/Order visible in 3 of 3/i);
   });
 });

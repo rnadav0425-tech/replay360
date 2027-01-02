@@ -711,7 +711,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     const cardText = document.getElementById('coaching-guidance-card')!.textContent!;
     expect(cardText).toMatch(/What should I look at on my next serve/i);
     expect(document.getElementById('coaching-evidence-layer')!.textContent).toMatch(/What the camera saw/i);
-    expect(cardText).toMatch(/What to try \(optional practice experiment\)/i);
+    expect(cardText).toMatch(/Practice experiment/i);
     expect(cardText).toMatch(/Check two more serves/i);
     expect(cardText).not.toMatch(/0\.08s/i);
     expect(cardText).not.toMatch(/380\s*ms/i);
@@ -724,7 +724,7 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
     expect(document.getElementById('checkbox-recap-images')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Close/i }));
 
-    const showMeBtn = screen.getByRole('button', { name: /^Show me$/i });
+    const showMeBtn = screen.getByRole('button', { name: /Watch the same moment|Show me/i });
     fireEvent.click(showMeBtn);
     const reviewVideo = document.getElementById('review-video') as HTMLVideoElement;
     expect(reviewVideo.playbackRate).toBe(0.25);

@@ -1050,6 +1050,39 @@ export function App({
     [],
   );
 
+  /**
+   * Explicitly confirms the original recording speed for ONE recording source (matching
+   * sourceFingerprint across all windows cut from that recording) without re-running
+   * MediaPipe pose detection or changing unrelated videos.
+   */
+  const handleConfirmSourceRecordingSpeed = useCallback(
+    (sourceFingerprint: string, nextSpeed: RecordingSpeedScale) => {
+      setPracticeSlots((prev) =>
+        prev.map((slot) => {
+          if (!slot) return null;
+          if (getEffectiveSourceFingerprint(slot.video) !== sourceFingerprint) return slot;
+          return {
+            ...slot,
+            recordingSpeed: nextSpeed,
+            analysis: { ...slot.analysis, recordingSpeed: nextSpeed },
+          };
+        }) as [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null],
+      );
+      if (video && getEffectiveSourceFingerprint(video) === sourceFingerprint) {
+        setAthleteContext((prev) => ({ ...prev, recordingSpeed: nextSpeed }));
+        setAnalysis((prev) => (prev ? { ...prev, recordingSpeed: nextSpeed } : prev));
+      }
+      setComparisonTarget((prev) => {
+        if (!prev || getEffectiveSourceFingerprint(prev.video) !== sourceFingerprint) return prev;
+        return {
+          ...prev,
+          analysis: { ...prev.analysis, recordingSpeed: nextSpeed },
+        };
+      });
+    },
+    [video],
+  );
+
   const clearPendingConsistencySlot = useCallback(() => {
     consistencyRunIdRef.current += 1;
     consistencyAbortRef.current?.abort();
@@ -1539,6 +1572,12 @@ export function App({
             handleUpdateResultTag(targetIdx, tag);
           }}
           onOpenConsistency={handleOpenConsistency}
+          onConfirmNormalSpeed={() =>
+            handleConfirmSourceRecordingSpeed(
+              getEffectiveSourceFingerprint(displayedReviewVideo),
+              'normal',
+            )
+          }
           activeServeLabel={activeReviewSlot ? activeReviewSlot.label : undefined}
           carryoverQuestion={lessonHandoff?.question ?? null}
           initialFocusCheckpoint={lessonHandoff?.focusCheckpoint ?? null}
@@ -1597,6 +1636,7 @@ export function App({
             onInspectSlot={handleInspectConsistencySlot}
             onUpdateResultTag={handleUpdateResultTag}
             onCompareSlots={handleCompareConsistencySlots}
+            onConfirmSourceSpeed={handleConfirmSourceRecordingSpeed}
             onBackToReview={() => {
               setActiveReviewSlotIndex(null);
               setScreen('review');

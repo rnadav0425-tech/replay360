@@ -4680,3 +4680,14 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+.consistency-speed-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-left: 3px solid var(--accent-lime);
+}
+

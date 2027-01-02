@@ -22,6 +22,12 @@ const CompareScreen = lazy(() =>
 const ConsistencyScreen = lazy(() =>
   import('./components/ConsistencyScreen').then((m) => ({ default: m.ConsistencyScreen })),
 );
+const ForehandReviewScreen = lazy(() =>
+  import('./components/ForehandReviewScreen').then((m) => ({ default: m.ForehandReviewScreen })),
+);
+const ForehandCompareScreen = lazy(() =>
+  import('./components/ForehandCompareScreen').then((m) => ({ default: m.ForehandCompareScreen })),
+);
 const LocalReferenceViewer = lazy(() =>
   import('./components/LocalReferenceViewer').then((m) => ({ default: m.LocalReferenceViewer })),
 );
@@ -55,6 +61,7 @@ import type {
   TrimWindow,
   VideoMetadata,
 } from './types/analysis';
+import type { ForehandSwingAttempt, ShotType } from './types/forehand';
 
 const DEFAULT_CONTEXT: AthleteContext = {
   dominantHand: 'right',
@@ -165,9 +172,17 @@ export function App({
     return {
       slots: firstSetSlots,
       report: analyzeConsistencySet(firstSetSlots),
-      capturedAtIso: baselineCapturedAtIso || new Date().toISOString(),
+      capturedAtIso: baselineCapturedAtIso,
     };
   }, [firstSetSlots, nextSetSlots, baselineCapturedAtIso]);
+
+  // Explicit shot type at entry ('serve' default) + independent Forehand Review session
+  const [shotType, setShotType] = useState<ShotType>('serve');
+  const [forehandSwingA, setForehandSwingA] = useState<ForehandSwingAttempt | null>(null);
+  const [forehandSwingB, setForehandSwingB] = useState<ForehandSwingAttempt | null>(null);
+  const [activeForehandLabel, setActiveForehandLabel] = useState<'A' | 'B'>('A');
+  const forehandOwnedUrlsRef = useRef<Set<string>>(new Set());
+  const forehandLoadSeqRef = useRef(0);
   const [activeReviewSlotIndex, setActiveReviewSlotIndex] = useState<0 | 1 | 2 | null>(null);
   const [compareReturnScreen, setCompareReturnScreen] = useState<'review' | 'consistency'>('review');
   const [restoredReviewState, setRestoredReviewState] = useState<{
@@ -279,6 +294,12 @@ export function App({
       tempDemoObjectUrlRef.current = null;
       consistencyOwnedUrlsRef.current.forEach((url) => releaseVideoObjectUrl(url));
       consistencyOwnedUrlsRef.current.clear();
+      forehandLoadSeqRef.current += 1;
+      forehandOwnedUrlsRef.current.forEach((url) => releaseVideoObjectUrl(url));
+      forehandOwnedUrlsRef.current.clear();
+      setForehandSwingA(null);
+      setForehandSwingB(null);
+      setActiveForehandLabel('A');
       setSessionDemoPreview(null);
       setVideo(null);
       setTrimWindow({ startSec: 0, endSec: 0 });
@@ -416,7 +437,7 @@ export function App({
         }
       }
     },
-    [primaryResultTag],
+    [primaryResultTag, setPracticeSlots],
   );
 
   const handleSelectFile = useCallback(async (file: File) => {
@@ -956,7 +977,7 @@ export function App({
         }
       }
     },
-    [video, athleteContext.dominantHand, athleteContext.recordingSpeed, executeAnalysis],
+    [video, athleteContext.dominantHand, athleteContext.recordingSpeed, executeAnalysis, setPracticeSlots],
   );
 
   const handleCancelAnalysis = useCallback(() => {
@@ -1091,7 +1112,7 @@ export function App({
         return updated === prev.analysis ? prev : { ...prev, analysis: updated };
       });
     },
-    [video, analysis, activeReviewSlotIndex, practiceSlots],
+    [video, analysis, activeReviewSlotIndex, practiceSlots, setPracticeSlots],
   );
 
   // ==================== 3-SERVE "CHECK MY CONSISTENCY" WORKFLOW ====================
@@ -1114,7 +1135,7 @@ export function App({
     }
     setActiveReviewSlotIndex(null);
     setScreen('consistency');
-  }, [video, analysis, trimWindow, athleteContext, primaryResultTag]);
+  }, [video, analysis, trimWindow, athleteContext, primaryResultTag, setPracticeSlots]);
 
   const handleUpdateResultTag = useCallback(
     (slotIndex: 0 | 1 | 2, tag: ServeResultTag | null) => {
@@ -1133,7 +1154,7 @@ export function App({
         return next;
       });
     },
-    [],
+    [setPracticeSlots],
   );
 
   /**
@@ -1166,7 +1187,7 @@ export function App({
         };
       });
     },
-    [video],
+    [video, setPracticeSlots],
   );
 
   const clearPendingConsistencySlot = useCallback(() => {
@@ -1350,7 +1371,7 @@ export function App({
         setIsAnalyzingConsistencySlot(false);
       }
     }
-  }, [pendingConsistencySlot, practiceSlots]);
+  }, [pendingConsistencySlot, practiceSlots, setPracticeSlots]);
 
   const handleCancelConsistencySlotAnalysis = useCallback(() => {
     consistencyRunIdRef.current += 1;
@@ -1507,12 +1528,17 @@ export function App({
       if (nextScreen === 'review' && !analysis) return;
       if (nextScreen === 'consistency' && !practiceSlots.some(Boolean)) return;
       if (nextScreen === 'compare' && (!analysis || !video || !comparisonTarget)) return;
+      if (nextScreen === 'forehand_review' && !forehandSwingA) return;
+      if (nextScreen === 'forehand_compare' && (!forehandSwingA || !forehandSwingB)) return;
       if (nextScreen === 'setup' && !video) {
         setScreen('start');
         return;
       }
       if (nextScreen === 'review') {
         setActiveReviewSlotIndex(null);
+      }
+      if (nextScreen === 'forehand_review') {
+        setActiveForehandLabel('A');
       }
       setScreen(nextScreen);
     },
@@ -1522,6 +1548,8 @@ export function App({
       video,
       practiceSlots,
       comparisonTarget,
+      forehandSwingA,
+      forehandSwingB,
       isAnalyzing,
       isPreparingComparison,
       clearPendingServeB,
@@ -1529,11 +1557,167 @@ export function App({
     ],
   );
 
+  const handleChangeShotType = useCallback(
+    (nextShot: ShotType) => {
+      if (isAnalyzing) {
+        activeRunIdRef.current += 1;
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        setIsAnalyzing(false);
+        setProgress(null);
+      }
+      setUploadError(null);
+      setShotType(nextShot);
+    },
+    [isAnalyzing],
+  );
+
+  const handleSelectForehandFile = useCallback(
+    async (file: File, targetLabel: 'A' | 'B' = 'A') => {
+      const seq = ++forehandLoadSeqRef.current;
+      setUploadError(null);
+      setIsLoadingVideo(true);
+
+      try {
+        const meta = await loadLocalVideoMetadata(file);
+        if (forehandLoadSeqRef.current !== seq) {
+          releaseVideoObjectUrl(meta.objectUrl);
+          return;
+        }
+        forehandOwnedUrlsRef.current.add(meta.objectUrl);
+        const startSec = 0;
+        const endSec = Math.max(0.2, meta.durationSec);
+        const midSec = Number(((startSec + endSec) / 2).toFixed(3));
+        const newSwing: ForehandSwingAttempt = {
+          id: `fh-${targetLabel}-${Date.now()}-${seq}`,
+          shotType: 'forehand',
+          label: targetLabel,
+          video: { ...meta, displayLabel: `Forehand ${targetLabel}` },
+          trimWindow: { startSec, endSec },
+          dominantHand:
+            targetLabel === 'B' && forehandSwingA
+              ? forehandSwingA.dominantHand
+              : athleteContext.dominantHand,
+          hittingDirection:
+            targetLabel === 'B' && forehandSwingA
+              ? forehandSwingA.hittingDirection
+              : 'left_to_right',
+          directionConfirmed: targetLabel === 'B' && forehandSwingA ? forehandSwingA.directionConfirmed : false,
+          isMirrored: targetLabel === 'B' && forehandSwingA ? forehandSwingA.isMirrored : false,
+          recordingSpeed: 'unknown',
+          contactMark: {
+            kind: 'single_frame',
+            timestampSec: midSec,
+            intervalEndSec: null,
+            isApproximate: false,
+            provenance: 'user_marked',
+            ballPoint: null,
+            thumbnailDataUrl: null,
+          },
+          poseSnapshot: {
+            available: false,
+            status: 'skipped_manual_only',
+            poseTimestampSec: null,
+            timeDeltaFromMarkMs: null,
+            hipMidpointNormX: null,
+            hipMidpointNormY: null,
+            torsoHeightNorm: null,
+            hipVisibility: 0,
+            hittingWristBefore: null,
+            hittingWristAtMark: null,
+            hittingWristAfter: null,
+            reasonIfUnavailable: 'Mark near contact to check the vertical hip guide.',
+          },
+          resultTag: null,
+          isMyReference: false,
+        };
+
+        setShotType('forehand');
+        if (targetLabel === 'A') {
+          setForehandSwingA(newSwing);
+          setActiveForehandLabel('A');
+        } else {
+          setForehandSwingB(newSwing);
+          setActiveForehandLabel('B');
+        }
+        setScreen('forehand_review');
+      } catch (err) {
+        if (forehandLoadSeqRef.current !== seq) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not read this video file. Please choose a valid MP4, MOV, or WebM video.';
+        setUploadError(msg);
+        if (targetLabel === 'A') {
+          setScreen('start');
+        }
+      } finally {
+        if (forehandLoadSeqRef.current === seq) {
+          setIsLoadingVideo(false);
+        }
+      }
+    },
+    [athleteContext.dominantHand, forehandSwingA],
+  );
+
+  const handlePickSecondForehandFromSameVideo = useCallback(() => {
+    if (!forehandSwingA) return;
+    const dur = forehandSwingA.video.durationSec;
+    // Start Swing B cleanly after Swing A's window if room exists, otherwise earlier half
+    const afterAStart = Math.min(Math.max(0, forehandSwingA.trimWindow.endSec), Math.max(0, dur - 2.0));
+    const useAfter = dur - forehandSwingA.trimWindow.endSec >= 1.2;
+    const startSec = useAfter ? Number(afterAStart.toFixed(2)) : 0;
+    const endSec = useAfter ? Number(Math.min(dur, startSec + 3.0).toFixed(2)) : Number(Math.min(dur, Math.max(1.5, forehandSwingA.trimWindow.startSec)).toFixed(2));
+    const midSec = Number(((startSec + endSec) / 2).toFixed(3));
+    const swingB: ForehandSwingAttempt = {
+      id: `fh-B-same-${Date.now()}`,
+      shotType: 'forehand',
+      label: 'B',
+      video: { ...forehandSwingA.video, displayLabel: 'Forehand B' },
+      trimWindow: { startSec, endSec: Math.max(startSec + 0.4, endSec) },
+      dominantHand: forehandSwingA.dominantHand,
+      hittingDirection: forehandSwingA.hittingDirection,
+      directionConfirmed: forehandSwingA.directionConfirmed,
+      isMirrored: forehandSwingA.isMirrored,
+      recordingSpeed: forehandSwingA.recordingSpeed,
+      contactMark: {
+        kind: 'single_frame',
+        timestampSec: midSec,
+        intervalEndSec: null,
+        isApproximate: false,
+        provenance: 'user_marked',
+        ballPoint: null,
+        thumbnailDataUrl: null,
+      },
+      poseSnapshot: {
+        available: false,
+        status: 'skipped_manual_only',
+        poseTimestampSec: null,
+        timeDeltaFromMarkMs: null,
+        hipMidpointNormX: null,
+        hipMidpointNormY: null,
+        torsoHeightNorm: null,
+        hipVisibility: 0,
+        hittingWristBefore: null,
+        hittingWristAtMark: null,
+        hittingWristAfter: null,
+        reasonIfUnavailable: 'Mark near contact on Swing B to check the vertical hip guide.',
+      },
+      resultTag: null,
+      isMyReference: false,
+    };
+    setForehandSwingB(swingB);
+    setActiveForehandLabel('B');
+    setScreen('forehand_review');
+  }, [forehandSwingA]);
+
   const hasComparisonReady = Boolean(
     (comparisonSource ?? (video && analysis ? { video, analysis } : null)) && comparisonTarget,
   );
   const hasConsistencySet = practiceSlots.some(Boolean);
-  const hasActiveSession = Boolean(video || analysis || hasConsistencySet || sessionDemoPreview);
+  const hasActiveSession = Boolean(
+    video || analysis || hasConsistencySet || forehandSwingA || sessionDemoPreview,
+  );
 
   const activeReviewSlot =
     activeReviewSlotIndex !== null ? practiceSlots[activeReviewSlotIndex] : null;
@@ -1549,12 +1733,16 @@ export function App({
     <div className="app-shell">
       <TopNav
         currentScreen={screen}
+        shotType={shotType}
         hasVideo={Boolean(video)}
         hasAnalysis={Boolean(analysis)}
         hasConsistency={hasConsistencySet}
         hasComparison={hasComparisonReady}
+        hasForehandA={Boolean(forehandSwingA)}
+        hasForehandB={Boolean(forehandSwingB)}
         hasActiveSession={hasActiveSession}
         onNavigate={handleNavigate}
+        onSelectShotType={handleChangeShotType}
         onClearSession={() => clearCurrentSession(false)}
       />
 
@@ -1585,11 +1773,27 @@ export function App({
           {screen === 'start' && (
             <StartScreen
               key={startGuideOpen ? 'start-guide-open' : 'start-default'}
+              shotType={shotType}
+              onChangeShotType={handleChangeShotType}
+              hasExistingServeSession={Boolean(analysis || hasConsistencySet)}
+              hasExistingForehandSession={Boolean(forehandSwingA)}
+              onResumeServeSession={() => {
+                setShotType('serve');
+                setScreen(hasConsistencySet ? 'consistency' : 'review');
+              }}
+              onResumeForehandSession={() => {
+                setShotType('forehand');
+                setScreen(forehandSwingA && forehandSwingB ? 'forehand_compare' : 'forehand_review');
+              }}
               isLoadingVideo={isLoadingVideo}
               errorMessage={uploadError}
               defaultGuideOpen={startGuideOpen}
               viewingDemo={activeViewingDemo}
               onSelectFile={(file) => {
+                if (shotType === 'forehand') {
+                  void handleSelectForehandFile(file, 'A');
+                  return;
+                }
                 setLessonHandoff(null);
                 setWatchReturnToReview(false);
                 void handleSelectFile(file);
@@ -1872,6 +2076,76 @@ export function App({
                 setRestoredReviewState({ ...latestReviewStateRef.current });
               }
               setScreen(compareReturnScreen);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {screen === 'forehand_review' && (activeForehandLabel === 'B' ? forehandSwingB : forehandSwingA) && (
+        <Suspense
+          fallback={
+            <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Loading forehand review…
+            </main>
+          }
+        >
+          <ForehandReviewScreen
+            key={(activeForehandLabel === 'B' ? forehandSwingB : forehandSwingA)!.id}
+            swing={(activeForehandLabel === 'B' ? forehandSwingB : forehandSwingA)!}
+            hasSecondSwing={Boolean(forehandSwingA && forehandSwingB)}
+            isMarkingSecondSwing={activeForehandLabel === 'B'}
+            onUpdateSwing={(updated) => {
+              if (activeForehandLabel === 'B') {
+                setForehandSwingB(updated);
+              } else {
+                setForehandSwingA(updated);
+              }
+            }}
+            onCompareAnotherFromFile={(file) => void handleSelectForehandFile(file, 'B')}
+            onCompareAnotherFromSameVideo={handlePickSecondForehandFromSameVideo}
+            onOpenCompare={() => {
+              if (forehandSwingA && forehandSwingB) {
+                setScreen('forehand_compare');
+              }
+            }}
+            onCancelSecondSwing={() => {
+              setActiveForehandLabel('A');
+              setScreen('forehand_review');
+            }}
+            onNewVideo={() => {
+              setShotType('forehand');
+              setScreen('start');
+            }}
+          />
+        </Suspense>
+      )}
+
+      {screen === 'forehand_compare' && forehandSwingA && forehandSwingB && (
+        <Suspense
+          fallback={
+            <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Loading forehand comparison…
+            </main>
+          }
+        >
+          <ForehandCompareScreen
+            key={`${forehandSwingA.id}-${forehandSwingB.id}`}
+            swingA={forehandSwingA}
+            swingB={forehandSwingB}
+            onUpdateSwingA={(updated) => setForehandSwingA(updated)}
+            onUpdateSwingB={(updated) => setForehandSwingB(updated)}
+            onEditSwingA={() => {
+              setActiveForehandLabel('A');
+              setScreen('forehand_review');
+            }}
+            onEditSwingB={() => {
+              setActiveForehandLabel('B');
+              setScreen('forehand_review');
+            }}
+            onReplaceSwingBFromFile={(file) => void handleSelectForehandFile(file, 'B')}
+            onNewVideo={() => {
+              setShotType('forehand');
+              setScreen('start');
             }}
           />
         </Suspense>

@@ -1,28 +1,42 @@
 import { Columns2, Film, Layers, PlayCircle, ShieldCheck, Trash2 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import type { AppScreen } from '../types/analysis';
+import type { ShotType } from '../types/forehand';
 
 interface TopNavProps {
   currentScreen: AppScreen;
+  shotType?: ShotType;
   hasVideo: boolean;
   hasAnalysis: boolean;
   hasComparison?: boolean;
   hasConsistency?: boolean;
+  hasForehandA?: boolean;
+  hasForehandB?: boolean;
   hasActiveSession?: boolean;
   onNavigate: (screen: AppScreen) => void;
+  onSelectShotType?: (shot: ShotType) => void;
   onClearSession?: () => void;
 }
 
 export function TopNav({
   currentScreen,
+  shotType = 'serve',
   hasVideo,
   hasAnalysis,
   hasComparison = false,
   hasConsistency = false,
+  hasForehandA = false,
+  hasForehandB = false,
   hasActiveSession = false,
   onNavigate,
+  onSelectShotType,
   onClearSession,
 }: TopNavProps) {
+  const isForehandView =
+    shotType === 'forehand' ||
+    currentScreen === 'forehand_review' ||
+    currentScreen === 'forehand_compare';
+
   return (
     <header className="top-nav">
       <div className="top-nav-left">
@@ -37,7 +51,7 @@ export function TopNav({
         </button>
 
         <nav className="nav-tabs" aria-label="Primary workspaces">
-          {(hasVideo || hasActiveSession || currentScreen !== 'start') && (
+          {(hasVideo || hasForehandA || hasActiveSession || currentScreen !== 'start') && (
             <button
               id="nav-tab-start"
               type="button"
@@ -46,11 +60,11 @@ export function TopNav({
               onClick={() => onNavigate('start')}
             >
               <Film size={14} />
-              <span>New Serve</span>
+              <span>{isForehandView ? 'Shots' : 'New Serve'}</span>
             </button>
           )}
 
-          {hasVideo && (
+          {!isForehandView && hasVideo && (
             <button
               id="nav-tab-setup"
               type="button"
@@ -62,7 +76,7 @@ export function TopNav({
             </button>
           )}
 
-          {hasAnalysis && (
+          {!isForehandView && hasAnalysis && (
             <button
               id="nav-tab-review"
               type="button"
@@ -76,7 +90,7 @@ export function TopNav({
             </button>
           )}
 
-          {hasConsistency && (
+          {!isForehandView && hasConsistency && (
             <button
               id="nav-tab-consistency"
               type="button"
@@ -91,7 +105,7 @@ export function TopNav({
             </button>
           )}
 
-          {hasComparison && (
+          {!isForehandView && hasComparison && (
             <button
               id="nav-tab-compare"
               type="button"
@@ -101,6 +115,47 @@ export function TopNav({
             >
               <Columns2 size={14} />
               <span>Compare</span>
+            </button>
+          )}
+
+          {isForehandView && hasForehandA && (
+            <button
+              id="nav-tab-forehand-review"
+              type="button"
+              className="nav-tab"
+              data-active={currentScreen === 'forehand_review'}
+              onClick={() => onNavigate('forehand_review')}
+            >
+              <PlayCircle size={14} />
+              <span>Forehand</span>
+              <span className="nav-tab-dot" aria-hidden="true" />
+            </button>
+          )}
+
+          {isForehandView && hasForehandA && hasForehandB && (
+            <button
+              id="nav-tab-forehand-compare"
+              type="button"
+              className="nav-tab"
+              data-active={currentScreen === 'forehand_compare'}
+              onClick={() => onNavigate('forehand_compare')}
+            >
+              <Columns2 size={14} />
+              <span>A vs B</span>
+            </button>
+          )}
+
+          {isForehandView && (hasAnalysis || hasConsistency) && onSelectShotType && (
+            <button
+              id="nav-tab-return-serve"
+              type="button"
+              className="nav-tab"
+              onClick={() => {
+                onSelectShotType('serve');
+                onNavigate(hasConsistency ? 'consistency' : 'review');
+              }}
+            >
+              <span>Serve set</span>
             </button>
           )}
 

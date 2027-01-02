@@ -12,6 +12,8 @@ export type AppScreen =
   | 'compare'
   | 'consistency'
   | 'consistency_setup'
+  | 'forehand_review'
+  | 'forehand_compare'
   | 'method';
 
 export type RecordingSpeedScale = 'normal' | 'slow_motion' | 'unknown';

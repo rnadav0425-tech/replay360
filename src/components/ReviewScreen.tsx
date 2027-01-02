@@ -452,58 +452,6 @@ export function ReviewScreen({
           }
           onIntroReplayFinished={() => setIntroReplayActive(false)}
         />
-
-        {/* Evidence-first compact two-moment strip directly under the video player */}
-        {!showBlindGate && !showCleanNoPersonState && !showDeviceSkippedState && (
-          <div
-            id="review-evidence-strip"
-            className="review-evidence-strip"
-            aria-label="Your two extracted serve frames"
-          >
-            {momentCards.map((card) => {
-              const isToss = card.id === 'toss_peak';
-              const isActive = focus === card.id;
-              return (
-                <button
-                  key={card.id}
-                  id={`btn-evidence-strip-${card.id}`}
-                  type="button"
-                  className="evidence-strip-tile"
-                  data-active={isActive}
-                  data-accent={isToss ? 'lime' : 'cyan'}
-                  disabled={!card.detected || card.targetTimestampSec === null}
-                  onClick={() => handlePauseMoment(card.id, card.targetTimestampSec)}
-                >
-                  {card.thumbnailDataUrl ? (
-                    <img
-                      src={card.thumbnailDataUrl}
-                      alt={`${card.title} extracted frame`}
-                      className="evidence-strip-thumb"
-                    />
-                  ) : (
-                    <div className="evidence-strip-thumb evidence-strip-empty" aria-hidden="true">
-                      <span>{isToss ? 'T' : 'K'}</span>
-                    </div>
-                  )}
-                  <div className="evidence-strip-meta">
-                    <span className="evidence-strip-label">{card.title}</span>
-                    <div className="evidence-strip-subrow">
-                      <span
-                        className="mono evidence-strip-time"
-                        style={{ color: isToss ? 'var(--accent-lime)' : 'var(--accent-cyan)' }}
-                      >
-                        {card.timestampText}
-                      </span>
-                      <span className={provenanceBadgeClass(card.provenanceLabel)}>
-                        {card.provenanceLabel}
-                      </span>
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       <aside className="inspector-panel" aria-label="Serve review summary">
@@ -736,7 +684,6 @@ export function ReviewScreen({
                 )}
 
                 <h1 className="finding-headline">{summaryCopy.headline}</h1>
-                <p className="finding-sub">{summaryCopy.sentence}</p>
 
                 {noPerson && anyOverride && (
                   <div className="alert-box alert-box-warn" style={{ padding: '10px 12px' }}>
@@ -760,6 +707,10 @@ export function ReviewScreen({
                     <span>Replay both in slow motion</span>
                   </button>
                 )}
+              </section>
+
+              <section id="review-secondary-actions" className="finding-card review-secondary-actions">
+                <p className="finding-sub" style={{ margin: 0 }}>{summaryCopy.sentence}</p>
 
                 {/* Comparison & 3-serve consistency actions */}
                 <div className="compare-cta-stack">

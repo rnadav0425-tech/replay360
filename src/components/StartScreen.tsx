@@ -1,6 +1,7 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   Camera,
   ChevronDown,
   ChevronUp,
@@ -14,9 +15,16 @@ import {
   isGuidedLessonReady,
   type ViewingDemoClip,
 } from '../analysis/viewingDemoConfig';
+import type { ShotType } from '../types/forehand';
 import { FilmingGuide } from './FilmingGuide';
 
 interface StartScreenProps {
+  shotType?: ShotType;
+  onChangeShotType?: (next: ShotType) => void;
+  hasExistingServeSession?: boolean;
+  hasExistingForehandSession?: boolean;
+  onResumeServeSession?: () => void;
+  onResumeForehandSession?: () => void;
   isLoadingVideo: boolean;
   errorMessage: string | null;
   defaultGuideOpen?: boolean;
@@ -27,8 +35,15 @@ interface StartScreenProps {
 }
 
 type IllustrationPhase = 'tossing_hand' | 'knees';
+type ForehandIllustPhase = 'before' | 'contact' | 'after';
 
 export function StartScreen({
+  shotType = 'serve',
+  onChangeShotType,
+  hasExistingServeSession = false,
+  hasExistingForehandSession = false,
+  onResumeServeSession,
+  onResumeForehandSession,
   isLoadingVideo,
   errorMessage,
   defaultGuideOpen = false,
@@ -40,8 +55,11 @@ export function StartScreen({
   const [isDragging, setIsDragging] = useState(false);
   const [guideOpen, setGuideOpen] = useState(defaultGuideOpen);
   const [diagramPct, setDiagramPct] = useState<number>(38);
+  const [fhPhase, setFhPhase] = useState<ForehandIllustPhase>('contact');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isForehand = shotType === 'forehand';
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -60,22 +78,20 @@ export function StartScreen({
     }
   };
 
-  const demoReady = isGuidedLessonReady(viewingDemo);
+  const demoReady = !isForehand && isGuidedLessonReady(viewingDemo);
   const lessonQuestion = viewingDemo.lessonQuestion ?? DEMO_CARRYOVER_QUESTION;
   const isCoarsePointer =
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(pointer: coarse)').matches;
 
-  // Interactive instructional diagram geometry (pure illustration — never video analysis or Zverev)
-  // Noticeably different poses between Tossing Hand peak (upright trophy load, high tossing wrist, bent knees)
-  // and Knees Start Straightening (explosive upward leg drive, straighter knees, lifting heels, tossing arm dropping).
+  // Serve interactive instructional diagram geometry (pure illustration — never video analysis or Zverev)
   const activePhase: IllustrationPhase = diagramPct <= 50 ? 'tossing_hand' : 'knees';
   const t = Math.max(0, Math.min(1, diagramPct / 100));
-  // Phase curve: peaks tossing wrist around t=0.28, deep knee bend around t=0.45, explosive knee straightening at t=0.72..1.0
   const tossReach = Math.exp(-(((t - 0.28) / 0.28) ** 2));
   const kneeDrive = Math.max(0, Math.min(1, (t - 0.45) / 0.45));
-  const kneeFlex = Math.max(0, 1 - kneeDrive) * (0.45 + 0.55 * Math.sin(Math.min(1, t * 2.2) * Math.PI * 0.5));
+  const kneeFlex =
+    Math.max(0, 1 - kneeDrive) * (0.45 + 0.55 * Math.sin(Math.min(1, t * 2.2) * Math.PI * 0.5));
 
   const hipX = 148;
   const hipY = 128 + kneeFlex * 18 - kneeDrive * 24;
@@ -84,19 +100,16 @@ export function StartScreen({
   const headX = shoulderX + 2;
   const headY = shoulderY - 17;
 
-  // Tossing arm reaches high above head at toss peak (y ~ 22), lowers toward chest during leg drive (y ~ 72)
   const wristX = shoulderX + 24 + tossReach * 16 - kneeDrive * 12;
   const wristY = shoulderY - 8 - tossReach * 48 + kneeDrive * 18;
   const tossElbowX = (shoulderX + wristX) * 0.5 + 3;
   const tossElbowY = (shoulderY + wristY) * 0.5 + 4;
 
-  // Racket arm drops behind shoulder as knees drive upward
   const rElbowX = shoulderX - 22 - kneeDrive * 4;
   const rElbowY = shoulderY + 10 + kneeDrive * 12;
   const rHandX = rElbowX - 8 + kneeDrive * 14;
   const rHandY = rElbowY - 18 - kneeDrive * 16;
 
-  // Legs: visibly deep bend at trophy load -> visibly straight, driving off toes at knee straightening!
   const footY = 192 - kneeDrive * 12;
   const frontKneeX = hipX + 12 + kneeFlex * 24 - kneeDrive * 8;
   const frontKneeY = hipY + 32 - kneeFlex * 4;
@@ -110,21 +123,71 @@ export function StartScreen({
       ? 'Tossing hand peak: Replay 360 finds the highest visible frame of your tossing wrist (not the ball).'
       : 'Knees start straightening: Replay 360 finds the first visible frame where your knees begin driving upward out of the bend.';
 
+  // Forehand illustration positions (pure schematic showing vertical hip guide + player-marked ball)
+  const fhHipX = 126;
+  const fhBallX = fhPhase === 'before' ? 216 : fhPhase === 'contact' ? 180 : 232;
+  const fhBallY = fhPhase === 'before' ? 128 : fhPhase === 'contact' ? 114 : 78;
+  const fhRacketX = fhPhase === 'before' ? 88 : fhPhase === 'contact' ? 174 : 158;
+  const fhRacketY = fhPhase === 'before' ? 132 : fhPhase === 'contact' ? 114 : 62;
+  const fhCaption =
+    fhPhase === 'contact'
+      ? 'At your mark: you pick the near-contact frame and optionally tap the ball; Replay 360 adds a vertical hip guide so you can compare two swings.'
+      : fhPhase === 'before'
+        ? 'Before: step backward frame by frame to inspect your preparation and incoming bounce.'
+        : 'After: step forward frame by frame to inspect your swing path through the ball.';
+
   return (
     <main className="page-container start-page-showcase">
       <section className="start-layout-workspace" aria-labelledby="start-heading">
         <div className="start-hero-header">
-          <h1 id="start-heading" className="start-title">
-            See your serve, frame by frame.
-          </h1>
-          <p className="start-lead">
-            Record one serve or three in a single video—and see whether your serve starts the same way each time.
-          </p>
+          <div className="start-hero-top-row">
+            <div>
+              <h1 id="start-heading" className="start-title">
+                See your shots, frame by frame.
+              </h1>
+              <p id="start-mode-lead" className="start-lead">
+                {isForehand
+                  ? 'Where is the ball when you meet it? Mark the near-contact frame yourself and compare two forehands side by side.'
+                  : 'Does your serve start the same way each time? Record one serve or three in a single video.'}
+              </p>
+            </div>
+
+            {/* Compact two-option shot selector */}
+            <div
+              id="shot-type-selector"
+              className="shot-mode-switch"
+              role="tablist"
+              aria-label="Choose tennis shot type"
+            >
+              <button
+                id="btn-shot-serve"
+                type="button"
+                role="tab"
+                aria-selected={!isForehand}
+                className="shot-mode-btn"
+                data-active={!isForehand}
+                onClick={() => onChangeShotType?.('serve')}
+              >
+                Serve
+              </button>
+              <button
+                id="btn-shot-forehand"
+                type="button"
+                role="tab"
+                aria-selected={isForehand}
+                className="shot-mode-btn"
+                data-active={isForehand}
+                onClick={() => onChangeShotType?.('forehand')}
+              >
+                Forehand
+              </button>
+            </div>
+          </div>
         </div>
 
-        {/* Athlete workspace: Upload/Record primary card + Guided Demo (when ready) OR interactive illustration */}
+        {/* Balanced two-column athlete workspace */}
         <div className="workspace-split-grid">
-          {/* Card 1: Primary personal serve analysis + recording */}
+          {/* Card 1: Primary personal upload + recording */}
           <div
             id="video-dropzone"
             className="upload-zone workspace-card workspace-card-primary"
@@ -145,7 +208,13 @@ export function StartScreen({
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Upload size={17} />
-                <span>{isLoadingVideo ? 'Opening video...' : 'Analyze my serve'}</span>
+                <span>
+                  {isLoadingVideo
+                    ? 'Opening video...'
+                    : isForehand
+                      ? 'Analyze my forehand'
+                      : 'Analyze my serve'}
+                </span>
               </button>
 
               <button
@@ -155,93 +224,190 @@ export function StartScreen({
                 disabled={isLoadingVideo}
                 title={
                   isCoarsePointer
-                    ? 'Open your phone camera to record a serve'
+                    ? `Open your phone camera to record a ${isForehand ? 'forehand' : 'serve'}`
                     : 'Opens your camera on phones (on desktop browsers this opens the file picker)'
                 }
                 onClick={() => cameraInputRef.current?.click()}
               >
                 <Camera size={16} />
-                <span>{isCoarsePointer ? 'Record a serve' : 'Record a serve (phone)'}</span>
+                <span>
+                  {isForehand
+                    ? isCoarsePointer
+                      ? 'Record a forehand'
+                      : 'Record a forehand (phone)'
+                    : isCoarsePointer
+                      ? 'Record a serve'
+                      : 'Record a serve (phone)'}
+                </span>
               </button>
             </div>
 
-            {/* Compact side-view framing diagram — unified wording matching guide & setup */}
+            {!isForehand && hasExistingServeSession && onResumeServeSession && (
+              <button
+                id="btn-resume-serve-session"
+                type="button"
+                className="btn btn-sm btn-secondary-lime"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={onResumeServeSession}
+              >
+                <span>Resume my current serve session</span>
+                <ArrowRight size={13} />
+              </button>
+            )}
+
+            {isForehand && hasExistingForehandSession && onResumeForehandSession && (
+              <button
+                id="btn-resume-forehand-session"
+                type="button"
+                className="btn btn-sm btn-secondary-lime"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={onResumeForehandSession}
+              >
+                <span>Resume my current forehand review</span>
+                <ArrowRight size={13} />
+              </button>
+            )}
+
+            {/* Compact side-view framing diagram tailored strictly to active shot type */}
             <div
               id="start-framing-diagram"
               className="start-framing-strip"
               aria-label="Side-view filming framing guide"
             >
-              <svg
-                className="start-framing-svg"
-                viewBox="0 0 260 88"
-                role="img"
-                aria-label="Side camera showing full server from shoes to raised tossing hand with space above"
-              >
-                <rect
-                  x="84"
-                  y="6"
-                  width="166"
-                  height="76"
-                  rx="6"
-                  fill="rgba(16, 20, 25, 0.92)"
-                  stroke="rgba(212, 255, 42, 0.5)"
-                  strokeDasharray="4 3"
-                  strokeWidth="1.3"
-                />
-                <line x1="92" y1="74" x2="242" y2="74" stroke="rgba(255,255,255,0.28)" strokeWidth="1.2" />
-                <circle cx="164" cy="30" r="5" fill="#e5ecf4" />
-                <line x1="164" y1="35" x2="162" y2="52" stroke="#e5ecf4" strokeWidth="2.6" strokeLinecap="round" />
-                <line x1="164" y1="39" x2="182" y2="19" stroke="#d4ff2a" strokeWidth="2.5" strokeLinecap="round" />
-                <circle cx="182" cy="19" r="3.6" fill="#d4ff2a" />
-                <polyline
-                  points="162,52 173,62 163,73"
-                  fill="none"
-                  stroke="#38bdf8"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <polyline
-                  points="162,52 157,63 153,73"
-                  fill="none"
-                  stroke="#94a3b8"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <circle cx="173" cy="62" r="3.2" fill="#38bdf8" />
-                <rect x="10" y="34" width="24" height="16" rx="3" fill="#1b222c" stroke="#cbd5e1" strokeWidth="1.3" />
-                <polygon points="34,39 42,35 42,49 34,45" fill="#cbd5e1" />
-                <line x1="44" y1="42" x2="82" y2="12" stroke="rgba(212,255,42,0.28)" strokeWidth="1.1" />
-                <line x1="44" y1="42" x2="82" y2="76" stroke="rgba(212,255,42,0.28)" strokeWidth="1.1" />
-                <text x="10" y="65" fill="#cbd5e1" fontSize="8.5" fontWeight="600" fontFamily="Inter, sans-serif">
-                  Side view
-                </text>
-              </svg>
+              {isForehand ? (
+                <svg
+                  className="start-framing-svg"
+                  viewBox="0 0 260 88"
+                  role="img"
+                  aria-label="Side camera showing player, full forehand swing, bounce, and room around contact"
+                >
+                  <rect
+                    x="84"
+                    y="6"
+                    width="166"
+                    height="76"
+                    rx="6"
+                    fill="rgba(16, 20, 25, 0.92)"
+                    stroke="rgba(212, 255, 42, 0.5)"
+                    strokeDasharray="4 3"
+                    strokeWidth="1.3"
+                  />
+                  <line x1="92" y1="74" x2="242" y2="74" stroke="rgba(255,255,255,0.28)" strokeWidth="1.2" />
+                  {/* Vertical hip reference line */}
+                  <line x1="150" y1="16" x2="150" y2="74" stroke="rgba(56,189,248,0.65)" strokeDasharray="3 3" strokeWidth="1.3" />
+                  {/* Side-view hitter */}
+                  <circle cx="150" cy="30" r="5" fill="#e5ecf4" />
+                  <line x1="150" y1="35" x2="150" y2="54" stroke="#e5ecf4" strokeWidth="2.6" strokeLinecap="round" />
+                  <line x1="150" y1="40" x2="174" y2="44" stroke="#e5ecf4" strokeWidth="2.3" strokeLinecap="round" />
+                  <ellipse cx="183" cy="44" rx="7" ry="4.5" fill="none" stroke="#cbd5e1" strokeWidth="1.6" />
+                  <polyline points="150,54 159,64 157,74" fill="none" stroke="#cbd5e1" strokeWidth="2.2" strokeLinecap="round" />
+                  <polyline points="150,54 142,64 139,74" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" />
+                  {/* Visible tennis ball near contact */}
+                  <circle cx="188" cy="43" r="4" fill="#d4ff2a" />
+                  <path d="M 232 62 Q 214 76 192 46" fill="none" stroke="rgba(212,255,42,0.45)" strokeDasharray="2.5 2.5" strokeWidth="1.2" />
+                  {/* Camera icon */}
+                  <rect x="10" y="34" width="24" height="16" rx="3" fill="#1b222c" stroke="#cbd5e1" strokeWidth="1.3" />
+                  <polygon points="34,39 42,35 42,49 34,45" fill="#cbd5e1" />
+                  <line x1="44" y1="42" x2="82" y2="12" stroke="rgba(212,255,42,0.28)" strokeWidth="1.1" />
+                  <line x1="44" y1="42" x2="82" y2="76" stroke="rgba(212,255,42,0.28)" strokeWidth="1.1" />
+                  <text x="10" y="65" fill="#cbd5e1" fontSize="8.5" fontWeight="600" fontFamily="Inter, sans-serif">
+                    Side view
+                  </text>
+                </svg>
+              ) : (
+                <svg
+                  className="start-framing-svg"
+                  viewBox="0 0 260 88"
+                  role="img"
+                  aria-label="Side camera showing full server from shoes to raised tossing hand with space above"
+                >
+                  <rect
+                    x="84"
+                    y="6"
+                    width="166"
+                    height="76"
+                    rx="6"
+                    fill="rgba(16, 20, 25, 0.92)"
+                    stroke="rgba(212, 255, 42, 0.5)"
+                    strokeDasharray="4 3"
+                    strokeWidth="1.3"
+                  />
+                  <line x1="92" y1="74" x2="242" y2="74" stroke="rgba(255,255,255,0.28)" strokeWidth="1.2" />
+                  <circle cx="164" cy="30" r="5" fill="#e5ecf4" />
+                  <line x1="164" y1="35" x2="162" y2="52" stroke="#e5ecf4" strokeWidth="2.6" strokeLinecap="round" />
+                  <line x1="164" y1="39" x2="182" y2="19" stroke="#d4ff2a" strokeWidth="2.5" strokeLinecap="round" />
+                  <circle cx="182" cy="19" r="3.6" fill="#d4ff2a" />
+                  <polyline
+                    points="162,52 173,62 163,73"
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <polyline
+                    points="162,52 157,63 153,73"
+                    fill="none"
+                    stroke="#94a3b8"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="173" cy="62" r="3.2" fill="#38bdf8" />
+                  <rect x="10" y="34" width="24" height="16" rx="3" fill="#1b222c" stroke="#cbd5e1" strokeWidth="1.3" />
+                  <polygon points="34,39 42,35 42,49 34,45" fill="#cbd5e1" />
+                  <line x1="44" y1="42" x2="82" y2="12" stroke="rgba(212,255,42,0.28)" strokeWidth="1.1" />
+                  <line x1="44" y1="42" x2="82" y2="76" stroke="rgba(212,255,42,0.28)" strokeWidth="1.1" />
+                  <text x="10" y="65" fill="#cbd5e1" fontSize="8.5" fontWeight="600" fontFamily="Inter, sans-serif">
+                    Side view
+                  </text>
+                </svg>
+              )}
               <div className="start-framing-copy">
-                <strong>Film from the side</strong>
+                <strong>{isForehand ? 'Steady side view' : 'Film from the side'}</strong>
                 <span>
-                  Move back until your shoes and fully raised tossing hand fit with space above. Drop an MP4, MOV, or WebM clip here.
+                  {isForehand
+                    ? 'Include your full body, racket swing, bounce if possible, and room in front of your body so the ball is visible near contact.'
+                    : 'Move back until your shoes and fully raised tossing hand fit with space above. Drop an MP4, MOV, or WebM clip here.'}
                 </span>
               </div>
             </div>
 
             <div className="start-session-steps" aria-label="How a practice check works">
-              <div className="start-step-pill">
-                <span className="start-step-num">1</span>
-                <span>Record 1–3 serves from the side</span>
-              </div>
-              <div className="start-step-pill">
-                <span className="start-step-num">2</span>
-                <span>Freeze every serve at the same moment</span>
-              </div>
-              <div className="start-step-pill">
-                <span className="start-step-num">3</span>
-                <span>Test again on your next 3 serves</span>
-              </div>
+              {isForehand ? (
+                <>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">1</span>
+                    <span>Choose 1 or 2 forehands from the side</span>
+                  </div>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">2</span>
+                    <span>Pause &amp; mark the frame near contact</span>
+                  </div>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">3</span>
+                    <span>Compare A vs B at your marks</span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">1</span>
+                    <span>Record 1–3 serves from the side</span>
+                  </div>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">2</span>
+                    <span>Freeze every serve at the same moment</span>
+                  </div>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">3</span>
+                    <span>Test again on your next 3 serves</span>
+                  </div>
+                </>
+              )}
             </div>
 
-            <div className="local-privacy-note">
+            <div className="local-privacy-note" style={{ marginTop: 'auto' }}>
               <Lock size={13} />
               <span>Processed privately on your device—your video is never uploaded.</span>
             </div>
@@ -265,7 +431,7 @@ export function StartScreen({
             />
           </div>
 
-          {/* Card 2: Verified Zverev Guided Demo (ONLY when ready) OR Clean Interactive Illustration */}
+          {/* Card 2: Verified Zverev Guided Demo (Serve only when ready) OR Interactive Mode Illustration */}
           {demoReady ? (
             <button
               id="btn-watch-zverev-demo"
@@ -297,6 +463,113 @@ export function StartScreen({
                 <span>Try the demo</span>
               </span>
             </button>
+          ) : isForehand ? (
+            <section
+              id="interactive-how-it-works"
+              className="workspace-card workspace-illustration-card"
+              aria-label="Interactive forehand illustration"
+            >
+              <div className="workspace-card-head">
+                <span className="section-label" style={{ margin: 0 }}>
+                  What will I see after I record?
+                </span>
+                <span className="badge" id="badge-illustration-disclaimer">
+                  Illustration · Not a video analysis
+                </span>
+              </div>
+
+              <div className="illustration-stage-clean">
+                <svg
+                  className="illustration-svg-tall"
+                  viewBox="0 0 280 212"
+                  role="img"
+                  aria-label="Schematic forehand illustration showing vertical hip guide and player-marked ball point"
+                >
+                  <line x1="36" y1="196" x2="244" y2="196" stroke="rgba(255,255,255,0.22)" strokeWidth="2" strokeLinecap="round" />
+                  <ellipse cx={fhHipX} cy="196" rx="34" ry="4" fill="rgba(0,0,0,0.45)" />
+                  {/* Subtle cyan vertical hip-midpoint guide */}
+                  <line
+                    x1={fhHipX}
+                    y1="26"
+                    x2={fhHipX}
+                    y2="196"
+                    stroke="#38bdf8"
+                    strokeDasharray="5 4"
+                    strokeWidth="2"
+                    opacity="0.82"
+                  />
+                  {/* Legs */}
+                  <polyline points={`${fhHipX - 4},134 ${fhHipX - 18},164 ${fhHipX - 24},194`} fill="none" stroke="#64748b" strokeWidth="7.5" strokeLinecap="round" strokeLinejoin="round" />
+                  <polyline points={`${fhHipX + 4},134 ${fhHipX + 20},164 ${fhHipX + 22},194`} fill="none" stroke="#cbd5e1" strokeWidth="7.5" strokeLinecap="round" strokeLinejoin="round" />
+                  {/* Torso & head */}
+                  <line x1={fhHipX + 4} y1="86" x2={fhHipX} y2="134" stroke="#e5ecf4" strokeWidth="11" strokeLinecap="round" />
+                  <circle cx={fhHipX + 6} cy="69" r="11.5" fill="#e5ecf4" />
+                  {/* Hitting arm + racket */}
+                  <polyline
+                    points={`${fhHipX + 6},94 ${(fhHipX + fhRacketX) / 2},${(94 + fhRacketY) / 2 + 8} ${fhRacketX},${fhRacketY}`}
+                    fill="none"
+                    stroke="#e5ecf4"
+                    strokeWidth="6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <ellipse
+                    cx={fhRacketX + 9}
+                    cy={fhRacketY}
+                    rx="10"
+                    ry="15"
+                    fill="rgba(255,255,255,0.05)"
+                    stroke="#cbd5e1"
+                    strokeWidth="2.4"
+                  />
+                  {/* Player-marked ball target */}
+                  {fhPhase === 'contact' && (
+                    <circle
+                      cx={fhBallX}
+                      cy={fhBallY}
+                      r="14"
+                      fill="rgba(212,255,42,0.16)"
+                      stroke="#d4ff2a"
+                      strokeWidth="2.2"
+                    />
+                  )}
+                  <circle cx={fhBallX} cy={fhBallY} r="6.5" fill="#d4ff2a" />
+                </svg>
+              </div>
+
+              <div className="illustration-controls">
+                <div className="illustration-phase-btns" role="group" aria-label="Select forehand illustration phase">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-active={fhPhase === 'before'}
+                    onClick={() => setFhPhase('before')}
+                  >
+                    Before
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-active={fhPhase === 'contact'}
+                    onClick={() => setFhPhase('contact')}
+                  >
+                    At your mark
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-active={fhPhase === 'after'}
+                    onClick={() => setFhPhase('after')}
+                  >
+                    After
+                  </button>
+                </div>
+              </div>
+
+              <p id="illustration-caption" className="illustration-caption">
+                {fhCaption}
+              </p>
+            </section>
           ) : (
             <section
               id="interactive-how-it-works"
@@ -312,7 +585,6 @@ export function StartScreen({
                 </span>
               </div>
 
-              {/* Clean, large full-height athlete figure with ZERO cramped text or nested boxes inside */}
               <div className="illustration-stage-clean">
                 <svg
                   className="illustration-svg-tall"
@@ -320,20 +592,8 @@ export function StartScreen({
                   role="img"
                   aria-label="Enlarged schematic serve illustration showing tossing hand peak versus upward knee straightening"
                 >
-                  {/* Court baseline */}
-                  <line
-                    x1="36"
-                    y1="196"
-                    x2="244"
-                    y2="196"
-                    stroke="rgba(255,255,255,0.22)"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                  />
-                  {/* Subtle ground shadow */}
+                  <line x1="36" y1="196" x2="244" y2="196" stroke="rgba(255,255,255,0.22)" strokeWidth="2" strokeLinecap="round" />
                   <ellipse cx={hipX} cy="196" rx={30 - kneeDrive * 6} ry="4" fill="rgba(0,0,0,0.45)" />
-
-                  {/* Back leg */}
                   <polyline
                     points={`${hipX - 4},${hipY} ${backKneeX},${backKneeY} ${backAnkleX},${footY}`}
                     fill="none"
@@ -342,8 +602,6 @@ export function StartScreen({
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
-
-                  {/* Front leg (highlighted cyan during knee-drive phase) */}
                   <polyline
                     points={`${hipX + 4},${hipY} ${frontKneeX},${frontKneeY} ${frontAnkleX},${footY}`}
                     fill="none"
@@ -352,45 +610,14 @@ export function StartScreen({
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
-
-                  {/* Upward knee-drive motion arrow when Knees checkpoint is active */}
                   {activePhase === 'knees' && (
                     <g opacity="0.9">
-                      <line
-                        x1={frontKneeX + 26}
-                        y1={frontKneeY + 14}
-                        x2={frontKneeX + 26}
-                        y2={frontKneeY - 22}
-                        stroke="#38bdf8"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                      />
-                      <polyline
-                        points={`${frontKneeX + 20},${frontKneeY - 14} ${frontKneeX + 26},${frontKneeY - 22} ${frontKneeX + 32},${frontKneeY - 14}`}
-                        fill="none"
-                        stroke="#38bdf8"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
+                      <line x1={frontKneeX + 26} y1={frontKneeY + 14} x2={frontKneeX + 26} y2={frontKneeY - 22} stroke="#38bdf8" strokeWidth="2.4" strokeLinecap="round" />
+                      <polyline points={`${frontKneeX + 20},${frontKneeY - 14} ${frontKneeX + 26},${frontKneeY - 22} ${frontKneeX + 32},${frontKneeY - 14}`} fill="none" stroke="#38bdf8" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
                     </g>
                   )}
-
-                  {/* Torso */}
-                  <line
-                    x1={shoulderX}
-                    y1={shoulderY}
-                    x2={hipX}
-                    y2={hipY}
-                    stroke="#e5ecf4"
-                    strokeWidth="11"
-                    strokeLinecap="round"
-                  />
-
-                  {/* Head */}
+                  <line x1={shoulderX} y1={shoulderY} x2={hipX} y2={hipY} stroke="#e5ecf4" strokeWidth="11" strokeLinecap="round" />
                   <circle cx={headX} cy={headY} r="11.5" fill="#e5ecf4" />
-
-                  {/* Racket arm + racket head */}
                   <polyline
                     points={`${shoulderX - 4},${shoulderY + 5} ${rElbowX},${rElbowY} ${rHandX},${rHandY}`}
                     fill="none"
@@ -409,8 +636,6 @@ export function StartScreen({
                     stroke="#cbd5e1"
                     strokeWidth="2.2"
                   />
-
-                  {/* Tossing arm (highlighted lime during tossing-hand phase) */}
                   <polyline
                     points={`${shoulderX + 4},${shoulderY + 4} ${tossElbowX},${tossElbowY} ${wristX},${wristY}`}
                     fill="none"
@@ -419,46 +644,17 @@ export function StartScreen({
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
-
-                  {/* Tossing wrist target ring */}
                   {activePhase === 'tossing_hand' && (
-                    <circle
-                      cx={wristX}
-                      cy={wristY}
-                      r="14"
-                      fill="rgba(212,255,42,0.16)"
-                      stroke="#d4ff2a"
-                      strokeWidth="2.2"
-                    />
+                    <circle cx={wristX} cy={wristY} r="14" fill="rgba(212,255,42,0.16)" stroke="#d4ff2a" strokeWidth="2.2" />
                   )}
-                  <circle
-                    cx={wristX}
-                    cy={wristY}
-                    r="5"
-                    fill={activePhase === 'tossing_hand' ? '#d4ff2a' : '#94a3b8'}
-                  />
-
-                  {/* Front knee target ring */}
+                  <circle cx={wristX} cy={wristY} r="5" fill={activePhase === 'tossing_hand' ? '#d4ff2a' : '#94a3b8'} />
                   {activePhase === 'knees' && (
-                    <circle
-                      cx={frontKneeX}
-                      cy={frontKneeY}
-                      r="14"
-                      fill="rgba(56,189,248,0.18)"
-                      stroke="#38bdf8"
-                      strokeWidth="2.2"
-                    />
+                    <circle cx={frontKneeX} cy={frontKneeY} r="14" fill="rgba(56,189,248,0.18)" stroke="#38bdf8" strokeWidth="2.2" />
                   )}
-                  <circle
-                    cx={frontKneeX}
-                    cy={frontKneeY}
-                    r="5"
-                    fill={activePhase === 'knees' ? '#38bdf8' : '#94a3b8'}
-                  />
+                  <circle cx={frontKneeX} cy={frontKneeY} r="5" fill={activePhase === 'knees' ? '#38bdf8' : '#94a3b8'} />
                 </svg>
               </div>
 
-              {/* Instructional checkpoint selectors & scrubber cleanly OUTSIDE the graphic */}
               <div className="illustration-controls">
                 <div className="illustration-phase-btns" role="group" aria-label="Select checkpoint illustration">
                   <button
@@ -500,7 +696,8 @@ export function StartScreen({
           )}
         </div>
 
-        {!demoReady && (
+        {/* Zverev lesson belongs strictly in Serve mode, never Forehand */}
+        {!isForehand && !demoReady && (
           <p id="zverev-demo-status-note" className="start-secondary-status">
             Pro lesson ({viewingDemo.playerName} · First serve) is paused while we finalize an
             authorized clip—personal on-device analysis works right now.
@@ -540,14 +737,36 @@ export function StartScreen({
             <span className="collapsible-trigger-left">
               <Video size={15} style={{ color: 'var(--accent-lime)' }} />
               <span>How to film</span>
-              <span className="collapsible-trigger-hint">Side view · full body · 60 fps ideal</span>
+              <span className="collapsible-trigger-hint">
+                {isForehand
+                  ? 'Side view · full swing & ball visible · 60 fps ideal'
+                  : 'Side view · full body · 60 fps ideal'}
+              </span>
             </span>
             {guideOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           </button>
 
           {guideOpen && (
             <div id="filming-guide-panel" className="collapsible-body">
-              <FilmingGuide />
+              {isForehand ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: 'var(--text-secondary)' }}>
+                  <p style={{ margin: 0 }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>1. Steady side view:</strong>{' '}
+                    Prop your phone on a tripod or fence to the side so your full body, racket swing,
+                    and bounce fit without panning.
+                  </p>
+                  <p style={{ margin: 0 }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>2. Space in front of your body:</strong>{' '}
+                    Leave extra room in the direction you hit so the ball stays clearly visible near contact.
+                  </p>
+                  <p style={{ margin: 0 }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>3. Same angle for A vs B:</strong>{' '}
+                    Keep the phone in the same spot when filming a second swing to compare ball-to-hip spacing fairly.
+                  </p>
+                </div>
+              ) : (
+                <FilmingGuide />
+              )}
             </div>
           )}
         </div>

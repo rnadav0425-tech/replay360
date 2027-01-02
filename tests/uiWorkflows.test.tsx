@@ -705,7 +705,10 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
 
     expect(screen.getByRole('button', { name: /Compare with another serve/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Zarina/i })).not.toBeInTheDocument();
-    expect(document.getElementById('review-evidence-strip')).toBeInTheDocument();
+    // Consolidated single set of extracted checkpoint frames (no duplicate strip)
+    expect(document.getElementById('review-evidence-strip')).toBeNull();
+    expect(document.getElementById('moment-card-toss_peak')).toBeInTheDocument();
+    expect(document.getElementById('moment-card-leg_extension')).toBeInTheDocument();
 
     // Coaching card separates What the camera saw, What to try, and Check two more serves (without unvalidated cutoffs)
     const cardText = document.getElementById('coaching-guidance-card')!.textContent!;
@@ -1034,7 +1037,8 @@ describe('Athlete Review UI, Viewing Demo & Serve B Comparison workflows', () =>
       />,
     );
 
-    expect(screen.getByRole('heading', { name: /See your serve, frame by frame\./i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /See your shots, frame by frame\./i })).toBeInTheDocument();
+    expect(document.getElementById('shot-type-selector')).toBeInTheDocument();
     expect(document.getElementById('btn-choose-video')).toBeInTheDocument();
     expect(document.getElementById('btn-record-video')).toBeInTheDocument();
     expect(document.getElementById('interactive-how-it-works')).toBeInTheDocument();

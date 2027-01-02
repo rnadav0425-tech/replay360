@@ -24,20 +24,27 @@ import {
   Play,
   RotateCcw,
   Scissors,
+  SlidersHorizontal,
   Star,
   Target,
   Undo2,
   Upload,
+  ZoomIn,
 } from 'lucide-react';
 import {
+  computeEdgeSafeLoupeGeometry,
   evaluateForehandPosition,
+  getUprightVideoAspect,
+  isBallPointBoundToMark,
   mapClientPointToVideoNorm,
   mapVideoNormToContainerPct,
   setForehandBallPoint,
   updateForehandContactMark,
+  updateForehandDominantHand,
   updateForehandOrientation,
 } from '../analysis/forehandAnalyzer';
 import {
+  buildDecodedFrameId,
   detectForehandPoseAtMark,
   extractForehandAdjacentFrames,
 } from '../analysis/forehandPoseHelper';
@@ -52,7 +59,7 @@ import type { DominantHand, RecordingSpeedScale, ServeResultTag } from '../types
 interface ForehandReviewScreenProps {
   swing: ForehandSwingAttempt;
   hasSecondSwing: boolean;
-  /** Optional caption when marking Swing B for comparison */
+  /** Optional caption when marking Swing B or another follow-up swing */
   isMarkingSecondSwing?: boolean;
   onUpdateSwing: (updated: ForehandSwingAttempt) => void;
   onCompareAnotherFromFile: (file: File) => void;
@@ -60,9 +67,12 @@ interface ForehandReviewScreenProps {
   onOpenCompare: () => void;
   onCancelSecondSwing?: () => void;
   onNewVideo: () => void;
+  /** Optional slot for M3.0 multi-swing attempt strip rendered directly below the player */
+  attemptStripNode?: React.ReactNode;
 }
 
 const SPEED_OPTIONS = [0.25, 0.5, 1] as const;
+const ZOOM_OPTIONS = [1, 1.75, 2.5] as const;
 const RESULT_TAG_OPTIONS: Array<{ id: ServeResultTag; label: string }> = [
   { id: 'in', label: 'In' },
   { id: 'net', label: 'Net' },
@@ -76,15 +86,82 @@ const EMPTY_POSE_SNAPSHOT: ForehandPoseSnapshot = {
   status: 'skipped_manual_only',
   poseTimestampSec: null,
   timeDeltaFromMarkMs: null,
+  boundFrameId: null,
+  isExactFrameMatch: false,
+  analyzedHand: undefined,
   hipMidpointNormX: null,
   hipMidpointNormY: null,
   torsoHeightNorm: null,
+  hipSpanNormX: null,
+  shoulderSpanNormX: null,
   hipVisibility: 0,
   hittingWristBefore: null,
   hittingWristAtMark: null,
   hittingWristAfter: null,
   reasonIfUnavailable: 'Mark your near-contact frame to run optional on-device hip guidance.',
 };
+
+function computeVideoFrameSignature(v: HTMLVideoElement): {
+  dataUrl: string | null;
+  pixelSig: string;
+} {
+  if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) {
+    return { dataUrl: null, pixelSig: 'unloaded' };
+  }
+  try {
+    const cw = 320;
+    const ch = Math.max(120, Math.round((v.videoHeight / v.videoWidth) * cw));
+    const c = document.createElement('canvas');
+    c.width = cw;
+    c.height = ch;
+    const ctx = c.getContext('2d');
+    if (!ctx) return { dataUrl: null, pixelSig: 'nocontext' };
+    ctx.drawImage(v, 0, 0, cw, ch);
+    const dataUrl = c.toDataURL('image/jpeg', 0.78);
+    // Compact pixel signature for decoded-frame identity
+    const sample = ctx.getImageData(0, 0, cw, ch).data;
+    let sig = '';
+    const sx = Math.max(1, Math.floor(cw / 6));
+    const sy = Math.max(1, Math.floor(ch / 4));
+    for (let y = 0; y < ch; y += sy) {
+      for (let x = 0; x < cw; x += sx) {
+        const idx = (y * cw + x) * 4;
+        sig += `${sample[idx] >> 3},${sample[idx + 1] >> 3},${sample[idx + 2] >> 3};`;
+      }
+    }
+    return { dataUrl, pixelSig: sig };
+  } catch {
+    return { dataUrl: null, pixelSig: 'capture_err' };
+  }
+}
+
+function waitForVideoSeek(v: HTMLVideoElement, targetSec: number, timeoutMs = 450): Promise<number> {
+  return new Promise<number>((resolve) => {
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : targetSec;
+    const clamped = Math.max(0, Math.min(dur, targetSec));
+    if (Math.abs(v.currentTime - clamped) < 0.0004 && v.readyState >= 2) {
+      resolve(Number(v.currentTime.toFixed(6)));
+      return;
+    }
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      v.removeEventListener('seeked', onSeeked);
+      const t = Number.isFinite(v.currentTime) ? v.currentTime : clamped;
+      resolve(Number(t.toFixed(6)));
+    };
+    const onSeeked = () => done();
+    const timer = window.setTimeout(done, timeoutMs);
+    v.addEventListener('seeked', onSeeked, { once: true });
+    try {
+      v.currentTime = clamped;
+    } catch {
+      done();
+    }
+  });
+}
 
 export function ForehandReviewScreen({
   swing,
@@ -96,23 +173,41 @@ export function ForehandReviewScreen({
   onOpenCompare,
   onCancelSecondSwing,
   onNewVideo,
+  attemptStripNode,
 }: ForehandReviewScreenProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const secondFileInputRef = useRef<HTMLInputElement | null>(null);
   const poseRunIdRef = useRef(0);
+  const stripRunIdRef = useRef(0);
+  const seekTokenRef = useRef(0);
   const poseAbortRef = useRef<AbortController | null>(null);
+  const stripAbortRef = useRef<AbortController | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(0.5);
+  const [zoomLevel, setZoomLevel] = useState<(typeof ZOOM_OPTIONS)[number]>(1);
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(
     swing.contactMark.timestampSec || swing.trimWindow.startSec,
   );
+  const [displayedFrameId, setDisplayedFrameId] = useState<string | null>(
+    swing.contactMark.frameId ?? null,
+  );
   const [hasConfirmedMark, setHasConfirmedMark] = useState<boolean>(
-    Boolean(swing.contactMark.thumbnailDataUrl || swing.contactMark.kind === 'cannot_see'),
+    Boolean(
+      swing.contactMark.thumbnailDataUrl ||
+        swing.contactMark.kind === 'cannot_see' ||
+        swing.contactMark.frameId,
+    ),
   );
   const [adjacentFrames, setAdjacentFrames] = useState<ForehandAdjacentFrame[]>([]);
+  const [estimatedStepSec, setEstimatedStepSec] = useState<number>(
+    swing.estimatedFrameStepSec ?? 1 / 30,
+  );
+  const [stepPrecision, setStepPrecision] = useState<'exact_decoded' | 'approximate_seek'>(
+    swing.frameStepPrecision ?? 'approximate_seek',
+  );
   const [isExtractingStrip, setIsExtractingStrip] = useState(false);
   const [isCheckingPose, setIsCheckingPose] = useState(false);
   const [showGuides, setShowGuides] = useState(true);
@@ -125,8 +220,9 @@ export function ForehandReviewScreen({
     placeRight: boolean;
   }>({ active: false, normX: 0.5, normY: 0.5, placeRight: true });
   const [whyOpen, setWhyOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
-  const [swingWindowOpen, setSwingWindowOpen] = useState(swing.video.durationSec >= 4.5);
+  const [swingWindowOpen, setSwingWindowOpen] = useState(false);
   const [containerAspect, setContainerAspect] = useState(16 / 9);
   const [stepFeedback, setStepFeedback] = useState<string | null>(null);
 
@@ -134,6 +230,39 @@ export function ForehandReviewScreen({
   useEffect(() => {
     swingRef.current = swing;
   }, [swing]);
+
+  // Reset local editor view cleanly when switching between swings (e.g., Reference vs Swing 2/3/4)
+  useEffect(() => {
+    poseAbortRef.current?.abort();
+    stripAbortRef.current?.abort();
+    setIsPlaying(false);
+    setBallTapMode(false);
+    setBallInvalidatedNotice(false);
+    setStepFeedback(null);
+    setZoomLevel(1);
+    const targetT = swing.contactMark.timestampSec || swing.trimWindow.startSec;
+    setCurrentTimeSec(targetT);
+    setDisplayedFrameId(swing.contactMark.frameId ?? null);
+    setHasConfirmedMark(
+      Boolean(
+        swing.contactMark.thumbnailDataUrl ||
+          swing.contactMark.kind === 'cannot_see' ||
+          swing.contactMark.frameId,
+      ),
+    );
+    setAdjacentFrames([]);
+    setEstimatedStepSec(swing.estimatedFrameStepSec ?? 1 / 30);
+    setStepPrecision(swing.frameStepPrecision ?? 'approximate_seek');
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+        videoRef.current.currentTime = targetT;
+      } catch {
+        // ignore jsdom
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [swing.id]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -159,7 +288,7 @@ export function ForehandReviewScreen({
     v.playbackRate = playbackRate;
   }, [playbackRate]);
 
-  // Pause background video on tab hide
+  // Pause background video on tab hide and abort async jobs on unmount
   useEffect(() => {
     const onVis = () => {
       if (document.hidden && videoRef.current && !videoRef.current.paused) {
@@ -171,6 +300,7 @@ export function ForehandReviewScreen({
     return () => {
       document.removeEventListener('visibilitychange', onVis);
       poseAbortRef.current?.abort();
+      stripAbortRef.current?.abort();
     };
   }, []);
 
@@ -185,8 +315,17 @@ export function ForehandReviewScreen({
         v.currentTime = swingRef.current.trimWindow.startSec;
       }
     };
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
+    const onPlay = () => {
+      setIsPlaying(true);
+      setBallTapMode(false);
+      setZoomLevel(1);
+    };
+    const onPause = () => {
+      setIsPlaying(false);
+      if (Number.isFinite(v.currentTime)) {
+        setCurrentTimeSec(v.currentTime);
+      }
+    };
     v.addEventListener('timeupdate', onTimeUpdate);
     v.addEventListener('play', onPlay);
     v.addEventListener('pause', onPause);
@@ -197,22 +336,111 @@ export function ForehandReviewScreen({
     };
   }, []);
 
-  const seekTo = useCallback((targetSec: number) => {
+  const extractStripAround = useCallback(
+    async (centerTimeSec: number, forSwing: ForehandSwingAttempt) => {
+      stripAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      stripAbortRef.current = ctrl;
+      const runId = ++stripRunIdRef.current;
+      setIsExtractingStrip(true);
+
+      try {
+        const res = await extractForehandAdjacentFrames({
+          videoUrl: forSwing.video.objectUrl,
+          sourceKey: forSwing.video.sourceFingerprint,
+          centerTimeSec,
+          startSec: forSwing.trimWindow.startSec,
+          endSec: forSwing.trimWindow.endSec,
+          knownStepSec: forSwing.estimatedFrameStepSec ?? null,
+          countEachSide: 3,
+          signal: ctrl.signal,
+        });
+        if (stripRunIdRef.current === runId && !ctrl.signal.aborted) {
+          setAdjacentFrames(res.frames);
+          setEstimatedStepSec(res.estimatedFrameStepSec);
+          setStepPrecision(res.precision);
+          setIsExtractingStrip(false);
+          if (
+            swingRef.current.id === forSwing.id &&
+            (swingRef.current.estimatedFrameStepSec !== res.estimatedFrameStepSec ||
+              swingRef.current.frameStepPrecision !== res.precision)
+          ) {
+            onUpdateSwing({
+              ...swingRef.current,
+              estimatedFrameStepSec: res.estimatedFrameStepSec,
+              frameStepPrecision: res.precision,
+            });
+          }
+          return res;
+        }
+      } catch {
+        if (stripRunIdRef.current === runId) {
+          setIsExtractingStrip(false);
+        }
+      }
+      return null;
+    },
+    [onUpdateSwing],
+  );
+
+  // Lightly populate nearby decoded frames when paused on initial load or after scrubbing
+  // so Next / Prev immediately step through real presentation-order frames (60/120/240fps/VFR)!
+  useEffect(() => {
+    if (isPlaying || !swing.video.objectUrl) return;
+    // Skip re-extract if currentTimeSec is already well inside our cached adjacent frame span
+    const uniqueFrames = adjacentFrames.filter((f) => f.isUniqueDecodedFrame);
+    if (uniqueFrames.length >= 3) {
+      const firstT = uniqueFrames[0].timestampSec;
+      const lastT = uniqueFrames[uniqueFrames.length - 1].timestampSec;
+      if (currentTimeSec >= firstT + 0.0005 && currentTimeSec <= lastT - 0.0005) {
+        return;
+      }
+    }
+    const timer = window.setTimeout(() => {
+      void extractStripAround(currentTimeSec, swingRef.current);
+    }, 180);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, currentTimeSec, swing.id]);
+
+  const seekTo = useCallback((targetSec: number, knownFrameId?: string | null) => {
     const v = videoRef.current;
     const clamped = Math.max(
       swingRef.current.trimWindow.startSec,
       Math.min(swingRef.current.trimWindow.endSec, targetSec),
     );
+    const token = ++seekTokenRef.current;
     setCurrentTimeSec(clamped);
+    // Cancel active ball-tap mode if player moves away from the marked frame
+    if (Math.abs(clamped - swingRef.current.contactMark.timestampSec) > 0.0005) {
+      setBallTapMode(false);
+    }
+    if (knownFrameId !== undefined) {
+      setDisplayedFrameId(knownFrameId);
+    } else {
+      setDisplayedFrameId(null);
+    }
     if (v) {
       if (!v.paused) v.pause();
-      try {
-        v.currentTime = clamped;
-      } catch {
-        // ignore jsdom
-      }
+      void waitForVideoSeek(v, clamped).then((landed) => {
+        if (seekTokenRef.current !== token) return;
+        setCurrentTimeSec(landed);
+        if (knownFrameId !== undefined) {
+          setDisplayedFrameId(knownFrameId);
+        } else {
+          const { pixelSig } = computeVideoFrameSignature(v);
+          setDisplayedFrameId(
+            buildDecodedFrameId(
+              swingRef.current.video.sourceFingerprint ?? 'local',
+              landed,
+              pixelSig,
+              stepPrecision === 'approximate_seek',
+            ),
+          );
+        }
+      });
     }
-  }, []);
+  }, [stepPrecision]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -231,104 +459,102 @@ export function ForehandReviewScreen({
     }
   }, [playbackRate]);
 
+  // Real presentation-order frame stepping (uses discovered decoded frames; never hardcoded 1/30s!)
   const handleStepFrame = useCallback(
     (dir: -1 | 1) => {
       const v = videoRef.current;
-      const stepSec = 1 / 30;
-      const prevTime = v ? v.currentTime : currentTimeSec;
+      const prevTime = v && Number.isFinite(v.currentTime) && v.readyState >= 2 ? v.currentTime : currentTimeSec;
+      setBallTapMode(false);
+
+      // 1. Prefer exact neighboring unique decoded frame from our cached presentation sequence
+      const uniqueFrames = adjacentFrames.filter((f) => f.isUniqueDecodedFrame);
+      if (uniqueFrames.length > 0) {
+        let bestIdx = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < uniqueFrames.length; i += 1) {
+          const d = Math.abs(uniqueFrames[i].timestampSec - prevTime);
+          if (d < bestDiff) {
+            bestDiff = d;
+            bestIdx = i;
+          }
+        }
+        // Only jump to neighbor in cached sequence if we're close to that index
+        if (bestDiff <= Math.max(0.018, estimatedStepSec * 0.9)) {
+          const neighborIdx = bestIdx + dir;
+          if (neighborIdx >= 0 && neighborIdx < uniqueFrames.length) {
+            const neighbor = uniqueFrames[neighborIdx];
+            setStepFeedback(null);
+            seekTo(neighbor.timestampSec, neighbor.frameId);
+            return;
+          }
+        }
+      }
+
+      // 2. Otherwise step by discovered cadence (`estimatedStepSec`), never silently assuming 30fps
+      const stepSec = Math.max(0.002, estimatedStepSec);
       const target = Math.max(
         swingRef.current.trimWindow.startSec,
         Math.min(swingRef.current.trimWindow.endSec, prevTime + dir * stepSec),
       );
+      const token = ++seekTokenRef.current;
       if (v) {
         if (!v.paused) v.pause();
-        const checkAfter = () => {
-          const landed = v.currentTime;
+        void waitForVideoSeek(v, target).then((landed) => {
+          if (seekTokenRef.current !== token) return;
           setCurrentTimeSec(landed);
-          if (Math.abs(landed - prevTime) < 0.002 && Math.abs(target - prevTime) > 0.005) {
-            setStepFeedback('Decoder stayed on the same frame—scrub slightly further or use Between these frames.');
+          const { pixelSig } = computeVideoFrameSignature(v);
+          setDisplayedFrameId(
+            buildDecodedFrameId(
+              swingRef.current.video.sourceFingerprint ?? 'local',
+              landed,
+              pixelSig,
+              stepPrecision === 'approximate_seek',
+            ),
+          );
+          if (Math.abs(landed - prevTime) < 0.0005 && Math.abs(target - prevTime) > 0.001) {
+            setStepFeedback(
+              'This browser stayed on the same decoded image—scrub slightly further or use Between these frames.',
+            );
           } else {
             setStepFeedback(null);
           }
-        };
-        v.addEventListener('seeked', checkAfter, { once: true });
-        try {
-          v.currentTime = target;
-        } catch {
-          setCurrentTimeSec(target);
-        }
+        });
       } else {
         setCurrentTimeSec(target);
       }
     },
-    [currentTimeSec],
+    [adjacentFrames, currentTimeSec, estimatedStepSec, seekTo, stepPrecision],
   );
 
-  const captureCurrentThumb = useCallback((): string | null => {
-    const v = videoRef.current;
-    if (!v || v.readyState < 2 || v.videoWidth === 0) return null;
-    try {
-      const cw = 320;
-      const ch = Math.max(120, Math.round((v.videoHeight / v.videoWidth) * cw));
-      const c = document.createElement('canvas');
-      c.width = cw;
-      c.height = ch;
-      const ctx = c.getContext('2d');
-      if (!ctx) return null;
-      ctx.drawImage(v, 0, 0, cw, ch);
-      return c.toDataURL('image/jpeg', 0.78);
-    } catch {
-      return null;
-    }
-  }, []);
-
-  const runPoseAndStripForMark = useCallback(
-    async (nextSwing: ForehandSwingAttempt, centerTimeSec: number) => {
+  const runPoseCheck = useCallback(
+    async (
+      forSwing: ForehandSwingAttempt,
+      markTimeSec: number,
+      markFrameId: string | null,
+    ) => {
       poseAbortRef.current?.abort();
       const ctrl = new AbortController();
       poseAbortRef.current = ctrl;
       const runId = ++poseRunIdRef.current;
 
-      setIsExtractingStrip(true);
-      setIsCheckingPose(true);
-
-      // 1. Extract compact strip of 5 adjacent real frames
-      try {
-        const strip = await extractForehandAdjacentFrames({
-          videoUrl: nextSwing.video.objectUrl,
-          centerTimeSec,
-          startSec: nextSwing.trimWindow.startSec,
-          endSec: nextSwing.trimWindow.endSec,
-          signal: ctrl.signal,
-        });
-        if (poseRunIdRef.current === runId) {
-          setAdjacentFrames(strip);
-          setIsExtractingStrip(false);
-        }
-      } catch {
-        if (poseRunIdRef.current === runId) {
-          setIsExtractingStrip(false);
-        }
-      }
-
-      // 2. Run optional on-device hip-midpoint pose check (gracefully degrades on error!)
-      if (nextSwing.contactMark.kind === 'cannot_see') {
-        if (poseRunIdRef.current === runId) {
-          setIsCheckingPose(false);
-        }
+      if (forSwing.contactMark.kind === 'cannot_see') {
+        setIsCheckingPose(false);
         return;
       }
 
+      setIsCheckingPose(true);
       try {
         const snapshot = await detectForehandPoseAtMark({
-          videoUrl: nextSwing.video.objectUrl,
-          markTimeSec: centerTimeSec,
-          startSec: nextSwing.trimWindow.startSec,
-          endSec: nextSwing.trimWindow.endSec,
-          dominantHand: nextSwing.dominantHand,
+          videoUrl: forSwing.video.objectUrl,
+          sourceKey: forSwing.video.sourceFingerprint ?? 'local',
+          markTimeSec,
+          markFrameId,
+          startSec: forSwing.trimWindow.startSec,
+          endSec: forSwing.trimWindow.endSec,
+          dominantHand: forSwing.dominantHand,
           signal: ctrl.signal,
         });
-        if (poseRunIdRef.current === runId && !ctrl.signal.aborted) {
+        if (poseRunIdRef.current === runId && !ctrl.signal.aborted && swingRef.current.id === forSwing.id) {
           onUpdateSwing({
             ...swingRef.current,
             poseSnapshot: snapshot,
@@ -346,30 +572,91 @@ export function ForehandReviewScreen({
   );
 
   const handleConfirmMark = useCallback(
-    (kind: 'single_frame' | 'between_frames' | 'cannot_see', overrideTimeSec?: number) => {
+    async (
+      kind: 'single_frame' | 'between_frames' | 'cannot_see',
+      overrideFrame?: { timestampSec: number; frameId?: string | null; dataUrl?: string | null },
+    ) => {
       const v = videoRef.current;
       const wasPlaying = Boolean(v && !v.paused);
       if (v && wasPlaying) v.pause();
-      const t =
-        overrideTimeSec ?? (wasPlaying && v && v.readyState >= 2 ? v.currentTime : currentTimeSec);
-      const thumb = captureCurrentThumb();
-      const intervalEnd =
-        kind === 'between_frames'
-          ? Math.min(swingRef.current.trimWindow.endSec, Number((t + 1 / 30).toFixed(4)))
-          : null;
+
+      let landedTime =
+        overrideFrame?.timestampSec ??
+        (wasPlaying && v && v.readyState >= 2 ? v.currentTime : currentTimeSec);
+
+      if (v && overrideFrame && Math.abs(v.currentTime - overrideFrame.timestampSec) > 0.0005) {
+        landedTime = await waitForVideoSeek(v, overrideFrame.timestampSec);
+      }
+
+      const capture = v ? computeVideoFrameSignature(v) : { dataUrl: null, pixelSig: 'no_video' };
+      const thumb = overrideFrame?.dataUrl ?? capture.dataUrl;
+
+      // Match against cached unique decoded frames for stable frameId
+      const uniqueFrames = adjacentFrames.filter((f) => f.isUniqueDecodedFrame);
+      const matchedTile = uniqueFrames.find(
+        (f) => Math.abs(f.timestampSec - landedTime) <= 0.001,
+      );
+      const resolvedFrameId =
+        overrideFrame?.frameId ??
+        matchedTile?.frameId ??
+        displayedFrameId ??
+        buildDecodedFrameId(
+          swingRef.current.video.sourceFingerprint ?? 'local',
+          landedTime,
+          capture.pixelSig,
+          stepPrecision === 'approximate_seek',
+        );
+
+      // For "Between these frames", bind to the ACTUAL next distinct decoded frame (never +1/30s!)
+      let intervalEndSec: number | null = null;
+      let intervalEndFrameId: string | null = null;
+      let intervalEndThumb: string | null = null;
+
+      if (kind === 'between_frames') {
+        const nextTile = uniqueFrames.find((f) => f.timestampSec > landedTime + 0.0008);
+        if (nextTile) {
+          intervalEndSec = nextTile.timestampSec;
+          intervalEndFrameId = nextTile.frameId;
+          intervalEndThumb = nextTile.dataUrl;
+        } else {
+          const nextStepTarget = Math.min(
+            swingRef.current.trimWindow.endSec,
+            Number((landedTime + Math.max(0.004, estimatedStepSec)).toFixed(6)),
+          );
+          intervalEndSec = nextStepTarget;
+          if (v && nextStepTarget > landedTime + 0.0005) {
+            const nextLanded = await waitForVideoSeek(v, nextStepTarget);
+            const nextCap = computeVideoFrameSignature(v);
+            intervalEndSec = nextLanded;
+            intervalEndThumb = nextCap.dataUrl;
+            intervalEndFrameId = buildDecodedFrameId(
+              swingRef.current.video.sourceFingerprint ?? 'local',
+              nextLanded,
+              nextCap.pixelSig,
+              stepPrecision === 'approximate_seek',
+            );
+            // Return cleanly to the first bounding frame
+            await waitForVideoSeek(v, landedTime);
+          }
+        }
+      }
 
       const { mark, ballPointInvalidated } = updateForehandContactMark(
         swingRef.current.contactMark,
         {
           kind,
-          timestampSec: Number(t.toFixed(4)),
-          intervalEndSec: intervalEnd,
+          timestampSec: Number(landedTime.toFixed(6)),
+          frameId: resolvedFrameId,
+          intervalEndSec,
+          intervalEndFrameId,
+          intervalEndThumbnailDataUrl: intervalEndThumb,
           isApproximate: kind === 'between_frames',
           thumbnailDataUrl: thumb ?? swingRef.current.contactMark.thumbnailDataUrl,
         },
       );
 
       setCurrentTimeSec(mark.timestampSec);
+      setDisplayedFrameId(resolvedFrameId);
       setHasConfirmedMark(true);
       setBallInvalidatedNotice(ballPointInvalidated);
       if (kind === 'cannot_see') {
@@ -378,14 +665,26 @@ export function ForehandReviewScreen({
 
       const updated: ForehandSwingAttempt = {
         ...swingRef.current,
+        provisional: false,
         contactMark: mark,
         poseSnapshot:
           kind === 'cannot_see' ? EMPTY_POSE_SNAPSHOT : swingRef.current.poseSnapshot,
       };
       onUpdateSwing(updated);
-      void runPoseAndStripForMark(updated, mark.timestampSec);
+
+      await extractStripAround(mark.timestampSec, updated);
+      void runPoseCheck(updated, mark.timestampSec, resolvedFrameId);
     },
-    [captureCurrentThumb, currentTimeSec, onUpdateSwing, runPoseAndStripForMark],
+    [
+      adjacentFrames,
+      currentTimeSec,
+      displayedFrameId,
+      estimatedStepSec,
+      extractStripAround,
+      onUpdateSwing,
+      runPoseCheck,
+      stepPrecision,
+    ],
   );
 
   const handleMarkSwingWindowAtPlayhead = useCallback(() => {
@@ -400,7 +699,7 @@ export function ForehandReviewScreen({
     seekTo(center);
   }, [currentTimeSec, onUpdateSwing, seekTo]);
 
-  // Draw magnified loupe inset AWAY from pointer/fingertip
+  // Edge-safe magnified loupe inset AWAY from pointer/fingertip
   const drawLoupeAt = useCallback((normX: number, normY: number) => {
     const v = videoRef.current;
     const loupe = loupeCanvasRef.current;
@@ -408,11 +707,14 @@ export function ForehandReviewScreen({
     const ctx = loupe.getContext('2d');
     if (!ctx) return;
 
-    const vw = v.videoWidth;
-    const vh = v.videoHeight;
-    const cropSize = Math.max(40, Math.min(vw, vh) * 0.22);
-    const sx = Math.max(0, Math.min(vw - cropSize, normX * vw - cropSize / 2));
-    const sy = Math.max(0, Math.min(vh - cropSize, normY * vh - cropSize / 2));
+    const geom = computeEdgeSafeLoupeGeometry({
+      normX,
+      normY,
+      videoWidth: v.videoWidth,
+      videoHeight: v.videoHeight,
+      loupeSizePx: loupe.width,
+      zoomFactor: 3.4,
+    });
 
     ctx.clearRect(0, 0, loupe.width, loupe.height);
     ctx.save();
@@ -420,12 +722,22 @@ export function ForehandReviewScreen({
       ctx.translate(loupe.width, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(v, sx, sy, cropSize, cropSize, 0, 0, loupe.width, loupe.height);
+    ctx.drawImage(
+      v,
+      geom.srcX,
+      geom.srcY,
+      geom.srcSize,
+      geom.srcSize,
+      0,
+      0,
+      loupe.width,
+      loupe.height,
+    );
     ctx.restore();
 
-    // Subtle crosshair at exact center
-    const cx = loupe.width / 2;
-    const cy = loupe.height / 2;
+    // Crosshair lands on the EXACT selected pixel even near all 4 edges & when mirrored!
+    const cx = swingRef.current.isMirrored ? loupe.width - geom.crosshairX : geom.crosshairX;
+    const cy = geom.crosshairY;
     ctx.strokeStyle = '#d4ff2a';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -441,6 +753,8 @@ export function ForehandReviewScreen({
     ctx.stroke();
   }, []);
 
+  const videoAspect = getUprightVideoAspect(swing.video);
+
   const handleStagePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!ballTapMode || !stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
@@ -448,14 +762,14 @@ export function ForehandReviewScreen({
       clientX: e.clientX,
       clientY: e.clientY,
       containerRect: rect,
-      videoAspect: swing.video.aspectRatio || 16 / 9,
+      videoAspect,
       isMirrored: swing.isMirrored,
+      zoom: zoomLevel,
     });
     if (!mapped.insideVideo) {
       setLoupeState((prev) => (prev.active ? { ...prev, active: false } : prev));
       return;
     }
-    // Keep loupe in opposite top corner away from pointer/fingertip
     const pointerOnLeft = e.clientX - rect.left < rect.width / 2;
     setLoupeState({
       active: true,
@@ -473,14 +787,19 @@ export function ForehandReviewScreen({
       clientX: e.clientX,
       clientY: e.clientY,
       containerRect: rect,
-      videoAspect: swing.video.aspectRatio || 16 / 9,
+      videoAspect,
       isMirrored: swing.isMirrored,
+      zoom: zoomLevel,
     });
     setLoupeState((prev) => ({ ...prev, active: false }));
     if (!mapped.insideVideo) return;
 
-    // Ensure video is paused right on the marked frame when placing ball dot
-    seekTo(swing.contactMark.timestampSec);
+    // Only accept placement if paused on the marked frame (no silent binding onto a different frame!)
+    if (isPlaying || Math.abs(currentTimeSec - swing.contactMark.timestampSec) > Math.max(0.015, estimatedStepSec * 0.7)) {
+      setBallTapMode(false);
+      return;
+    }
+
     const updatedMark = setForehandBallPoint(swing.contactMark, {
       normX: mapped.normX,
       normY: mapped.normY,
@@ -490,15 +809,33 @@ export function ForehandReviewScreen({
     onUpdateSwing({ ...swing, contactMark: updatedMark });
   };
 
-  const assessment = useMemo(() => evaluateForehandPosition(swing), [swing]);
-  const videoAspect = swing.video.aspectRatio || 16 / 9;
+  const handleSwitchDominantHand = (hand: DominantHand) => {
+    const { swing: updated, wristCleared } = updateForehandDominantHand(swing, hand);
+    onUpdateSwing(updated);
+    if (wristCleared && hasConfirmedMark && updated.contactMark.kind !== 'cannot_see') {
+      void runPoseCheck(
+        updated,
+        updated.contactMark.timestampSec,
+        updated.contactMark.frameId ?? null,
+      );
+    }
+  };
 
-  const isNearMarkedFrame =
-    hasConfirmedMark && Math.abs(currentTimeSec - swing.contactMark.timestampSec) <= 0.06;
+  const assessment = useMemo(() => evaluateForehandPosition(swing), [swing]);
+
+  // Strict frame-bound guide visibility: hides whenever playing OR away from marked frame!
+  const frameMatchToleranceSec = Math.max(0.012, Math.min(0.025, estimatedStepSec * 0.6));
+  const isOnMarkedFrame =
+    hasConfirmedMark &&
+    !isPlaying &&
+    (displayedFrameId && swing.contactMark.frameId
+      ? displayedFrameId === swing.contactMark.frameId ||
+        Math.abs(currentTimeSec - swing.contactMark.timestampSec) <= frameMatchToleranceSec
+      : Math.abs(currentTimeSec - swing.contactMark.timestampSec) <= frameMatchToleranceSec);
 
   const hipGuidePct =
     showGuides &&
-    isNearMarkedFrame &&
+    isOnMarkedFrame &&
     assessment.canShowHipGuide &&
     swing.poseSnapshot.hipMidpointNormX !== null
       ? mapVideoNormToContainerPct({
@@ -510,10 +847,12 @@ export function ForehandReviewScreen({
         })
       : null;
 
+  const ballDotBound = isBallPointBoundToMark(swing.contactMark.ballPoint, swing.contactMark);
   const ballDotPct =
     showGuides &&
-    isNearMarkedFrame &&
+    isOnMarkedFrame &&
     assessment.canShowBallDot &&
+    ballDotBound &&
     swing.contactMark.ballPoint !== null
       ? mapVideoNormToContainerPct({
           normX: swing.contactMark.ballPoint.normX,
@@ -531,6 +870,9 @@ export function ForehandReviewScreen({
   };
 
   const trimSpan = Math.max(0.05, swing.trimWindow.endSec - swing.trimWindow.startSec);
+  const isPortrait = swing.video.orientation === 'portrait';
+  const stepFpsLabel =
+    estimatedStepSec > 0 ? `${Math.round(1 / estimatedStepSec)} fps` : 'step';
 
   return (
     <main className="page-container forehand-review-page">
@@ -540,15 +882,15 @@ export function ForehandReviewScreen({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span className="section-label" style={{ margin: 0 }}>
               {isMarkingSecondSwing
-                ? 'Forehand · Swing B (for comparison)'
-                : `Forehand · Swing ${swing.label}`}
+                ? `Forehand · ${swing.label}`
+                : `Forehand · ${swing.label}`}
             </span>
             {hasConfirmedMark && (
               <span className="badge badge-lime">
                 {swing.contactMark.kind === 'cannot_see'
                   ? 'Contact not visible'
                   : swing.contactMark.isApproximate
-                    ? 'Marked by you · Approximate'
+                    ? 'Marked by you · Between frames'
                     : 'Marked by you'}
               </span>
             )}
@@ -569,7 +911,7 @@ export function ForehandReviewScreen({
               className="btn btn-sm"
               onClick={onCancelSecondSwing}
             >
-              Cancel Swing B
+              Cancel
             </button>
           )}
           {hasSecondSwing && !isMarkingSecondSwing && (
@@ -580,7 +922,7 @@ export function ForehandReviewScreen({
               onClick={onOpenCompare}
             >
               <Columns2 size={14} />
-              <span>See A vs B</span>
+              <span>Compare swings</span>
             </button>
           )}
         </div>
@@ -589,54 +931,70 @@ export function ForehandReviewScreen({
       {/* Main two-column layout on desktop; Video directly below headline on mobile */}
       <div className="forehand-workspace-grid">
         <div className="forehand-video-col">
-          {/* Large video viewport with optional subtle hip guide, player ball dot, and offset magnifier */}
+          {/* Large video viewport (portrait-friendly height!) with optional zoom, hip guide, ball dot, and edge-safe loupe */}
           <div
             ref={stageRef}
             id="forehand-video-stage"
-            className={`forehand-stage${ballTapMode ? ' ball-tap-active' : ''}`}
+            className={`forehand-stage${ballTapMode ? ' ball-tap-active' : ''}${isPortrait ? ' forehand-stage-portrait' : ''}`}
+            data-orientation={swing.video.orientation}
             onPointerMove={handleStagePointerMove}
             onPointerUp={handleStagePointerUp}
             onPointerLeave={() => setLoupeState((prev) => ({ ...prev, active: false }))}
           >
-            <video
-              ref={videoRef}
-              id="forehand-video"
-              src={swing.video.objectUrl}
-              playsInline
-              muted
-              preload="auto"
-              className="forehand-stage-video"
-              style={swing.isMirrored ? { transform: 'scaleX(-1)' } : undefined}
-              onLoadedMetadata={() => {
-                if (videoRef.current) {
-                  videoRef.current.currentTime = currentTimeSec;
-                }
-              }}
-            />
-
-            {/* Subtle vertical hip-midpoint guide (Pose model) */}
-            {hipGuidePct && (
-              <div
-                id="forehand-hip-guide"
-                className="forehand-hip-line"
-                style={{ left: `${hipGuidePct.leftPct}%` }}
-                aria-label="Vertical hip midpoint guide (Pose model)"
-              >
-                <span className="forehand-guide-tag">Hip line</span>
-              </div>
-            )}
-
-            {/* Player-marked ball point */}
-            {ballDotPct && (
-              <div
-                id="forehand-ball-dot"
-                className="forehand-ball-marker"
-                style={{ left: `${ballDotPct.leftPct}%`, top: `${ballDotPct.topPct}%` }}
-                aria-label="Ball point marked by you"
+            <div
+              className="forehand-stage-zoom-layer"
+              style={
+                zoomLevel !== 1
+                  ? { transform: `scale(${zoomLevel})`, transformOrigin: 'center center' }
+                  : undefined
+              }
+            >
+              <video
+                ref={videoRef}
+                id="forehand-video"
+                src={swing.video.objectUrl}
+                playsInline
+                muted
+                preload="auto"
+                className="forehand-stage-video"
+                style={swing.isMirrored ? { transform: 'scaleX(-1)' } : undefined}
+                onLoadedMetadata={() => {
+                  if (videoRef.current) {
+                    videoRef.current.currentTime = currentTimeSec;
+                  }
+                }}
               />
-            )}
 
-            {/* Magnified loupe positioned AWAY from fingertip/cursor */}
+              {/* Subtle vertical hip-midpoint guide (Pose model) */}
+              {hipGuidePct && (
+                <div
+                  id="forehand-hip-guide"
+                  className="forehand-hip-line"
+                  style={{ left: `${hipGuidePct.leftPct}%` }}
+                  aria-label={
+                    assessment.hipGuideIsNearbyEstimate
+                      ? 'Vertical hip midpoint guide (nearby frame estimate)'
+                      : 'Vertical hip midpoint guide (Pose model)'
+                  }
+                >
+                  <span className="forehand-guide-tag">
+                    {assessment.hipGuideIsNearbyEstimate ? 'Hip (nearby frame)' : 'Hip line'}
+                  </span>
+                </div>
+              )}
+
+              {/* Player-marked ball point (strictly bound to this decoded frame!) */}
+              {ballDotPct && (
+                <div
+                  id="forehand-ball-dot"
+                  className="forehand-ball-marker"
+                  style={{ left: `${ballDotPct.leftPct}%`, top: `${ballDotPct.topPct}%` }}
+                  aria-label="Ball point marked by you"
+                />
+              )}
+            </div>
+
+            {/* Edge-safe magnified loupe positioned AWAY from fingertip/cursor */}
             <canvas
               ref={loupeCanvasRef}
               id="forehand-ball-loupe"
@@ -655,10 +1013,46 @@ export function ForehandReviewScreen({
             {/* Clean minimal bottom-left time readout when paused */}
             {!isPlaying && (
               <div className="forehand-hud-chip mono">
-                {currentTimeSec.toFixed(2)}s · {playbackRate}×
+                {currentTimeSec.toFixed(3)}s · {playbackRate}×
+                {zoomLevel > 1 ? ` · ${zoomLevel}× zoom` : ''}
               </div>
             )}
           </div>
+
+          {/* Inline quick direction prompt directly under video if not yet confirmed */}
+          {!swing.directionConfirmed && (
+            <div id="forehand-inline-direction" className="forehand-inline-direction">
+              <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>
+                Which way are you hitting?
+              </span>
+              <div className="consistency-phase-pills" role="group" aria-label="Hitting direction">
+                {(
+                  [
+                    { id: 'left_to_right', label: 'Left → Right' },
+                    { id: 'right_to_left', label: 'Right → Left' },
+                  ] as Array<{ id: HittingDirection; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    id={`btn-dir-${opt.id}`}
+                    type="button"
+                    className="speed-pill"
+                    data-active={false}
+                    onClick={() =>
+                      onUpdateSwing(
+                        updateForehandOrientation(swing, {
+                          hittingDirection: opt.id,
+                          directionConfirmed: true,
+                        }),
+                      )
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Scrubber & Playback Bar */}
           <div className="forehand-controls-bar panel">
@@ -668,7 +1062,7 @@ export function ForehandReviewScreen({
               aria-label="Scrub forehand video"
               min={swing.trimWindow.startSec}
               max={swing.trimWindow.endSec}
-              step={0.01}
+              step={Math.min(0.01, Math.max(0.002, Number((estimatedStepSec / 2).toFixed(4))))}
               value={Math.max(
                 swing.trimWindow.startSec,
                 Math.min(swing.trimWindow.endSec, currentTimeSec),
@@ -693,7 +1087,11 @@ export function ForehandReviewScreen({
                   type="button"
                   className="btn btn-sm"
                   onClick={() => handleStepFrame(-1)}
-                  aria-label="Previous frame"
+                  aria-label={
+                    stepPrecision === 'exact_decoded'
+                      ? 'Previous decoded frame'
+                      : 'Previous approximate step'
+                  }
                 >
                   <ChevronLeft size={14} />
                   <span>Prev</span>
@@ -703,11 +1101,24 @@ export function ForehandReviewScreen({
                   type="button"
                   className="btn btn-sm"
                   onClick={() => handleStepFrame(1)}
-                  aria-label="Next frame"
+                  aria-label={
+                    stepPrecision === 'exact_decoded'
+                      ? 'Next decoded frame'
+                      : 'Next approximate step'
+                  }
                 >
                   <span>Next</span>
                   <ChevronRight size={14} />
                 </button>
+                <span
+                  id="forehand-step-precision"
+                  className="mono"
+                  style={{ fontSize: 11, color: 'var(--text-muted)' }}
+                >
+                  {stepPrecision === 'exact_decoded'
+                    ? `1 frame (~${stepFpsLabel})`
+                    : `~${Math.round(estimatedStepSec * 1000)}ms approx`}
+                </span>
               </div>
 
               <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -722,6 +1133,31 @@ export function ForehandReviewScreen({
                     {rate}×
                   </button>
                 ))}
+                {!isPlaying && (
+                  <button
+                    id="btn-forehand-zoom"
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => {
+                      const nextIdx = (ZOOM_OPTIONS.indexOf(zoomLevel) + 1) % ZOOM_OPTIONS.length;
+                      setZoomLevel(ZOOM_OPTIONS[nextIdx]);
+                    }}
+                    title="Zoom paused frame"
+                  >
+                    <ZoomIn size={13} />
+                    <span>{zoomLevel === 1 ? 'Zoom' : `${zoomLevel}×`}</span>
+                  </button>
+                )}
+                {zoomLevel > 1 && (
+                  <button
+                    id="btn-forehand-zoom-reset"
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setZoomLevel(1)}
+                  >
+                    Reset view
+                  </button>
+                )}
                 <button
                   id="btn-forehand-toggle-guides"
                   type="button"
@@ -741,21 +1177,28 @@ export function ForehandReviewScreen({
             )}
           </div>
 
+          {/* Optional multi-swing practice strip directly below player */}
+          {attemptStripNode}
+
           {/* Primary Contact-Marking Bar */}
           <section className="panel forehand-mark-bar" aria-label="Mark near contact">
             <div className="finding-card-top" style={{ flexWrap: 'wrap', gap: 8 }}>
               <span style={{ fontSize: 13.5, color: 'var(--text-primary)', fontWeight: 500 }}>
-                Choose the frame where the ball looks closest to the strings.
+                {hasConfirmedMark
+                  ? 'Refine your contact mark or tap the ball.'
+                  : 'Pause where the ball looks closest to the strings.'}
               </span>
               {hasConfirmedMark && (
                 <button
                   id="btn-forehand-jump-mark"
                   type="button"
                   className="btn btn-sm btn-ghost"
-                  onClick={() => seekTo(swing.contactMark.timestampSec)}
+                  onClick={() =>
+                    seekTo(swing.contactMark.timestampSec, swing.contactMark.frameId ?? null)
+                  }
                 >
                   <RotateCcw size={13} />
-                  <span>Jump to my mark ({swing.contactMark.timestampSec.toFixed(2)}s)</span>
+                  <span>My mark ({swing.contactMark.timestampSec.toFixed(2)}s)</span>
                 </button>
               )}
             </div>
@@ -764,8 +1207,8 @@ export function ForehandReviewScreen({
               <button
                 id="btn-mark-near-contact"
                 type="button"
-                className="btn btn-primary"
-                onClick={() => handleConfirmMark('single_frame')}
+                className={hasConfirmedMark ? 'btn btn-sm btn-secondary-lime' : 'btn btn-primary'}
+                onClick={() => void handleConfirmMark('single_frame')}
               >
                 <Target size={15} />
                 <span>
@@ -779,7 +1222,7 @@ export function ForehandReviewScreen({
                 id="btn-mark-between-frames"
                 type="button"
                 className="btn btn-sm"
-                onClick={() => handleConfirmMark('between_frames')}
+                onClick={() => void handleConfirmMark('between_frames')}
               >
                 Between these frames
               </button>
@@ -788,11 +1231,50 @@ export function ForehandReviewScreen({
                 id="btn-mark-cannot-see"
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={() => handleConfirmMark('cannot_see')}
+                onClick={() => void handleConfirmMark('cannot_see')}
               >
                 Can’t see contact
               </button>
             </div>
+
+            {/* Between-frames dual bounding thumbnails so uncertainty is visually honest */}
+            {hasConfirmedMark &&
+              swing.contactMark.kind === 'between_frames' &&
+              swing.contactMark.thumbnailDataUrl && (
+                <div id="forehand-between-pair" className="forehand-between-pair">
+                  <span className="section-label" style={{ margin: 0 }}>
+                    Bounding frames around contact ({swing.contactMark.timestampSec.toFixed(3)}s –{' '}
+                    {(swing.contactMark.intervalEndSec ?? swing.contactMark.timestampSec).toFixed(3)}s)
+                  </span>
+                  <div className="forehand-between-grid">
+                    <div className="forehand-between-card">
+                      <img
+                        src={swing.contactMark.thumbnailDataUrl}
+                        alt="Frame before contact"
+                        className="forehand-strip-img"
+                        style={swing.isMirrored ? { transform: 'scaleX(-1)' } : undefined}
+                      />
+                      <span className="mono forehand-strip-time">
+                        Frame 1 · {swing.contactMark.timestampSec.toFixed(3)}s
+                      </span>
+                    </div>
+                    {swing.contactMark.intervalEndThumbnailDataUrl && (
+                      <div className="forehand-between-card">
+                        <img
+                          src={swing.contactMark.intervalEndThumbnailDataUrl}
+                          alt="Frame after contact"
+                          className="forehand-strip-img"
+                          style={swing.isMirrored ? { transform: 'scaleX(-1)' } : undefined}
+                        />
+                        <span className="mono forehand-strip-time">
+                          Frame 2 ·{' '}
+                          {(swing.contactMark.intervalEndSec ?? swing.contactMark.timestampSec).toFixed(3)}s
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
             {/* Optional Ball Tap Control once a contact frame is confirmed */}
             {hasConfirmedMark && swing.contactMark.kind !== 'cannot_see' && (
@@ -802,7 +1284,7 @@ export function ForehandReviewScreen({
                   type="button"
                   className={`btn btn-sm ${ballTapMode ? 'btn-primary' : 'btn-secondary-lime'}`}
                   onClick={() => {
-                    seekTo(swing.contactMark.timestampSec);
+                    seekTo(swing.contactMark.timestampSec, swing.contactMark.frameId ?? null);
                     setBallTapMode((v) => !v);
                   }}
                 >
@@ -838,39 +1320,44 @@ export function ForehandReviewScreen({
               <div className="alert-box alert-box-info" style={{ padding: '8px 10px', fontSize: 12 }}>
                 <AlertCircle size={14} style={{ flexShrink: 0 }} />
                 <span>
-                  Contact frame changed—your previous ball point was cleared so Replay 360 never
-                  carries an old ball dot onto a different frame. Tap the ball again if you can see
-                  it clearly.
+                  Frame changed—your previous ball point was cleared so an old dot never carries
+                  onto a different image. Tap the ball again if it’s clear here.
                 </span>
               </div>
             )}
 
-            {/* Compact strip of real adjacent decoded frames */}
+            {/* Single horizontal scrollable strip of real adjacent decoded frames */}
             {(isExtractingStrip || adjacentFrames.length > 0) && (
               <div id="forehand-adjacent-strip" className="forehand-adjacent-strip">
                 <span className="section-label" style={{ margin: 0 }}>
                   {isExtractingStrip
-                    ? 'Extracting nearby frames…'
-                    : 'Nearby decoded frames (tap any frame to refine your mark)'}
+                    ? 'Reading nearby frames…'
+                    : 'Nearby decoded frames (swipe & tap to refine)'}
                 </span>
-                <div className="forehand-strip-grid">
+                <div className="forehand-strip-row">
                   {adjacentFrames.map((frame, i) => {
                     const isSelected =
-                      Math.abs(frame.timestampSec - swing.contactMark.timestampSec) <= 0.012;
+                      swing.contactMark.frameId
+                        ? frame.frameId === swing.contactMark.frameId
+                        : Math.abs(frame.timestampSec - swing.contactMark.timestampSec) <= 0.002;
                     return (
                       <button
-                        key={`${frame.timestampSec}-${i}`}
+                        key={`${frame.frameId || frame.timestampSec}-${i}`}
                         type="button"
                         className="forehand-strip-tile"
                         data-active={isSelected}
                         onClick={() => {
-                          seekTo(frame.timestampSec);
-                          handleConfirmMark('single_frame', frame.timestampSec);
+                          seekTo(frame.timestampSec, frame.frameId);
+                          void handleConfirmMark('single_frame', {
+                            timestampSec: frame.timestampSec,
+                            frameId: frame.frameId,
+                            dataUrl: frame.dataUrl,
+                          });
                         }}
                       >
                         <img
                           src={frame.dataUrl}
-                          alt={`Frame at ${frame.timestampSec.toFixed(2)}s`}
+                          alt={`Frame at ${frame.timestampSec.toFixed(3)}s`}
                           className="forehand-strip-img"
                           style={swing.isMirrored ? { transform: 'scaleX(-1)' } : undefined}
                         />
@@ -914,7 +1401,7 @@ export function ForehandReviewScreen({
                       className="btn btn-sm btn-secondary-lime"
                       onClick={handleMarkSwingWindowAtPlayhead}
                     >
-                      Mark this swing around {currentTimeSec.toFixed(1)}s
+                      Center window around {currentTimeSec.toFixed(1)}s
                     </button>
                     <button
                       type="button"
@@ -984,7 +1471,7 @@ export function ForehandReviewScreen({
             <p className="finding-sub" style={{ margin: 0 }}>
               {hasConfirmedMark
                 ? assessment.observation
-                : 'Step to the frame where the ball looks closest to your strings, then tap Mark near contact. You can also compare two swings right away.'}
+                : 'Step to the frame where the ball looks closest to your strings, then tap Mark near contact.'}
             </p>
 
             {hasConfirmedMark && assessment.handPathObservation && (
@@ -1008,161 +1495,8 @@ export function ForehandReviewScreen({
               </p>
             </div>
 
-            {/* Primary Compare CTA */}
-            {!isMarkingSecondSwing ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {hasSecondSwing && (
-                  <button
-                    id="btn-side-see-a-vs-b"
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ width: '100%' }}
-                    onClick={onOpenCompare}
-                  >
-                    <Columns2 size={15} />
-                    <span>See A vs B</span>
-                  </button>
-                )}
-                <button
-                  id="btn-compare-another-forehand"
-                  type="button"
-                  className={hasSecondSwing ? 'btn btn-secondary-lime' : 'btn btn-primary'}
-                  style={{ width: '100%' }}
-                  onClick={() => secondFileInputRef.current?.click()}
-                >
-                  <Upload size={15} />
-                  <span>
-                    {hasSecondSwing ? 'Replace Swing B with another video' : 'Compare another forehand'}
-                  </span>
-                </button>
-                {swing.video.durationSec >= 4.0 && (
-                  <button
-                    id="btn-compare-same-video-forehand"
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ width: '100%' }}
-                    onClick={onCompareAnotherFromSameVideo}
-                  >
-                    <Scissors size={14} />
-                    <span>Pick a second swing from this video</span>
-                  </button>
-                )}
-                <input
-                  ref={secondFileInputRef}
-                  id="input-forehand-b-file"
-                  type="file"
-                  accept="video/*,.mp4,.mov,.webm,.m4v"
-                  style={{ display: 'none' }}
-                  onChange={handleSecondFileChange}
-                />
-              </div>
-            ) : (
-              <button
-                id="btn-finish-swing-b-compare"
-                type="button"
-                className="btn btn-primary"
-                style={{ width: '100%' }}
-                disabled={!hasConfirmedMark}
-                onClick={onOpenCompare}
-              >
-                <Columns2 size={15} />
-                <span>
-                  {hasConfirmedMark
-                    ? 'Compare Swing A vs Swing B'
-                    : 'Mark near contact on Swing B to compare'}
-                </span>
-              </button>
-            )}
-          </section>
-
-          {/* Compact Direction, Handedness & Speed Controls (instant, zero re-decode) */}
-          <section className="panel forehand-settings-card" aria-label="Camera and swing orientation">
-            <div className="forehand-setting-row">
-              <span className="forehand-setting-label">Hitting direction on screen</span>
-              <div className="consistency-phase-pills" role="group" aria-label="Hitting direction">
-                {(
-                  [
-                    { id: 'left_to_right', label: 'Left → Right' },
-                    { id: 'right_to_left', label: 'Right → Left' },
-                  ] as Array<{ id: HittingDirection; label: string }>
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    id={`btn-dir-${opt.id}`}
-                    type="button"
-                    className="speed-pill"
-                    data-active={swing.hittingDirection === opt.id && swing.directionConfirmed}
-                    onClick={() =>
-                      onUpdateSwing(
-                        updateForehandOrientation(swing, {
-                          hittingDirection: opt.id,
-                          directionConfirmed: true,
-                        }),
-                      )
-                    }
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="forehand-setting-row">
-              <span className="forehand-setting-label">Hitting hand &amp; mirroring</span>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {(['right', 'left'] as DominantHand[]).map((hand) => (
-                  <button
-                    key={hand}
-                    type="button"
-                    className="speed-pill"
-                    data-active={swing.dominantHand === hand}
-                    onClick={() => onUpdateSwing({ ...swing, dominantHand: hand })}
-                  >
-                    {hand === 'right' ? 'Right-handed' : 'Left-handed'}
-                  </button>
-                ))}
-                <button
-                  id="btn-forehand-mirror"
-                  type="button"
-                  className="speed-pill"
-                  data-active={swing.isMirrored}
-                  onClick={() =>
-                    onUpdateSwing(
-                      updateForehandOrientation(swing, { isMirrored: !swing.isMirrored }),
-                    )
-                  }
-                >
-                  <FlipHorizontal2 size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
-                  Mirrored
-                </button>
-              </div>
-            </div>
-
-            <div className="forehand-setting-row">
-              <span className="forehand-setting-label">Original recording speed</span>
-              <div className="consistency-phase-pills">
-                {(
-                  [
-                    { id: 'unknown', label: 'Not sure' },
-                    { id: 'normal', label: 'Normal' },
-                    { id: 'slow_motion', label: 'Slow-mo' },
-                  ] as Array<{ id: RecordingSpeedScale; label: string }>
-                ).map((sp) => (
-                  <button
-                    key={sp.id}
-                    type="button"
-                    className="speed-pill"
-                    data-active={swing.recordingSpeed === sp.id}
-                    onClick={() => onUpdateSwing({ ...swing, recordingSpeed: sp.id })}
-                  >
-                    {sp.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Optional My reference + expandable Add result */}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
+            {/* Single clear Reference & Optional Result row */}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 id="btn-forehand-my-reference"
                 type="button"
@@ -1170,7 +1504,7 @@ export function ForehandReviewScreen({
                 onClick={() => onUpdateSwing({ ...swing, isMyReference: !swing.isMyReference })}
               >
                 <Star size={13} />
-                <span>{swing.isMyReference ? 'My reference ✓' : 'Set as My reference'}</span>
+                <span>{swing.isMyReference ? 'My reference ✓' : 'Use as reference'}</span>
               </button>
               <button
                 id="btn-forehand-add-result"
@@ -1182,7 +1516,7 @@ export function ForehandReviewScreen({
                 <span>
                   {swing.resultTag
                     ? `Result: ${swing.resultTag.replace('_', ' ')}`
-                    : 'Add result (optional)'}
+                    : 'Add result'}
                 </span>
               </button>
             </div>
@@ -1205,6 +1539,192 @@ export function ForehandReviewScreen({
                     {opt.label}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {/* Primary Compare / Next Swing CTA (ONE primary lime button per step!) */}
+            {!isMarkingSecondSwing ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {hasSecondSwing && (
+                  <button
+                    id="btn-side-see-a-vs-b"
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%' }}
+                    onClick={onOpenCompare}
+                  >
+                    <Columns2 size={15} />
+                    <span>Compare with reference</span>
+                  </button>
+                )}
+                {swing.video.durationSec >= 4.0 && (
+                  <button
+                    id="btn-compare-same-video-forehand"
+                    type="button"
+                    className={
+                      hasConfirmedMark && !hasSecondSwing ? 'btn btn-primary' : 'btn btn-sm'
+                    }
+                    style={{ width: '100%' }}
+                    onClick={onCompareAnotherFromSameVideo}
+                  >
+                    <Scissors size={14} />
+                    <span>Mark another swing in this video</span>
+                  </button>
+                )}
+                <button
+                  id="btn-compare-another-forehand"
+                  type="button"
+                  className={
+                    hasConfirmedMark && !hasSecondSwing && swing.video.durationSec < 4.0
+                      ? 'btn btn-primary'
+                      : 'btn btn-sm'
+                  }
+                  style={{ width: '100%' }}
+                  onClick={() => secondFileInputRef.current?.click()}
+                >
+                  <Upload size={15} />
+                  <span>
+                    {hasSecondSwing
+                      ? 'Add another swing from a file'
+                      : 'Compare with another video'}
+                  </span>
+                </button>
+                <input
+                  ref={secondFileInputRef}
+                  id="input-forehand-b-file"
+                  type="file"
+                  accept="video/*,.mp4,.mov,.webm,.m4v"
+                  style={{ display: 'none' }}
+                  onChange={handleSecondFileChange}
+                />
+              </div>
+            ) : (
+              <button
+                id="btn-finish-swing-b-compare"
+                type="button"
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+                disabled={!hasConfirmedMark}
+                onClick={onOpenCompare}
+              >
+                <Columns2 size={15} />
+                <span>
+                  {hasConfirmedMark
+                    ? 'Compare with reference'
+                    : 'Mark near contact to compare'}
+                </span>
+              </button>
+            )}
+          </section>
+
+          {/* Compact collapsible Swing Settings (keeps screen calm & focused on video!) */}
+          <section className="collapsible-panel">
+            <button
+              id="btn-forehand-settings-toggle"
+              type="button"
+              className="collapsible-trigger"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((v) => !v)}
+            >
+              <span className="collapsible-trigger-left">
+                <SlidersHorizontal size={14} />
+                <span>
+                  Swing settings · {swing.dominantHand === 'right' ? 'RH' : 'LH'} ·{' '}
+                  {swing.directionConfirmed
+                    ? swing.hittingDirection === 'left_to_right'
+                      ? 'L→R'
+                      : 'R→L'
+                    : 'Direction needed'}
+                </span>
+              </span>
+              {settingsOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            {settingsOpen && (
+              <div className="collapsible-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="forehand-setting-row">
+                  <span className="forehand-setting-label">Hitting direction on screen</span>
+                  <div className="consistency-phase-pills" role="group" aria-label="Hitting direction settings">
+                    {(
+                      [
+                        { id: 'left_to_right', label: 'Left → Right' },
+                        { id: 'right_to_left', label: 'Right → Left' },
+                      ] as Array<{ id: HittingDirection; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        id={swing.directionConfirmed ? `btn-dir-${opt.id}` : undefined}
+                        type="button"
+                        className="speed-pill"
+                        data-active={swing.hittingDirection === opt.id && swing.directionConfirmed}
+                        onClick={() =>
+                          onUpdateSwing(
+                            updateForehandOrientation(swing, {
+                              hittingDirection: opt.id,
+                              directionConfirmed: true,
+                            }),
+                          )
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="forehand-setting-row">
+                  <span className="forehand-setting-label">Hitting hand &amp; mirroring</span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {(['right', 'left'] as DominantHand[]).map((hand) => (
+                      <button
+                        key={hand}
+                        id={`btn-fh-hand-${hand}`}
+                        type="button"
+                        className="speed-pill"
+                        data-active={swing.dominantHand === hand}
+                        onClick={() => handleSwitchDominantHand(hand)}
+                      >
+                        {hand === 'right' ? 'Right-handed' : 'Left-handed'}
+                      </button>
+                    ))}
+                    <button
+                      id="btn-forehand-mirror"
+                      type="button"
+                      className="speed-pill"
+                      data-active={swing.isMirrored}
+                      onClick={() =>
+                        onUpdateSwing(
+                          updateForehandOrientation(swing, { isMirrored: !swing.isMirrored }),
+                        )
+                      }
+                    >
+                      <FlipHorizontal2 size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                      Mirrored
+                    </button>
+                  </div>
+                </div>
+
+                <div className="forehand-setting-row">
+                  <span className="forehand-setting-label">Original recording speed</span>
+                  <div className="consistency-phase-pills">
+                    {(
+                      [
+                        { id: 'unknown', label: 'Not sure' },
+                        { id: 'normal', label: 'Normal' },
+                        { id: 'slow_motion', label: 'Slow-mo' },
+                      ] as Array<{ id: RecordingSpeedScale; label: string }>
+                    ).map((sp) => (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        className="speed-pill"
+                        data-active={swing.recordingSpeed === sp.id}
+                        onClick={() => onUpdateSwing({ ...swing, recordingSpeed: sp.id })}
+                      >
+                        {sp.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
           </section>

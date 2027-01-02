@@ -1,7 +1,12 @@
 import type {
+  DominantHand,
+  VideoMetadata,
+} from '../types/analysis';
+import type {
   ForehandBallPoint,
   ForehandContactMark,
   ForehandContactMarkKind,
+  ForehandPoseSnapshot,
   ForehandSwingAttempt,
   HittingDirection,
 } from '../types/forehand';
@@ -15,10 +20,18 @@ export type ForehandBallPositionClass =
 
 export interface ForehandSingleAssessment {
   positionClass: ForehandBallPositionClass;
-  /** Scale-free signed image-plane offset (+ = ahead along hitting direction, - = behind); NEVER real-world cm */
+  /** Scale-free signed horizontal offset in normalized frame width (+ = ahead, - = behind) */
   signedImageOffsetNorm: number | null;
-  /** Scale-normalized ratio (offset / torsoHeightNorm) used only for same-view comparison */
+  /**
+   * Upright-image-consistent spacing: (horizontal pixel offset) / (visible torso pixel height).
+   * Equal across portrait & landscape encodings of the same physical framing!
+   * ALWAYS null if torsoHeightNorm is unavailable (never assumes a default torso height).
+   */
   torsoRelativeOffset: number | null;
+  /** True when the displayed hip guide came from a nearby frame rather than the exact marked frame */
+  hipGuideIsNearbyEstimate: boolean;
+  /** True when hip/shoulder span indicates the camera is mostly behind/in front rather than side-view */
+  isLikelyRearOrFrontView: boolean;
   headline: string;
   observation: string;
   handPathObservation: string | null;
@@ -44,7 +57,10 @@ export interface ForehandSyncCheckpointTarget {
 export interface ForehandComparisonAssessment {
   isSameDeliveryWarning: boolean;
   sameDeliveryMessage: string | null;
+  needsCameraViewConfirmation: boolean;
   comparableSpacing: boolean;
+  /** Direction of clear difference when comparableSpacing is true */
+  spacingRelation: 'ref_farther_forward' | 'attempt_farther_forward' | 'similar' | 'unavailable';
   headline: string;
   observation: string;
   nextPracticeQuestion: string;
@@ -52,6 +68,26 @@ export interface ForehandComparisonAssessment {
   whyDetails: string[];
   checkpoints: ForehandSyncCheckpointTarget[];
   sharedRealTimeAllowed: boolean;
+}
+
+/**
+ * Returns the upright display aspect ratio (width / height) of the source video.
+ * Always derived from the video's decoded upright dimensions so portrait (720x1280)
+ * and landscape (1280x720) frames convert horizontal & vertical fractions into consistent units.
+ */
+export function getUprightVideoAspect(video: Pick<VideoMetadata, 'width' | 'height' | 'aspectRatio'>): number {
+  if (
+    Number.isFinite(video.width) &&
+    Number.isFinite(video.height) &&
+    video.width > 0 &&
+    video.height > 0
+  ) {
+    return video.width / video.height;
+  }
+  if (Number.isFinite(video.aspectRatio) && video.aspectRatio > 0) {
+    return video.aspectRatio;
+  }
+  return 16 / 9;
 }
 
 /**
@@ -120,7 +156,7 @@ export function mapClientPointToVideoNorm(params: {
 
 /**
  * Maps an original-frame normalized [0..1] point into container percentages [0..100]
- * respecting object-fit: contain letterboxing and optional horizontal mirroring.
+ * respecting object-fit: contain letterboxing, optional horizontal mirroring, zoom, and pan.
  */
 export function mapVideoNormToContainerPct(params: {
   normX: number;
@@ -154,50 +190,128 @@ export function mapVideoNormToContainerPct(params: {
 }
 
 /**
- * Updates the contact mark cleanly and AUTOMATICALLY invalidates any stale ball point
- * whenever the timestamp or mark kind changes (or contact is hidden).
- * Never transfers an old ball dot onto a different frame as if tracked!
+ * Computes edge-safe magnifier loupe crop & exact crosshair position so tapping near ANY
+ * of the 4 video edges still places the crosshair on the exact selected pixel (never offset
+ * after source-rect clamping!).
+ */
+export function computeEdgeSafeLoupeGeometry(params: {
+  normX: number;
+  normY: number;
+  videoWidth: number;
+  videoHeight: number;
+  loupeSizePx: number;
+  zoomFactor?: number;
+}): {
+  srcX: number;
+  srcY: number;
+  srcSize: number;
+  crosshairX: number;
+  crosshairY: number;
+} {
+  const { normX, normY, videoWidth, videoHeight, loupeSizePx, zoomFactor = 3.2 } = params;
+  const vw = Math.max(1, videoWidth);
+  const vh = Math.max(1, videoHeight);
+  const minDim = Math.min(vw, vh);
+  const srcSize = Math.max(36, Math.min(minDim, minDim / Math.max(1.5, zoomFactor)));
+
+  const targetPxX = Math.max(0, Math.min(vw, normX * vw));
+  const targetPxY = Math.max(0, Math.min(vh, normY * vh));
+
+  const srcX = Math.max(0, Math.min(vw - srcSize, targetPxX - srcSize / 2));
+  const srcY = Math.max(0, Math.min(vh - srcSize, targetPxY - srcSize / 2));
+
+  // Crosshair lands on the EXACT pixel inside the clamped source window!
+  const crosshairX = ((targetPxX - srcX) / srcSize) * loupeSizePx;
+  const crosshairY = ((targetPxY - srcY) / srcSize) * loupeSizePx;
+
+  return { srcX, srcY, srcSize, crosshairX, crosshairY };
+}
+
+/**
+ * Returns true ONLY when a ball point is bound to the exact current contact frame.
+ * Prevents high-fps (120/240fps) adjacent frames from inheriting a stale manual ball dot!
+ */
+export function isBallPointBoundToMark(
+  ballPoint: ForehandBallPoint | null,
+  mark: ForehandContactMark,
+): boolean {
+  if (!ballPoint || mark.kind === 'cannot_see') return false;
+  if (ballPoint.boundFrameId && mark.frameId) {
+    return ballPoint.boundFrameId === mark.frameId;
+  }
+  // Sub-millisecond fallback tolerance (0.5ms) so 1/240s (4.17ms) NEVER silently matches
+  return Math.abs(ballPoint.frameTimestampSec - mark.timestampSec) <= 0.0005;
+}
+
+/**
+ * Updates the contact mark cleanly and binds ball-point invalidation strictly to decoded-frame identity:
+ * - Two distinct decoded frames (even 1/240s = 4.17ms apart) NEVER inherit an old ball dot.
+ * - Two seek requests that land on the EXACT SAME decoded frame (same frameId) preserve the ball dot.
  */
 export function updateForehandContactMark(
   prev: ForehandContactMark,
   update: {
     kind?: ForehandContactMarkKind;
     timestampSec?: number;
+    frameId?: string | null;
     intervalEndSec?: number | null;
+    intervalEndFrameId?: string | null;
+    intervalEndThumbnailDataUrl?: string | null;
     isApproximate?: boolean;
     thumbnailDataUrl?: string | null;
   },
-): { mark: ForehandContactMark; ballPointInvalidated: boolean } {
+): { mark: ForehandContactMark; ballPointInvalidated: boolean; frameChanged: boolean } {
   const nextKind = update.kind ?? prev.kind;
   const nextTime = update.timestampSec ?? prev.timestampSec;
+  const nextFrameId = update.frameId !== undefined ? update.frameId : prev.frameId ?? null;
   const nextEnd =
     nextKind === 'between_frames'
       ? (update.intervalEndSec !== undefined ? update.intervalEndSec : prev.intervalEndSec)
       : null;
-  const frameMoved =
-    Math.abs(nextTime - prev.timestampSec) > 0.005 ||
-    nextKind !== prev.kind ||
-    nextKind === 'cannot_see';
-  const ballPointInvalidated = Boolean(prev.ballPoint && frameMoved);
+  const nextEndFrameId =
+    nextKind === 'between_frames'
+      ? (update.intervalEndFrameId !== undefined ? update.intervalEndFrameId : prev.intervalEndFrameId ?? null)
+      : null;
+  const nextEndThumb =
+    nextKind === 'between_frames'
+      ? (update.intervalEndThumbnailDataUrl !== undefined
+          ? update.intervalEndThumbnailDataUrl
+          : prev.intervalEndThumbnailDataUrl ?? null)
+      : null;
+
+  let sameDecodedImage = false;
+  if (prev.frameId && nextFrameId) {
+    sameDecodedImage = prev.frameId === nextFrameId;
+  } else {
+    // Without frameId, require sub-millisecond match (0.5ms) so 1/240s = 4.17ms counts as moved!
+    sameDecodedImage = Math.abs(nextTime - prev.timestampSec) <= 0.0005;
+  }
+
+  const frameChanged = !sameDecodedImage || nextKind !== prev.kind || nextKind === 'cannot_see';
+  const ballPointInvalidated = Boolean(prev.ballPoint && frameChanged);
 
   return {
     mark: {
       kind: nextKind,
       timestampSec: nextTime,
+      frameId: nextFrameId,
       intervalEndSec: nextEnd,
+      intervalEndFrameId: nextEndFrameId,
+      intervalEndThumbnailDataUrl: nextEndThumb,
       isApproximate:
         update.isApproximate ?? (nextKind === 'between_frames' ? true : prev.isApproximate),
       provenance: 'user_marked',
-      ballPoint: frameMoved ? null : prev.ballPoint,
+      ballPoint: frameChanged ? null : prev.ballPoint,
       thumbnailDataUrl:
         update.thumbnailDataUrl !== undefined ? update.thumbnailDataUrl : prev.thumbnailDataUrl,
     },
     ballPointInvalidated,
+    frameChanged,
   };
 }
 
 /**
- * Sets or clears a player-marked ball point bound strictly to the current contact frame.
+ * Sets or clears a player-marked ball point bound strictly to the current contact frame identity.
  */
 export function setForehandBallPoint(
   mark: ForehandContactMark,
@@ -210,6 +324,7 @@ export function setForehandBallPoint(
     normX: Math.max(0, Math.min(1, point.normX)),
     normY: Math.max(0, Math.min(1, point.normY)),
     frameTimestampSec: mark.timestampSec,
+    boundFrameId: mark.frameId ?? null,
   };
   return { ...mark, ballPoint };
 }
@@ -230,15 +345,49 @@ export function updateForehandOrientation(
   };
 }
 
+/**
+ * Updates dominant hand cleanly and invalidates stale hitting-wrist trajectory samples if the
+ * stored pose run belonged to the opposite hand (preventing right-wrist data under a left-handed label!).
+ */
+export function updateForehandDominantHand(
+  swing: ForehandSwingAttempt,
+  nextHand: DominantHand,
+): { swing: ForehandSwingAttempt; wristCleared: boolean } {
+  if (swing.dominantHand === nextHand) {
+    return { swing, wristCleared: false };
+  }
+  const hadWrist = Boolean(
+    swing.poseSnapshot.hittingWristBefore ||
+      swing.poseSnapshot.hittingWristAtMark ||
+      swing.poseSnapshot.hittingWristAfter,
+  );
+  const nextPose: ForehandPoseSnapshot = {
+    ...swing.poseSnapshot,
+    analyzedHand: nextHand,
+    hittingWristBefore: null,
+    hittingWristAtMark: null,
+    hittingWristAfter: null,
+  };
+  return {
+    swing: {
+      ...swing,
+      dominantHand: nextHand,
+      poseSnapshot: nextPose,
+    },
+    wristCleared: hadWrist,
+  };
+}
+
 function getEffectiveDirectionSign(direction: HittingDirection, isMirrored: boolean): 1 | -1 {
-  // User selects the direction they hit ON SCREEN.
-  // Original frame X increases left-to-right; when mirrored visually, screen-right is frame-left (-X).
   const screenSign = direction === 'left_to_right' ? 1 : -1;
   return (isMirrored ? -screenSign : screenSign) as 1 | -1;
 }
 
 function evaluateHittingHandPath(swing: ForehandSwingAttempt): string | null {
-  const { hittingWristBefore, hittingWristAtMark, hittingWristAfter } = swing.poseSnapshot;
+  const { hittingWristBefore, hittingWristAtMark, hittingWristAfter, analyzedHand } =
+    swing.poseSnapshot;
+  // Never report a wrist path extracted for the opposite dominant hand!
+  if (analyzedHand && analyzedHand !== swing.dominantHand) return null;
   if (!hittingWristBefore || !hittingWristAtMark || !hittingWristAfter) return null;
   if (
     hittingWristBefore.visibility < 0.55 ||
@@ -247,12 +396,14 @@ function evaluateHittingHandPath(swing: ForehandSwingAttempt): string | null {
   ) {
     return null;
   }
+  if (!swing.poseSnapshot.torsoHeightNorm || swing.poseSnapshot.torsoHeightNorm < 0.08) {
+    return null;
+  }
 
-  // Note: image Y decreases upward (smaller Y = higher in frame)
   const riseBefore = hittingWristBefore.normY - hittingWristAtMark.normY;
   const riseAfter = hittingWristAtMark.normY - hittingWristAfter.normY;
   const totalRise = hittingWristBefore.normY - hittingWristAfter.normY;
-  const torso = Math.max(0.14, swing.poseSnapshot.torsoHeightNorm ?? 0.25);
+  const torso = swing.poseSnapshot.torsoHeightNorm;
 
   if (totalRise > torso * 0.22 && riseBefore > -0.02 && riseAfter > 0.02) {
     return 'Around your mark, your hitting hand moved upward through the swing in this view (tracks your wrist, not the racket head).';
@@ -263,14 +414,26 @@ function evaluateHittingHandPath(swing: ForehandSwingAttempt): string | null {
   return null;
 }
 
+function detectLikelyRearOrFrontView(swing: ForehandSwingAttempt, uprightAspect: number): boolean {
+  const { hipSpanNormX, shoulderSpanNormX, torsoHeightNorm } = swing.poseSnapshot;
+  if (!torsoHeightNorm || torsoHeightNorm < 0.08) return false;
+  if (hipSpanNormX == null || shoulderSpanNormX == null) return false;
+
+  const hipWidthOverTorso = (Math.abs(hipSpanNormX) * uprightAspect) / torsoHeightNorm;
+  const shoulderWidthOverTorso = (Math.abs(shoulderSpanNormX) * uprightAspect) / torsoHeightNorm;
+  // Side-profile hips overlap horizontally; front/rear views show wide hips + wide shoulders
+  return hipWidthOverTorso >= 0.48 && shoulderWidthOverTorso >= 0.65;
+}
+
 /**
- * Evaluates a single forehand swing with strict evidence gates:
- * - Never invents centimeters or claims automatic ball/racket/spin detection.
- * - Separates player-marked inputs from pose-model hip guide.
- * - Withholds positional claims whenever hips, direction, ball mark, or frame proximity are weak.
+ * Evaluates a single forehand swing in consistent upright image units with strict evidence gates:
+ * - Never invents centimeters or assumes a default torso height when landmarks are missing.
+ * - Rejects rear/front-facing views before making horizontal ahead/behind claims.
+ * - Clearly distinguishes exact-frame hip guides from nearby estimates.
  */
 export function evaluateForehandPosition(swing: ForehandSwingAttempt): ForehandSingleAssessment {
   const { contactMark, poseSnapshot } = swing;
+  const uprightAspect = getUprightVideoAspect(swing.video);
   const whyDetails: string[] = [];
   const provenanceItems: ForehandSingleAssessment['provenanceItems'] = [];
 
@@ -282,34 +445,46 @@ export function evaluateForehandPosition(swing: ForehandSwingAttempt): ForehandS
         : `Contact frame ${contactMark.timestampSec.toFixed(2)}s${contactMark.isApproximate ? ' (Approximate)' : ''}`;
   provenanceItems.push({ label: markLabel, source: 'Marked by you' });
 
-  const ballPointValid =
-    contactMark.kind !== 'cannot_see' &&
-    contactMark.ballPoint !== null &&
-    Math.abs(contactMark.ballPoint.frameTimestampSec - contactMark.timestampSec) <= 0.02;
-
+  const ballPointValid = isBallPointBoundToMark(contactMark.ballPoint, contactMark);
   if (ballPointValid) {
-    provenanceItems.push({ label: 'Ball point on marked frame', source: 'Marked by you' });
+    provenanceItems.push({ label: 'Ball point bound to marked frame', source: 'Marked by you' });
   } else if (contactMark.kind !== 'cannot_see') {
-    provenanceItems.push({ label: 'Ball point not marked', source: 'Unavailable' });
+    provenanceItems.push({ label: 'Ball point not marked on this frame', source: 'Unavailable' });
   }
 
-  const hipVerified =
+  const poseBoundExact =
+    Boolean(poseSnapshot.boundFrameId && contactMark.frameId)
+      ? poseSnapshot.boundFrameId === contactMark.frameId
+      : poseSnapshot.isExactFrameMatch ??
+        (poseSnapshot.timeDeltaFromMarkMs !== null && Math.abs(poseSnapshot.timeDeltaFromMarkMs) <= 12);
+
+  const poseCloseEnoughForGuide =
     poseSnapshot.available &&
-    poseSnapshot.status === 'verified' &&
+    (poseSnapshot.status === 'verified' || poseSnapshot.status === 'nearby_estimate') &&
     poseSnapshot.hipMidpointNormX !== null &&
     poseSnapshot.hipVisibility >= 0.5 &&
-    (poseSnapshot.timeDeltaFromMarkMs === null || Math.abs(poseSnapshot.timeDeltaFromMarkMs) <= 85);
+    (poseBoundExact ||
+      (poseSnapshot.timeDeltaFromMarkMs !== null && Math.abs(poseSnapshot.timeDeltaFromMarkMs) <= 45));
 
-  if (hipVerified) {
-    provenanceItems.push({ label: 'Vertical hip-midpoint guide', source: 'Pose model' });
+  const hipGuideIsNearbyEstimate = poseCloseEnoughForGuide && !poseBoundExact;
+
+  if (poseCloseEnoughForGuide) {
+    provenanceItems.push({
+      label: hipGuideIsNearbyEstimate
+        ? `Nearby estimated vertical hip guide (${Math.abs(poseSnapshot.timeDeltaFromMarkMs ?? 0)} ms from mark)`
+        : 'Vertical hip-midpoint guide on marked frame',
+      source: 'Pose model',
+    });
   } else {
     provenanceItems.push({
-      label: poseSnapshot.reasonIfUnavailable ?? 'Hip guide unavailable',
+      label: poseSnapshot.reasonIfUnavailable ?? 'Hip guide unavailable on this frame',
       source: 'Unavailable',
     });
   }
 
   const handPathObservation = evaluateHittingHandPath(swing);
+  const isLikelyRearOrFrontView =
+    poseCloseEnoughForGuide && detectLikelyRearOrFrontView(swing, uprightAspect);
 
   // Case 1: Contact not visible
   if (contactMark.kind === 'cannot_see') {
@@ -318,83 +493,115 @@ export function evaluateForehandPosition(swing: ForehandSwingAttempt): ForehandS
       positionClass: 'unavailable',
       signedImageOffsetNorm: null,
       torsoRelativeOffset: null,
+      hipGuideIsNearbyEstimate,
+      isLikelyRearOrFrontView,
       headline: 'Slow-motion forehand replay ready (contact not visible).',
       observation:
-        'Because contact wasn’t clearly visible in this clip, Replay 360 kept ordinary slow-motion playback without drawing a ball mark.',
+        'Because contact wasn’t visible in this clip, Replay 360 kept ordinary slow-motion playback without drawing a ball mark.',
       handPathObservation,
       nextPracticeQuestion:
-        'Record from a steady side view with more room in front of your body so the ball and full swing stay visible.',
+        'Record from a steady side view with room in front of your body so the ball and full swing stay visible.',
       whyDetails,
       provenanceItems,
-      canShowHipGuide: hipVerified,
+      canShowHipGuide: poseCloseEnoughForGuide,
       canShowBallDot: false,
     };
   }
 
-  // Case 2: Contact marked between frames (blurred / low fps)
   if (contactMark.kind === 'between_frames') {
     whyDetails.push(
-      'Because impact fell between two recorded frames, Replay 360 keeps that interval as approximate rather than claiming an exact contact point.',
+      'Impact fell between two recorded frames, so Replay 360 keeps that range as approximate rather than claiming an exact contact frame.',
     );
   }
 
-  // Case 3: Missing direction confirmation, missing ball point, or missing hip guide
-  if (!swing.directionConfirmed) {
-    whyDetails.push('Confirm which way you are hitting on screen before judging ahead vs behind your hip line.');
+  // Case 2: Camera appears angled from behind/front rather than side-view
+  if (isLikelyRearOrFrontView) {
+    whyDetails.push(
+      'Both hips and shoulders appear wide across the frame, suggesting a behind-the-baseline or front angle where horizontal image position does not show ahead vs behind your body.',
+    );
     return {
       positionClass: 'unavailable',
       signedImageOffsetNorm: null,
       torsoRelativeOffset: null,
-      headline: 'Confirm your hitting direction to check spacing at your mark.',
+      hipGuideIsNearbyEstimate,
+      isLikelyRearOrFrontView: true,
+      headline: 'Camera looks angled from behind or in front—side view needed for spacing.',
       observation:
-        'Your marked frame is ready to replay or compare. Pick Left → Right or Right → Left so Replay 360 knows which side is ahead of your body.',
+        'Ahead-vs-behind spacing requires a side view. Your marked frame is still ready for slow-motion replay and visual comparison.',
       handPathObservation,
-      nextPracticeQuestion: 'Confirm hitting direction, then add a second forehand to compare both frames side by side.',
+      nextPracticeQuestion: 'Move your phone to the side of the baseline on your next recording so contact depth is clearly visible.',
       whyDetails,
       provenanceItems,
-      canShowHipGuide: hipVerified,
+      canShowHipGuide: false,
       canShowBallDot: ballPointValid,
     };
   }
 
-  if (!ballPointValid) {
-    whyDetails.push('No ball point was tapped on this frame—Replay 360 does not auto-detect the tennis ball.');
+  // Case 3: Direction not yet confirmed
+  if (!swing.directionConfirmed) {
+    whyDetails.push('Confirm which direction you hit on screen before judging ahead vs behind your hip line.');
     return {
       positionClass: 'unavailable',
       signedImageOffsetNorm: null,
       torsoRelativeOffset: null,
-      headline:
-        contactMark.kind === 'between_frames'
-          ? 'Approximate contact window marked—tap the ball if visible, or compare another swing.'
-          : 'Near-contact frame marked—tap the ball to check spacing, or compare another swing.',
-      observation: hipVerified
-        ? 'Your marked frame and vertical hip guide are ready. Tap the ball on the frame if you can see it clearly, or open Compare another forehand directly.'
-        : 'Your marked frame is ready for slow-motion replay and side-by-side comparison. The pose model could not confirm your hip guide on this frame.',
+      hipGuideIsNearbyEstimate,
+      isLikelyRearOrFrontView: false,
+      headline: 'Confirm hitting direction to check spacing at your mark.',
+      observation:
+        'Pick Left → Right or Right → Left next to the video so Replay 360 knows which side is forward.',
       handPathObservation,
-      nextPracticeQuestion:
-        'Compare a second forehand from this same side angle to see whether your body and racket line up the same way.',
+      nextPracticeQuestion: 'Confirm hitting direction, then compare another forehand from this same side angle.',
       whyDetails,
       provenanceItems,
-      canShowHipGuide: hipVerified,
+      canShowHipGuide: poseCloseEnoughForGuide,
+      canShowBallDot: ballPointValid,
+    };
+  }
+
+  // Case 4: Ball point not tapped on this exact frame
+  if (!ballPointValid) {
+    whyDetails.push('No ball point was tapped on this exact frame—Replay 360 does not auto-detect the tennis ball.');
+    return {
+      positionClass: 'unavailable',
+      signedImageOffsetNorm: null,
+      torsoRelativeOffset: null,
+      hipGuideIsNearbyEstimate,
+      isLikelyRearOrFrontView: false,
+      headline:
+        contactMark.kind === 'between_frames'
+          ? 'Approximate contact range marked—compare visually or tap the ball.'
+          : 'Near-contact frame marked—tap the ball if visible, or compare with another swing.',
+      observation: poseCloseEnoughForGuide
+        ? 'Your marked frame and vertical hip guide are ready. Tap the ball on this frame if you want a visual spacing check, or jump straight to comparison.'
+        : 'Your marked frame is ready for replay and visual comparison. Hip landmarks weren’t clear enough on this frame to draw a body guide.',
+      handPathObservation,
+      nextPracticeQuestion:
+        'From this same side view, compare a second forehand at your mark to see whether your body and racket line up similarly.',
+      whyDetails,
+      provenanceItems,
+      canShowHipGuide: poseCloseEnoughForGuide,
       canShowBallDot: false,
     };
   }
 
-  if (!hipVerified) {
+  // Case 5: Hip guide unavailable OR too far from exact marked frame for precise spacing
+  if (!poseCloseEnoughForGuide) {
     whyDetails.push(
       poseSnapshot.reasonIfUnavailable ??
-        'Hip landmarks were not reliable near your marked frame, so Replay 360 withheld the hip-line comparison.',
+        'Hip landmarks were not reliable on your marked frame, so Replay 360 withheld the hip-line spacing check.',
     );
     return {
       positionClass: 'unavailable',
       signedImageOffsetNorm: null,
       torsoRelativeOffset: null,
+      hipGuideIsNearbyEstimate: false,
+      isLikelyRearOrFrontView: false,
       headline: 'Frame and ball marked—hip guide unavailable on this clip.',
       observation:
-        'Your marked frame and ball point are saved for replay and visual comparison, but hip landmarks weren’t clear enough to place a body guide.',
+        'Your marked frame and ball dot are saved for replay and visual comparison, without a hip-line estimate.',
       handPathObservation: null,
       nextPracticeQuestion:
-        'Keep your hips and full side profile in frame on your next clip, or compare two forehands visually at your marks.',
+        'Keep your full side profile in frame on your next clip, or compare two forehands visually at your marks.',
       whyDetails,
       provenanceItems,
       canShowHipGuide: false,
@@ -402,32 +609,27 @@ export function evaluateForehandPosition(swing: ForehandSwingAttempt): ForehandS
     };
   }
 
-  // All 6 evidence gates satisfied!
+  // Case 6: Verify upright scale reference (NEVER assume a default torso height!)
+  const hasVerifiedTorsoScale =
+    poseSnapshot.torsoHeightNorm !== null && poseSnapshot.torsoHeightNorm >= 0.08;
   const dirSign = getEffectiveDirectionSign(swing.hittingDirection, swing.isMirrored);
   const signedOffset = (contactMark.ballPoint!.normX - poseSnapshot.hipMidpointNormX!) * dirSign;
-  const torso = Math.max(0.14, poseSnapshot.torsoHeightNorm ?? 0.25);
-  const torsoRelativeOffset = signedOffset / torso;
-  const minDistinguishable = Math.max(0.035, torso * 0.14);
 
-  whyDetails.push(
-    'This compares your manually tapped ball point against the pose model’s vertical hip-midpoint guide in the 2D image along your confirmed hitting direction.',
-  );
-  whyDetails.push(
-    'It is a visual image-plane check only—Replay 360 does not measure real-world centimeters, racket face angle, grip, or spin.',
-  );
-
-  const approxPrefix = contactMark.kind === 'between_frames' ? 'Near the range you marked' : 'At the frame you marked';
-
-  if (signedOffset > minDistinguishable) {
+  if (!hasVerifiedTorsoScale) {
+    whyDetails.push(
+      'Shoulder-to-hip torso height could not be verified on this frame, so relative scale measurement is withheld.',
+    );
     return {
-      positionClass: 'ahead_of_hip',
+      positionClass: 'unavailable',
       signedImageOffsetNorm: signedOffset,
-      torsoRelativeOffset,
-      headline: `${approxPrefix}, the ball appears ahead of your hip line in this view.`,
-      observation: `${approxPrefix}, your marked ball point sits ahead of the pose model’s vertical hip guide in this side view.`,
-      handPathObservation,
-      nextPracticeQuestion:
-        'Compare another forehand from this same camera position to see whether you meet the ball in a similar spot.',
+      torsoRelativeOffset: null,
+      hipGuideIsNearbyEstimate,
+      isLikelyRearOrFrontView: false,
+      headline: 'Frame, ball, and hip line marked—body scale not verified for spacing.',
+      observation:
+        'You can inspect the hip line and ball dot visually, while Replay 360 withholds relative spacing because torso height wasn’t confirmed.',
+      handPathObservation: null,
+      nextPracticeQuestion: 'Keep your shoulders and hips clearly visible from the side on your next recording.',
       whyDetails,
       provenanceItems,
       canShowHipGuide: true,
@@ -435,13 +637,54 @@ export function evaluateForehandPosition(swing: ForehandSwingAttempt): ForehandS
     };
   }
 
-  if (signedOffset < -minDistinguishable) {
+  // Upright pixel-consistent spacing: (dx_px) / (torso_px) = (signedOffset * uprightAspect) / torsoHeightNorm
+  const torsoRelativeOffset = (signedOffset * uprightAspect) / poseSnapshot.torsoHeightNorm!;
+  // If hip guide came from a nearby frame (> 12ms away), warn and withhold a confident directional claim when small
+  const minDistinguishableTorsoUnits = hipGuideIsNearbyEstimate ? 0.34 : 0.22;
+
+  whyDetails.push(
+    'Converted horizontal ball-to-hip offset and vertical torso height into consistent upright image units along your confirmed hitting direction.',
+  );
+  whyDetails.push(
+    'This is an image-plane visual check in this view only—not real-world centimeters, 3D depth, racket face angle, grip, or spin.',
+  );
+  if (hipGuideIsNearbyEstimate) {
+    whyDetails.push(
+      'Note: hip guide came from a nearby pose observation rather than the exact marked frame, so small offsets are treated as uncertain.',
+    );
+  }
+
+  const approxPrefix =
+    contactMark.kind === 'between_frames' ? 'Near the range you marked' : 'At the frame you marked';
+
+  if (torsoRelativeOffset > minDistinguishableTorsoUnits) {
+    return {
+      positionClass: 'ahead_of_hip',
+      signedImageOffsetNorm: signedOffset,
+      torsoRelativeOffset,
+      hipGuideIsNearbyEstimate,
+      isLikelyRearOrFrontView: false,
+      headline: `${approxPrefix}, the ball appears ahead of your hip line in this view.`,
+      observation: `${approxPrefix}, your marked ball point sits ahead of the vertical hip guide from this view.`,
+      handPathObservation,
+      nextPracticeQuestion:
+        'From this same side view, does your next forehand meet the ball in a similar place to your reference?',
+      whyDetails,
+      provenanceItems,
+      canShowHipGuide: true,
+      canShowBallDot: true,
+    };
+  }
+
+  if (torsoRelativeOffset < -minDistinguishableTorsoUnits) {
     return {
       positionClass: 'behind_hip',
       signedImageOffsetNorm: signedOffset,
       torsoRelativeOffset,
+      hipGuideIsNearbyEstimate,
+      isLikelyRearOrFrontView: false,
       headline: `${approxPrefix}, the ball appears behind your hip line in this view.`,
-      observation: `${approxPrefix}, your marked ball point sits behind the pose model’s vertical hip guide in this side view.`,
+      observation: `${approxPrefix}, your marked ball point sits behind the vertical hip guide from this view.`,
       handPathObservation,
       nextPracticeQuestion:
         'Compare a second forehand from this same side angle—especially one that felt clean—to see whether your contact spot shifts.',
@@ -456,11 +699,13 @@ export function evaluateForehandPosition(swing: ForehandSwingAttempt): ForehandS
     positionClass: 'close_to_hip',
     signedImageOffsetNorm: signedOffset,
     torsoRelativeOffset,
+    hipGuideIsNearbyEstimate,
+    isLikelyRearOrFrontView: false,
     headline: `${approxPrefix}, the ball appears close to your hip line in this view.`,
-    observation: `${approxPrefix}, your marked ball point is too close to the vertical hip guide to classify confidently as ahead or behind in this 2D view.`,
+    observation: `${approxPrefix}, the ball point is too close to the hip guide to classify confidently as ahead or behind from this view.`,
     handPathObservation,
     nextPracticeQuestion:
-      'Compare another forehand from the exact same side camera angle to see whether the spacing changes across swings.',
+      'Compare another forehand from this same side camera angle to see whether the spacing shifts across swings.',
     whyDetails,
     provenanceItems,
     canShowHipGuide: true,
@@ -468,12 +713,17 @@ export function evaluateForehandPosition(swing: ForehandSwingAttempt): ForehandS
   };
 }
 
-function buildOutcomeNote(swingA: ForehandSwingAttempt, swingB: ForehandSwingAttempt): string | null {
+function buildOutcomeNote(
+  swingA: ForehandSwingAttempt,
+  swingB: ForehandSwingAttempt,
+  nameA: string,
+  nameB: string,
+): string | null {
   const tagA = swingA.resultTag && swingA.resultTag !== 'not_sure' ? swingA.resultTag : null;
   const tagB = swingB.resultTag && swingB.resultTag !== 'not_sure' ? swingB.resultTag : null;
   if (!tagA || !tagB || tagA === tagB) return null;
   const fmt = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
-  return `You tagged A as ${fmt(tagA)} and B as ${fmt(tagB)}. A missed shot is not proof that contact spacing caused the miss—inspect both swings visually.`;
+  return `You marked ${nameA} as ${fmt(tagA)} and ${nameB} as ${fmt(tagB)}. A missed shot is not proof that contact spacing caused the result.`;
 }
 
 function buildSyncCheckpoints(
@@ -484,9 +734,20 @@ function buildSyncCheckpoints(
     isRealTimeTimingAllowed(swingA.recordingSpeed) &&
     isRealTimeTimingAllowed(swingB.recordingSpeed);
 
-  const offsetSec = 0.16;
+  // Align available lead-in honestly when one clip is trimmed close to its mark
+  const availLeadA = Math.max(0, swingA.contactMark.timestampSec - swingA.trimWindow.startSec);
+  const availLeadB = Math.max(0, swingB.contactMark.timestampSec - swingB.trimWindow.startSec);
+  const availTrailA = Math.max(0, swingA.trimWindow.endSec - swingA.contactMark.timestampSec);
+  const availTrailB = Math.max(0, swingB.trimWindow.endSec - swingB.contactMark.timestampSec);
+  const beforeOffset = Math.min(0.16, Math.max(0.05, Math.min(availLeadA, availLeadB)));
+  const afterOffset = Math.min(0.16, Math.max(0.05, Math.min(availTrailA, availTrailB)));
+
   const markA = swingA.contactMark.timestampSec;
   const markB = swingB.contactMark.timestampSec;
+  const bothHidden =
+    swingA.contactMark.kind === 'cannot_see' || swingB.contactMark.kind === 'cannot_see';
+  const anyApprox =
+    swingA.contactMark.kind === 'between_frames' || swingB.contactMark.kind === 'between_frames';
 
   const makeTarget = (
     phase: 'before' | 'at_mark' | 'after',
@@ -501,27 +762,12 @@ function buildSyncCheckpoints(
         timeBSec: markB,
         availableA: true,
         availableB: true,
-        sharedRealTimeAllowed,
-        offsetNote: 'Aligned on each swing’s player-marked frame',
-      };
-    }
-
-    if (!sharedRealTimeAllowed) {
-      // Without confirmed normal speed on both clips, step a small visual preview offset independently
-      // and NEVER claim a shared real-time clock!
-      const tA = markA + delta;
-      const tB = markB + delta;
-      const availA = tA >= swingA.trimWindow.startSec - 0.01 && tA <= swingA.trimWindow.endSec + 0.01;
-      const availB = tB >= swingB.trimWindow.startSec - 0.01 && tB <= swingB.trimWindow.endSec + 0.01;
-      return {
-        phase,
-        label,
-        timeASec: availA ? Math.max(swingA.trimWindow.startSec, Math.min(swingA.trimWindow.endSec, tA)) : null,
-        timeBSec: availB ? Math.max(swingB.trimWindow.startSec, Math.min(swingB.trimWindow.endSec, tB)) : null,
-        availableA: availA,
-        availableB: availB,
-        sharedRealTimeAllowed: false,
-        offsetNote: 'Visual preview step only (original speed not confirmed on both clips—no shared real-time clock)',
+        sharedRealTimeAllowed: sharedRealTimeAllowed && !bothHidden,
+        offsetNote: bothHidden
+          ? 'Visual replay only (contact not visible in at least one clip)'
+          : anyApprox
+            ? 'Aligned near your approximate marked contact ranges'
+            : 'Aligned on each swing’s marked frame',
       };
     }
 
@@ -529,41 +775,58 @@ function buildSyncCheckpoints(
     const tB = markB + delta;
     const availA = tA >= swingA.trimWindow.startSec - 0.01 && tA <= swingA.trimWindow.endSec + 0.01;
     const availB = tB >= swingB.trimWindow.startSec - 0.01 && tB <= swingB.trimWindow.endSec + 0.01;
+    const clampedA = availA
+      ? Math.max(swingA.trimWindow.startSec, Math.min(swingA.trimWindow.endSec, tA))
+      : null;
+    const clampedB = availB
+      ? Math.max(swingB.trimWindow.startSec, Math.min(swingB.trimWindow.endSec, tB))
+      : null;
+
+    const absStr = Math.abs(delta).toFixed(2);
     return {
       phase,
       label,
-      timeASec: availA ? Math.max(swingA.trimWindow.startSec, Math.min(swingA.trimWindow.endSec, tA)) : null,
-      timeBSec: availB ? Math.max(swingB.trimWindow.startSec, Math.min(swingB.trimWindow.endSec, tB)) : null,
+      timeASec: clampedA,
+      timeBSec: clampedB,
       availableA: availA,
       availableB: availB,
-      sharedRealTimeAllowed: true,
-      offsetNote: `${delta < 0 ? '0.16s before' : '0.16s after'} each marked frame (confirmed normal speed)`,
+      sharedRealTimeAllowed: sharedRealTimeAllowed && !bothHidden,
+      offsetNote:
+        sharedRealTimeAllowed && !bothHidden
+          ? `${delta < 0 ? `${absStr}s before` : `${absStr}s after`} each mark (confirmed normal speed)`
+          : 'Visual alignment step only (original speed not confirmed on both clips)',
     };
   };
 
   return {
-    sharedRealTimeAllowed,
+    sharedRealTimeAllowed: sharedRealTimeAllowed && !bothHidden,
     checkpoints: [
-      makeTarget('before', 'Before', -offsetSec),
+      makeTarget('before', 'Before', -beforeOffset),
       makeTarget('at_mark', 'At my mark', 0),
-      makeTarget('after', 'After', offsetSec),
+      makeTarget('after', 'After', afterOffset),
     ],
   };
 }
 
 /**
- * Compares two forehand swings honestly without stretching bodies, ranking technique,
- * or fabricating differences across mismatched camera angles.
+ * Compares two forehand swings in consistent upright image units:
+ * - Never fabricates differences across portrait vs landscape or re-encoded containers.
+ * - Requires explicit camera-view confirmation across independent files.
+ * - Applies a perturbation uncertainty fallback so slight tap/frame jitter never creates a fake finding.
+ * - Reflects whichever swing is designated as "My reference" dynamically.
  */
 export function compareForehandSwings(
   swingA: ForehandSwingAttempt,
   swingB: ForehandSwingAttempt,
 ): ForehandComparisonAssessment {
+  const nameA = swingA.isMyReference ? `My reference (${swingA.label})` : swingA.label;
+  const nameB = swingB.isMyReference ? `My reference (${swingB.label})` : swingB.label;
+
   const { sharedRealTimeAllowed, checkpoints } = buildSyncCheckpoints(swingA, swingB);
-  const outcomeNote = buildOutcomeNote(swingA, swingB);
+  const outcomeNote = buildOutcomeNote(swingA, swingB, nameA, nameB);
   const whyDetails: string[] = [];
 
-  // Duplicate / same-delivery guard
+  // Duplicate / same-delivery guard (same file + overlapping selected moments <= 0.35s)
   const sameSource =
     Boolean(swingA.video.sourceFingerprint && swingB.video.sourceFingerprint) &&
     swingA.video.sourceFingerprint === swingB.video.sourceFingerprint;
@@ -573,14 +836,53 @@ export function compareForehandSwings(
     return {
       isSameDeliveryWarning: true,
       sameDeliveryMessage:
-        'A and B point to almost the same moment in the same video. Pick a different swing to compare two distinct forehands.',
+        `${nameA} and ${nameB} point to almost the same moment in the same recording. Move or pick a different swing to compare two distinct forehands.`,
+      needsCameraViewConfirmation: false,
       comparableSpacing: false,
-      headline: 'A and B look like the same swing.',
-      observation:
-        'Choose a later swing from this recording or load a second clip so you are comparing two distinct forehands.',
-      nextPracticeQuestion: 'Replace Swing B with a separate forehand attempt.',
+      spacingRelation: 'unavailable',
+      headline: `${nameA} and ${nameB} look like the same swing.`,
+      observation: 'Choose a separate forehand from this recording or load another video.',
+      nextPracticeQuestion: 'Move one selection to a different swing so you compare two distinct forehands.',
       outcomeNote: null,
-      whyDetails: ['Both contact marks fall within 0.35s in the same source video.'],
+      whyDetails: ['Both selected moments fall within 0.35s in the same source file.'],
+      checkpoints,
+      sharedRealTimeAllowed,
+    };
+  }
+
+  // Camera view confirmation for independent files (NEVER silently assume identical camera!)
+  const viewRel = swingB.sameCameraViewAsReference ?? (sameSource ? 'same_source' : 'yes');
+  if (!sameSource && viewRel === 'different') {
+    whyDetails.push('You indicated that these two files were filmed from different camera views.');
+    return {
+      isSameDeliveryWarning: false,
+      sameDeliveryMessage: null,
+      needsCameraViewConfirmation: false,
+      comparableSpacing: false,
+      spacingRelation: 'unavailable',
+      headline: 'Different camera views. Compare visually.',
+      observation: 'Side-by-side and instant switch playback stay active without ranking contact spacing across different angles.',
+      nextPracticeQuestion: 'Record two forehands from one steady side position when you want to compare contact spacing.',
+      outcomeNote,
+      whyDetails,
+      checkpoints,
+      sharedRealTimeAllowed,
+    };
+  }
+
+  if (!sameSource && viewRel === 'not_sure') {
+    whyDetails.push('Camera angle between separate files has not been confirmed as the same side view.');
+    return {
+      isSameDeliveryWarning: false,
+      sameDeliveryMessage: null,
+      needsCameraViewConfirmation: true,
+      comparableSpacing: false,
+      spacingRelation: 'unavailable',
+      headline: 'Compare both swings visually—confirm camera view to compare spacing.',
+      observation: 'Because these are separate files, Replay 360 does not assume the camera stayed in the same spot.',
+      nextPracticeQuestion: 'Confirm whether both clips share the same side view, or compare both frames visually.',
+      outcomeNote,
+      whyDetails,
       checkpoints,
       sharedRealTimeAllowed,
     };
@@ -588,6 +890,24 @@ export function compareForehandSwings(
 
   const evalA = evaluateForehandPosition(swingA);
   const evalB = evaluateForehandPosition(swingB);
+
+  if (evalA.isLikelyRearOrFrontView || evalB.isLikelyRearOrFrontView) {
+    whyDetails.push('At least one clip appears filmed from behind or in front rather than the side.');
+    return {
+      isSameDeliveryWarning: false,
+      sameDeliveryMessage: null,
+      needsCameraViewConfirmation: false,
+      comparableSpacing: false,
+      spacingRelation: 'unavailable',
+      headline: 'Compare visually—side view needed to compare contact depth.',
+      observation: 'At least one clip appears angled from behind or in front, so ahead-vs-behind spacing is withheld.',
+      nextPracticeQuestion: 'Prop your phone to the side of the baseline on your next recording.',
+      outcomeNote,
+      whyDetails,
+      checkpoints,
+      sharedRealTimeAllowed,
+    };
+  }
 
   const bothHaveSpacing =
     evalA.torsoRelativeOffset !== null &&
@@ -597,15 +917,17 @@ export function compareForehandSwings(
 
   if (!bothHaveSpacing) {
     whyDetails.push(
-      'Side-by-side frame review stays active even when ball points or hip guides are unavailable.',
+      'Visual frame comparison works even when ball dots, hip guides, or verified torso scale are unavailable.',
     );
     return {
       isSameDeliveryWarning: false,
       sameDeliveryMessage: null,
+      needsCameraViewConfirmation: false,
       comparableSpacing: false,
-      headline: 'Compare your two forehand frames side by side.',
+      spacingRelation: 'unavailable',
+      headline: `Compare ${nameA} and ${nameB} visually at your marks.`,
       observation:
-        'Step between Before, At my mark, and After to inspect both swings directly. Mark the ball on both frames (with hips visible) if you also want a relative spacing check.',
+        'Step between Before, At my mark, and After—or hold to flip instantly. Tap the ball on both marked frames (with hips visible) if you also want a relative spacing check.',
       nextPracticeQuestion:
         'Record two forehands from one steady side position with your full body and the ball visible near contact.',
       outcomeNote,
@@ -615,28 +937,18 @@ export function compareForehandSwings(
     };
   }
 
-  // Check camera comparability (direction & approximate body scale)
-  const sameDirection = swingA.hittingDirection === swingB.hittingDirection;
-  const torsoA = swingA.poseSnapshot.torsoHeightNorm ?? 0.25;
-  const torsoB = swingB.poseSnapshot.torsoHeightNorm ?? 0.25;
-  const scaleRatio = Math.max(torsoA, torsoB) / Math.max(0.05, Math.min(torsoA, torsoB));
-  const comparableScale = scaleRatio <= 1.45;
-
-  if (!sameDirection || !comparableScale) {
-    whyDetails.push(
-      !sameDirection
-        ? 'A and B were confirmed with opposite on-screen hitting directions.'
-        : `Apparent body scale differs across the two clips (${scaleRatio.toFixed(2)}×), so spacing numbers are withheld.`,
-    );
+  // Check matching hitting direction
+  if (swingA.hittingDirection !== swingB.hittingDirection) {
+    whyDetails.push('The two swings were confirmed with opposite on-screen hitting directions.');
     return {
       isSameDeliveryWarning: false,
       sameDeliveryMessage: null,
+      needsCameraViewConfirmation: false,
       comparableSpacing: false,
-      headline: 'Camera view differs between A and B—compare the frames visually.',
-      observation:
-        'Because the camera angle or distance changed between these two clips, Replay 360 shows both marked frames side by side without ranking spacing.',
-      nextPracticeQuestion:
-        'Match your camera position across two forehands before comparing ball-to-hip spacing.',
+      spacingRelation: 'unavailable',
+      headline: 'Different camera views. Compare visually.',
+      observation: 'Hitting directions differ across these two clips, so Replay 360 compares the frames visually without ranking spacing.',
+      nextPracticeQuestion: 'Film from the same side view when comparing ball-to-hip spacing.',
       outcomeNote,
       whyDetails,
       checkpoints,
@@ -644,27 +956,87 @@ export function compareForehandSwings(
     };
   }
 
-  const diffTorsoUnits = evalA.torsoRelativeOffset! - evalB.torsoRelativeOffset!;
-  const clearDiffThreshold = 0.22; // ~22% of visible torso height — clearly visible by eye!
-  const refLabel = swingA.isMyReference
-    ? 'your reference swing (A)'
-    : swingB.isMyReference
-      ? 'your reference swing (B)'
-      : 'the swing you want to repeat';
-
-  if (Math.abs(diffTorsoUnits) >= clearDiffThreshold) {
-    const aheadLetter = diffTorsoUnits > 0 ? 'A' : 'B';
-    const otherLetter = aheadLetter === 'A' ? 'B' : 'A';
+  // Camera zoom / distance guard: if visible torso height differs by > 1.45x between clips, withhold spacing ranking
+  const torsoA = swingA.poseSnapshot.torsoHeightNorm!;
+  const torsoB = swingB.poseSnapshot.torsoHeightNorm!;
+  const scaleRatio = Math.max(torsoA, torsoB) / Math.max(0.01, Math.min(torsoA, torsoB));
+  if (scaleRatio > 1.45) {
     whyDetails.push(
-      `Compared ball-to-hip image spacing normalized by visible torso height across two comparable side views (both ball points marked by you; hip guides from pose model).`,
+      `Camera zoom/distance looks noticeably different between clips (visible torso scale ratio ${scaleRatio.toFixed(2)}×).`,
     );
     return {
       isSameDeliveryWarning: false,
       sameDeliveryMessage: null,
+      needsCameraViewConfirmation: false,
+      comparableSpacing: false,
+      spacingRelation: 'unavailable',
+      headline: 'Camera view differs—compare frames visually.',
+      observation:
+        'Your body appears much closer or farther in one clip, so Replay 360 avoids ranking contact spacing across different camera framing.',
+      nextPracticeQuestion:
+        'Keep the camera at roughly the same distance and angle when comparing contact depth.',
+      outcomeNote,
+      whyDetails,
+      checkpoints,
+      sharedRealTimeAllowed,
+    };
+  }
+
+  // Perturbation-aware uncertainty fallback:
+  // Account for slight tap uncertainty (~1.8% of upright frame width converted to torso units),
+  // approximate between-frames marks, and nearby (non-exact) hip estimates!
+  const aspectA = getUprightVideoAspect(swingA.video);
+  const aspectB = getUprightVideoAspect(swingB.video);
+  const tapNoiseA = (0.018 * aspectA) / swingA.poseSnapshot.torsoHeightNorm!;
+  const tapNoiseB = (0.018 * aspectB) / swingB.poseSnapshot.torsoHeightNorm!;
+  let uncertaintyMargin = Math.max(0.22, tapNoiseA + tapNoiseB);
+  if (
+    evalA.hipGuideIsNearbyEstimate ||
+    evalB.hipGuideIsNearbyEstimate ||
+    swingA.contactMark.kind === 'between_frames' ||
+    swingB.contactMark.kind === 'between_frames'
+  ) {
+    uncertaintyMargin += 0.14;
+  }
+  if (swingA.poseSnapshot.hipVisibility < 0.65 || swingB.poseSnapshot.hipVisibility < 0.65) {
+    uncertaintyMargin += 0.1;
+  }
+
+  const diff = evalA.torsoRelativeOffset! - evalB.torsoRelativeOffset!;
+  const refLabel = swingA.isMyReference
+    ? nameA
+    : swingB.isMyReference
+      ? nameB
+      : 'your reference swing';
+
+  if (Math.abs(diff) >= uncertaintyMargin) {
+    const forwardName = diff > 0 ? nameA : nameB;
+    const otherName = diff > 0 ? nameB : nameA;
+    const spacingRelation =
+      diff > 0
+        ? swingB.isMyReference
+          ? 'attempt_farther_forward'
+          : 'ref_farther_forward'
+        : swingB.isMyReference
+          ? 'ref_farther_forward'
+          : 'attempt_farther_forward';
+
+    whyDetails.push(
+      'Compared player-marked ball points against vertical hip guides in upright torso-height units—converting horizontal and vertical coordinates into consistent image proportions.',
+    );
+    whyDetails.push(
+      'Difference exceeded the tap and landmark uncertainty margin for this camera view (not a real-world centimeter measurement).',
+    );
+
+    return {
+      isSameDeliveryWarning: false,
+      sameDeliveryMessage: null,
+      needsCameraViewConfirmation: false,
       comparableSpacing: true,
-      headline: `At your marks, the ball appears farther ahead of your hips in ${aheadLetter} than in ${otherLetter}.`,
-      observation: `In these two side-view frames, your marked ball point sits farther ahead of the hip guide in ${aheadLetter} than in ${otherLetter}.`,
-      nextPracticeQuestion: `Record two more forehands from this same camera position and check whether the spacing in ${refLabel} repeats.`,
+      spacingRelation,
+      headline: `The ball you marked appears farther forward in ${forwardName} than in ${otherName} from this view.`,
+      observation: `At your marks, ${forwardName} shows the ball farther ahead of the hip line than ${otherName} in upright image proportions.`,
+      nextPracticeQuestion: `From this same side view, record your next forehand and check whether it meets the ball in a similar place to ${refLabel}.`,
       outcomeNote,
       whyDetails,
       checkpoints,
@@ -673,18 +1045,20 @@ export function compareForehandSwings(
   }
 
   whyDetails.push(
-    'Both marked ball points sit at a similar image-plane spacing relative to your hip guide in this view.',
+    'In consistent upright image units, both marked ball points sit within the visual uncertainty range of each other relative to your hip line.',
   );
   return {
     isSameDeliveryWarning: false,
     sameDeliveryMessage: null,
+    needsCameraViewConfirmation: false,
     comparableSpacing: true,
-    headline: 'At your marks, both forehands show similar ball-to-hip spacing.',
+    spacingRelation: 'similar',
+    headline: `At your marks, ${nameA} and ${nameB} look close in this view.`,
     observation: outcomeNote
-      ? 'Your marked frames look alike at contact—these frames alone do not explain why the two outcomes differed.'
-      : 'Your marked ball points sit at a similar spot relative to your hip guide in both frames.',
+      ? 'Both marked frames look similar near contact—these frames alone do not explain the different outcomes.'
+      : 'Both marked ball points sit in a similar spot relative to your hip line from this view.',
     nextPracticeQuestion:
-      'Step to Before and After to check whether your swing path changed, or film two more swings from this same angle.',
+      'Step to Before and After to check whether your swing path differed, or record another swing from this same side angle.',
     outcomeNote,
     whyDetails,
     checkpoints,

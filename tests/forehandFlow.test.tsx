@@ -29,21 +29,31 @@ vi.mock('../src/video/videoLoader', async () => {
 });
 
 vi.mock('../src/analysis/forehandPoseHelper', () => ({
-  extractForehandAdjacentFrames: vi.fn(async ({ centerTimeSec }: { centerTimeSec: number }) => [
-    { timestampSec: Number((centerTimeSec - 0.067).toFixed(3)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f1' },
-    { timestampSec: Number((centerTimeSec - 0.033).toFixed(3)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f2' },
-    { timestampSec: Number(centerTimeSec.toFixed(3)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f3' },
-    { timestampSec: Number((centerTimeSec + 0.033).toFixed(3)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f4' },
-    { timestampSec: Number((centerTimeSec + 0.067).toFixed(3)), isUniqueDecodedFrame: false, dataUrl: 'data:image/jpeg;base64,f5' },
-  ]),
-  detectForehandPoseAtMark: vi.fn(async ({ markTimeSec }: { markTimeSec: number }) => ({
+  buildDecodedFrameId: vi.fn((sourceKey: string, t: number, sig: string) => `frame::${sourceKey}::t${t.toFixed(6)}::${sig}`),
+  extractForehandAdjacentFrames: vi.fn(async ({ centerTimeSec, sourceKey = 'mock' }: { centerTimeSec: number; sourceKey?: string }) => ({
+    frames: [
+      { frameId: `frame::${sourceKey}::m2`, timestampSec: Number((centerTimeSec - 2 / 60).toFixed(4)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f1' },
+      { frameId: `frame::${sourceKey}::m1`, timestampSec: Number((centerTimeSec - 1 / 60).toFixed(4)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f2' },
+      { frameId: `frame::${sourceKey}::0`, timestampSec: Number(centerTimeSec.toFixed(4)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f3' },
+      { frameId: `frame::${sourceKey}::p1`, timestampSec: Number((centerTimeSec + 1 / 60).toFixed(4)), isUniqueDecodedFrame: true, dataUrl: 'data:image/jpeg;base64,f4' },
+      { frameId: `frame::${sourceKey}::p1`, timestampSec: Number((centerTimeSec + 2 / 60).toFixed(4)), isUniqueDecodedFrame: false, dataUrl: 'data:image/jpeg;base64,f5' },
+    ],
+    estimatedFrameStepSec: 1 / 60,
+    precision: 'exact_decoded' as const,
+  })),
+  detectForehandPoseAtMark: vi.fn(async ({ markTimeSec, markFrameId, dominantHand }: { markTimeSec: number; markFrameId?: string | null; dominantHand: 'right' | 'left' }) => ({
     available: true,
     status: 'verified',
     poseTimestampSec: markTimeSec,
     timeDeltaFromMarkMs: 4,
+    boundFrameId: markFrameId ?? null,
+    isExactFrameMatch: true,
+    analyzedHand: dominantHand,
     hipMidpointNormX: 0.44,
     hipMidpointNormY: 0.56,
     torsoHeightNorm: 0.25,
+    hipSpanNormX: 0.04,
+    shoulderSpanNormX: 0.06,
     hipVisibility: 0.94,
     hittingWristBefore: { normX: 0.35, normY: 0.65, timestampSec: markTimeSec - 0.12, visibility: 0.9 },
     hittingWristAtMark: { normX: 0.55, normY: 0.52, timestampSec: markTimeSec, visibility: 0.92 },

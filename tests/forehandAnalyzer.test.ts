@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   compareForehandSwings,
+  computeEdgeSafeLoupeGeometry,
   evaluateForehandPosition,
   mapClientPointToVideoNorm,
   mapVideoNormToContainerPct,
   setForehandBallPoint,
   updateForehandContactMark,
+  updateForehandDominantHand,
   updateForehandOrientation,
 } from '../src/analysis/forehandAnalyzer';
 import type { ForehandSwingAttempt, HittingDirection } from '../src/types/forehand';
@@ -218,9 +220,9 @@ describe('Forehand Review — Coordinate Mapping, Ball Invalidation, Hip Guide &
     const cmp = compareForehandSwings(swingA, swingB);
     expect(cmp.comparableSpacing).toBe(true);
     expect(cmp.sharedRealTimeAllowed).toBe(false);
-    expect(cmp.headline).toMatch(/farther ahead of your hips in A than in B/i);
-    expect(cmp.outcomeNote).toMatch(/not proof that contact spacing caused the miss/i);
-    expect(cmp.nextPracticeQuestion).toMatch(/reference swing/i);
+    expect(cmp.headline).toMatch(/farther forward in My reference \(A\) than in B/i);
+    expect(cmp.outcomeNote).toMatch(/not proof that contact spacing caused/i);
+    expect(cmp.nextPracticeQuestion).toMatch(/My reference/i);
 
     // Mismatched camera scale withholds spacing ranking
     const farB = makeForehand({
@@ -243,5 +245,155 @@ describe('Forehand Review — Coordinate Mapping, Ball Invalidation, Hip Guide &
     });
     const cmpDup = compareForehandSwings(swingA, dupB);
     expect(cmpDup.isSameDeliveryWarning).toBe(true);
+  });
+
+  it('invalidates a player-marked ball point when moving by 1/240s to a different decoded frame, while preserving it if two seeks land on the exact same decoded frame', () => {
+    const baseMark = setForehandBallPoint(
+      {
+        ...makeForehand({ markTimeSec: 1.2 }).contactMark,
+        frameId: 'fp-240::t1.200000::sigA',
+      },
+      { normX: 0.62, normY: 0.48 },
+    );
+    expect(baseMark.ballPoint).not.toBeNull();
+
+    // Moving forward by 1/240s (4.167 ms) to a DIFFERENT decoded frame MUST invalidate the ball dot!
+    const movedOne240Frame = updateForehandContactMark(baseMark, {
+      timestampSec: 1.2 + 1 / 240,
+      frameId: 'fp-240::t1.204167::sigB',
+    });
+    expect(movedOne240Frame.ballPointInvalidated).toBe(true);
+    expect(movedOne240Frame.mark.ballPoint).toBeNull();
+
+    // Moving by 1/240s even without a frameId (timestamp changed by > 0.5ms) MUST also invalidate!
+    const movedNoId = updateForehandContactMark(
+      { ...baseMark, frameId: undefined },
+      { timestampSec: 1.2 + 1 / 240 },
+    );
+    expect(movedNoId.ballPointInvalidated).toBe(true);
+    expect(movedNoId.mark.ballPoint).toBeNull();
+
+    // Two seeks that land on the EXACT SAME decoded frame (same frameId) preserve the ball dot!
+    const sameDecodedFrame = updateForehandContactMark(baseMark, {
+      timestampSec: 1.2008,
+      frameId: 'fp-240::t1.200000::sigA',
+    });
+    expect(sameDecodedFrame.ballPointInvalidated).toBe(false);
+    expect(sameDecodedFrame.mark.ballPoint).not.toBeNull();
+  });
+
+  it('compares horizontal ball-to-hip offset in consistent upright image units across 1280x720 landscape and 720x1280 portrait videos', () => {
+    // Portrait 720x1280 vs Landscape 1280x720 with identical pixel-ratio spacing:
+    // Portrait: dx_px / torso_px = (0.15 * 720) / (0.24 * 1280) = 108 / 307.2 = 0.35156
+    // Landscape: dx_px / torso_px = (0.15 * (9/16)/(16/9) * 1280) / (0.24 * 720) = 60.75 / 172.8 = 0.35156
+    const portraitA = makeForehand({
+      id: 'port-a',
+      label: 'A',
+      hipX: 0.45,
+      ballNormX: 0.60,
+      torsoHeightNorm: 0.24,
+    });
+    portraitA.video = { ...portraitA.video, width: 720, height: 1280, aspectRatio: 9 / 16, orientation: 'portrait' };
+
+    const landscapeB = makeForehand({
+      id: 'land-b',
+      label: 'B',
+      hipX: 0.45,
+      ballNormX: 0.45 + 0.15 * ((9 / 16) / (16 / 9)),
+      torsoHeightNorm: 0.24,
+    });
+    landscapeB.video = { ...landscapeB.video, width: 1280, height: 720, aspectRatio: 16 / 9, orientation: 'landscape' };
+
+    const cmp1 = compareForehandSwings(portraitA, landscapeB);
+    expect(cmp1.headline).not.toMatch(/farther ahead/i);
+
+    // Reverse: Landscape 1280x720 (dx = 0.15) vs Portrait 720x1280 (dx = 0.15 * (16/9)/(9/16)) -> identical 1.111 ratio!
+    const landscapeA = makeForehand({
+      id: 'land-a',
+      label: 'A',
+      hipX: 0.45,
+      ballNormX: 0.60,
+      torsoHeightNorm: 0.24,
+    });
+    landscapeA.video = { ...landscapeA.video, width: 1280, height: 720, aspectRatio: 16 / 9, orientation: 'landscape' };
+
+    const portraitB = makeForehand({
+      id: 'port-b',
+      label: 'B',
+      hipX: 0.45,
+      ballNormX: 0.45 + 0.15 * ((16 / 9) / (9 / 16)),
+      torsoHeightNorm: 0.24,
+    });
+    portraitB.video = { ...portraitB.video, width: 720, height: 1280, aspectRatio: 9 / 16, orientation: 'portrait' };
+
+    const cmp2 = compareForehandSwings(landscapeA, portraitB);
+    expect(cmp2.headline).not.toMatch(/farther ahead/i);
+  });
+
+  it('never invents a torso scale when torsoHeightNorm is missing and respects camera view confirmation & rear-view limits', () => {
+    const missingTorso = makeForehand({ id: 'no-torso', hipX: 0.45, ballNormX: 0.65 });
+    missingTorso.poseSnapshot.torsoHeightNorm = null;
+    const resNoTorso = evaluateForehandPosition(missingTorso);
+    expect(resNoTorso.torsoRelativeOffset).toBeNull();
+
+    // Independent second file with unconfirmed camera view ('not_sure' or 'different') must NOT claim farther ahead
+    const swingA = makeForehand({ id: 'cam-a', label: 'A', hipX: 0.44, ballNormX: 0.64 });
+    const swingB = makeForehand({ id: 'cam-b', label: 'B', hipX: 0.44, ballNormX: 0.50 });
+    swingB.sameCameraViewAsReference = 'different';
+    const cmpDiff = compareForehandSwings(swingA, swingB);
+    expect(cmpDiff.comparableSpacing).toBe(false);
+    expect(cmpDiff.headline).toMatch(/Different camera views|Camera view differs/i);
+
+    // Rear-view clip (wide horizontal hip/shoulder separation relative to torso height) must withhold ahead/behind claim
+    const rearView = makeForehand({ id: 'rear-1', hipX: 0.50, ballNormX: 0.68, torsoHeightNorm: 0.24 });
+    rearView.poseSnapshot.hipSpanNormX = 0.16; // wide frontal/rear profile
+    rearView.poseSnapshot.shoulderSpanNormX = 0.22;
+    const resRear = evaluateForehandPosition(rearView);
+    expect(resRear.positionClass).toBe('unavailable');
+    expect(resRear.headline).toMatch(/behind|front|side view/i);
+  });
+
+  it('keeps the magnifier crosshair on the exact selected pixel near video edges and clears stale wrist data on hand switch', () => {
+    // Near top-left corner (normX = 0.02, normY = 0.03): srcX/srcY clamp to 0, so crosshair MUST shift off-center!
+    const topLeft = computeEdgeSafeLoupeGeometry({
+      normX: 0.02,
+      normY: 0.03,
+      videoWidth: 1280,
+      videoHeight: 720,
+      loupeSizePx: 116,
+    });
+    expect(topLeft.srcX).toBe(0);
+    expect(topLeft.srcY).toBe(0);
+    expect(topLeft.crosshairX).toBeLessThan(20);
+    expect(topLeft.crosshairY).toBeLessThan(20);
+
+    // Near bottom-right corner (normX = 0.99, normY = 0.98): crosshair shifts toward bottom-right
+    const botRight = computeEdgeSafeLoupeGeometry({
+      normX: 0.99,
+      normY: 0.98,
+      videoWidth: 1280,
+      videoHeight: 720,
+      loupeSizePx: 116,
+    });
+    expect(botRight.crosshairX).toBeGreaterThan(95);
+    expect(botRight.crosshairY).toBeGreaterThan(95);
+
+    // Switching dominant hand clears stale hitting-wrist trajectory so right-wrist points are never shown as left-handed
+    const rightSwing = makeForehand({ id: 'hand-1', dominantHand: 'right' });
+    rightSwing.poseSnapshot.hittingWristAtMark = { normX: 0.55, normY: 0.5, timestampSec: 1.2, visibility: 0.9 };
+    rightSwing.poseSnapshot.analyzedHand = 'right';
+    const { swing: leftSwing, wristCleared } = updateForehandDominantHand(rightSwing, 'left');
+    expect(wristCleared).toBe(true);
+    expect(leftSwing.dominantHand).toBe('left');
+    expect(leftSwing.poseSnapshot.hittingWristAtMark).toBeNull();
+    expect(leftSwing.poseSnapshot.hipMidpointNormX).toBe(rightSwing.poseSnapshot.hipMidpointNormX);
+
+    // Tiny difference (~1.5% of image width) stays inside perturbation uncertainty margin -> similar, not farther forward
+    const s1 = makeForehand({ id: 'p1', label: 'A', hipX: 0.45, ballNormX: 0.60, isMyReference: true });
+    const s2 = makeForehand({ id: 'p2', label: 'B', hipX: 0.45, ballNormX: 0.615 });
+    const cmpSmall = compareForehandSwings(s1, s2);
+    expect(cmpSmall.comparableSpacing).toBe(true);
+    expect(cmpSmall.spacingRelation).toBe('similar');
+    expect(cmpSmall.headline).toMatch(/look close|close to|similar/i);
   });
 });

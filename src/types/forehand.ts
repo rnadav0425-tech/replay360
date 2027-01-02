@@ -6,8 +6,8 @@ import type {
   VideoMetadata,
 } from './analysis';
 
-/** Explicit shot type attached at entry — cleanly extensible without a universal rewrite */
-export type ShotType = 'serve' | 'forehand';
+/** Explicit shot mode attached at entry — Serve, Forehand, or mixed-shot Rally */
+export type ShotType = 'serve' | 'forehand' | 'rally';
 
 /** Confirmed horizontal direction the athlete hits the ball on screen (never assumed from handedness) */
 export type HittingDirection = 'left_to_right' | 'right_to_left';

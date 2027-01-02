@@ -31,6 +31,9 @@ const ForehandCompareScreen = lazy(() =>
 const ForehandTimelinePicker = lazy(() =>
   import('./components/ForehandTimelinePicker').then((m) => ({ default: m.ForehandTimelinePicker })),
 );
+const RallyReviewScreen = lazy(() =>
+  import('./components/RallyReviewScreen').then((m) => ({ default: m.RallyReviewScreen })),
+);
 import {
   resolveActiveForehandReference,
   selectSingleForehandReference,
@@ -69,6 +72,7 @@ import type {
   VideoMetadata,
 } from './types/analysis';
 import type { ForehandSwingAttempt, ShotType } from './types/forehand';
+import type { RallySession, RallyShotMark, TennisShotDefinition } from './types/rally';
 
 const DEFAULT_CONTEXT: AthleteContext = {
   dominantHand: 'right',
@@ -191,6 +195,12 @@ export function App({
   const [forehandPickerOpen, setForehandPickerOpen] = useState(false);
   const forehandOwnedUrlsRef = useRef<Set<string>>(new Set());
   const forehandLoadSeqRef = useRef(0);
+
+  // Independent mixed-shot Rally session (never forces Forehand's 4-swing cap or Serve analysis)
+  const [rallySession, setRallySession] = useState<RallySession | null>(null);
+  const [rallyPreferredShotId, setRallyPreferredShotId] = useState<string | null>(null);
+  const rallyOwnedUrlRef = useRef<string | null>(null);
+  const rallyLoadSeqRef = useRef(0);
 
   const forehandReference = useMemo(
     () => resolveActiveForehandReference(forehandSwings),
@@ -334,6 +344,11 @@ export function App({
       setActiveForehandId(null);
       setCompareTargetForehandId(null);
       setForehandPickerOpen(false);
+      rallyLoadSeqRef.current += 1;
+      releaseVideoObjectUrl(rallyOwnedUrlRef.current);
+      rallyOwnedUrlRef.current = null;
+      setRallySession(null);
+      setRallyPreferredShotId(null);
       setSessionDemoPreview(null);
       setVideo(null);
       setTrimWindow({ startSec: 0, endSec: 0 });
@@ -1564,6 +1579,7 @@ export function App({
       if (nextScreen === 'compare' && (!analysis || !video || !comparisonTarget)) return;
       if (nextScreen === 'forehand_review' && forehandSwings.length === 0) return;
       if (nextScreen === 'forehand_compare' && (!forehandReference || !forehandCompareTarget)) return;
+      if (nextScreen === 'rally_review' && !rallySession) return;
       if (nextScreen === 'setup' && !video) {
         setScreen('start');
         return;
@@ -1586,6 +1602,7 @@ export function App({
       forehandSwings.length,
       forehandReference,
       forehandCompareTarget,
+      rallySession,
       activeForehandId,
       isAnalyzing,
       isPreparingComparison,
@@ -1594,9 +1611,11 @@ export function App({
     ],
   );
 
-  // Keep browser tab title honest for both Serve & Forehand workflows
+  // Keep browser tab title honest across Serve, Forehand, and Rally workflows
   useEffect(() => {
-    if (screen === 'forehand_review') {
+    if (screen === 'rally_review') {
+      document.title = 'Replay 360 — Rally Review';
+    } else if (screen === 'forehand_review') {
       document.title = forehandPickerOpen
         ? 'Replay 360 — Pick Forehand Swing'
         : 'Replay 360 — Forehand Review';
@@ -1608,9 +1627,11 @@ export function App({
       document.title = 'Replay 360 — Privacy & How It Works';
     } else {
       document.title =
-        shotType === 'forehand'
-          ? 'Replay 360 — Forehand Video Review'
-          : 'Replay 360 — Tennis Video Review';
+        shotType === 'rally'
+          ? 'Replay 360 — Rally Video Review'
+          : shotType === 'forehand'
+            ? 'Replay 360 — Forehand Video Review'
+            : 'Replay 360 — Tennis Video Review';
     }
   }, [screen, shotType, forehandPickerOpen]);
 
@@ -1874,12 +1895,86 @@ export function App({
     setScreen('forehand_review');
   }, [forehandReference]);
 
+  const handleSelectRallyFile = useCallback(
+    async (file: File) => {
+      const seq = ++rallyLoadSeqRef.current;
+      setUploadError(null);
+      setIsLoadingVideo(true);
+
+      try {
+        const meta = await loadLocalVideoMetadata(file);
+        if (rallyLoadSeqRef.current !== seq) {
+          releaseVideoObjectUrl(meta.objectUrl);
+          return;
+        }
+        // Release prior rally video URL and start with an empty marks list so old marks NEVER carry over!
+        if (rallyOwnedUrlRef.current && rallyOwnedUrlRef.current !== meta.objectUrl) {
+          releaseVideoObjectUrl(rallyOwnedUrlRef.current);
+        }
+        rallyOwnedUrlRef.current = meta.objectUrl;
+        const freshSession: RallySession = {
+          id: `rally-${Date.now()}-${seq}`,
+          video: { ...meta, displayLabel: 'Rally' },
+          marks: [],
+          preferredShotId: rallyPreferredShotId,
+        };
+        setShotType('rally');
+        setRallySession(freshSession);
+        setScreen('rally_review');
+      } catch (err) {
+        if (rallyLoadSeqRef.current !== seq) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not read this video file. Please choose a valid MP4, MOV, or WebM video.';
+        setUploadError(msg);
+        setScreen('start');
+      } finally {
+        if (rallyLoadSeqRef.current === seq) {
+          setIsLoadingVideo(false);
+        }
+      }
+    },
+    [rallyPreferredShotId],
+  );
+
+  const handleUpdateRallyMarks = useCallback((nextMarks: RallyShotMark[]) => {
+    setRallySession((prev) => (prev ? { ...prev, marks: nextMarks } : prev));
+  }, []);
+
+  const handleSelectLibraryShot = useCallback(
+    (shot: TennisShotDefinition) => {
+      setUploadError(null);
+      if (shot.guidedMode === 'serve') {
+        setShotType('serve');
+        return;
+      }
+      if (shot.guidedMode === 'forehand') {
+        setShotType('forehand');
+        return;
+      }
+      // Any other shot opens the Rally workflow with that label ready to use!
+      setShotType('rally');
+      setRallyPreferredShotId(shot.id);
+      setRallySession((prev) => (prev ? { ...prev, preferredShotId: shot.id } : prev));
+      if (rallySession) {
+        setScreen('rally_review');
+      }
+    },
+    [rallySession],
+  );
+
   const hasComparisonReady = Boolean(
     (comparisonSource ?? (video && analysis ? { video, analysis } : null)) && comparisonTarget,
   );
   const hasConsistencySet = practiceSlots.some(Boolean);
   const hasActiveSession = Boolean(
-    video || analysis || hasConsistencySet || forehandSwings.length > 0 || sessionDemoPreview,
+    video ||
+      analysis ||
+      hasConsistencySet ||
+      forehandSwings.length > 0 ||
+      rallySession ||
+      sessionDemoPreview,
   );
 
   const activeReviewSlot =
@@ -1903,6 +1998,7 @@ export function App({
         hasComparison={hasComparisonReady}
         hasForehandA={forehandSwings.length >= 1}
         hasForehandB={forehandSwings.length >= 2}
+        hasRally={Boolean(rallySession)}
         hasActiveSession={hasActiveSession}
         onNavigate={handleNavigate}
         onSelectShotType={handleChangeShotType}
@@ -1940,6 +2036,9 @@ export function App({
               onChangeShotType={handleChangeShotType}
               hasExistingServeSession={Boolean(analysis || hasConsistencySet)}
               hasExistingForehandSession={forehandSwings.length > 0}
+              hasExistingRallySession={Boolean(rallySession)}
+              preferredRallyShotId={rallyPreferredShotId}
+              onSelectLibraryShot={handleSelectLibraryShot}
               onResumeServeSession={() => {
                 setShotType('serve');
                 setScreen(hasConsistencySet ? 'consistency' : 'review');
@@ -1948,11 +2047,19 @@ export function App({
                 setShotType('forehand');
                 setScreen(forehandSwings.length >= 2 ? 'forehand_compare' : 'forehand_review');
               }}
+              onResumeRallySession={() => {
+                setShotType('rally');
+                setScreen('rally_review');
+              }}
               isLoadingVideo={isLoadingVideo}
               errorMessage={uploadError}
               defaultGuideOpen={startGuideOpen}
               viewingDemo={activeViewingDemo}
               onSelectFile={(file) => {
+                if (shotType === 'rally') {
+                  void handleSelectRallyFile(file);
+                  return;
+                }
                 if (shotType === 'forehand') {
                   void handleSelectForehandFile(file, 'new_session');
                   return;
@@ -2374,6 +2481,27 @@ export function App({
             onTryAnotherSet={handleTryAnotherForehandSet}
             onNewVideo={() => {
               setShotType('forehand');
+              setScreen('start');
+            }}
+          />
+        </Suspense>
+      )}
+
+      {screen === 'rally_review' && rallySession && (
+        <Suspense
+          fallback={
+            <main className="page-container" style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Loading rally review…
+            </main>
+          }
+        >
+          <RallyReviewScreen
+            key={rallySession.id}
+            session={rallySession}
+            onUpdateMarks={handleUpdateRallyMarks}
+            onReplaceVideo={(file) => void handleSelectRallyFile(file)}
+            onBackToStart={() => {
+              setShotType('rally');
               setScreen('start');
             }}
           />

@@ -12,6 +12,7 @@ interface TopNavProps {
   hasConsistency?: boolean;
   hasForehandA?: boolean;
   hasForehandB?: boolean;
+  hasRally?: boolean;
   hasActiveSession?: boolean;
   onNavigate: (screen: AppScreen) => void;
   onSelectShotType?: (shot: ShotType) => void;
@@ -27,15 +28,19 @@ export function TopNav({
   hasConsistency = false,
   hasForehandA = false,
   hasForehandB = false,
+  hasRally = false,
   hasActiveSession = false,
   onNavigate,
   onSelectShotType,
   onClearSession,
 }: TopNavProps) {
   const isForehandView =
-    shotType === 'forehand' ||
     currentScreen === 'forehand_review' ||
-    currentScreen === 'forehand_compare';
+    currentScreen === 'forehand_compare' ||
+    (currentScreen === 'start' && shotType === 'forehand');
+  const isRallyView =
+    currentScreen === 'rally_review' || (currentScreen === 'start' && shotType === 'rally');
+  const isServeView = !isForehandView && !isRallyView;
 
   return (
     <header className="top-nav">
@@ -51,7 +56,7 @@ export function TopNav({
         </button>
 
         <nav className="nav-tabs" aria-label="Primary workspaces">
-          {(hasVideo || hasForehandA || hasActiveSession || currentScreen !== 'start') && (
+          {(hasVideo || hasForehandA || hasRally || hasActiveSession || currentScreen !== 'start') && (
             <button
               id="nav-tab-start"
               type="button"
@@ -60,11 +65,11 @@ export function TopNav({
               onClick={() => onNavigate('start')}
             >
               <Film size={14} />
-              <span>{isForehandView ? 'Shots' : 'New Serve'}</span>
+              <span>{isServeView ? 'New Serve' : 'Shots'}</span>
             </button>
           )}
 
-          {!isForehandView && hasVideo && (
+          {isServeView && hasVideo && (
             <button
               id="nav-tab-setup"
               type="button"
@@ -76,7 +81,7 @@ export function TopNav({
             </button>
           )}
 
-          {!isForehandView && hasAnalysis && (
+          {isServeView && hasAnalysis && (
             <button
               id="nav-tab-review"
               type="button"
@@ -90,7 +95,7 @@ export function TopNav({
             </button>
           )}
 
-          {!isForehandView && hasConsistency && (
+          {isServeView && hasConsistency && (
             <button
               id="nav-tab-consistency"
               type="button"
@@ -105,7 +110,7 @@ export function TopNav({
             </button>
           )}
 
-          {!isForehandView && hasComparison && (
+          {isServeView && hasComparison && (
             <button
               id="nav-tab-compare"
               type="button"
@@ -145,7 +150,21 @@ export function TopNav({
             </button>
           )}
 
-          {isForehandView && (hasAnalysis || hasConsistency) && onSelectShotType && (
+          {isRallyView && hasRally && (
+            <button
+              id="nav-tab-rally-review"
+              type="button"
+              className="nav-tab"
+              data-active={currentScreen === 'rally_review'}
+              onClick={() => onNavigate('rally_review')}
+            >
+              <PlayCircle size={14} />
+              <span>Rally</span>
+              <span className="nav-tab-dot" aria-hidden="true" />
+            </button>
+          )}
+
+          {!isServeView && (hasAnalysis || hasConsistency) && onSelectShotType && (
             <button
               id="nav-tab-return-serve"
               type="button"

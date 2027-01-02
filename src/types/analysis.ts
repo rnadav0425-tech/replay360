@@ -14,6 +14,7 @@ export type AppScreen =
   | 'consistency_setup'
   | 'forehand_review'
   | 'forehand_compare'
+  | 'rally_review'
   | 'method';
 
 export type RecordingSpeedScale = 'normal' | 'slow_motion' | 'unknown';

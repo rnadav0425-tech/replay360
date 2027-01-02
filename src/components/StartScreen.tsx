@@ -15,7 +15,10 @@ import {
   isGuidedLessonReady,
   type ViewingDemoClip,
 } from '../analysis/viewingDemoConfig';
+import { getShotDefinitionById } from '../data/shotLibrary';
 import type { ShotType } from '../types/forehand';
+import type { TennisShotDefinition } from '../types/rally';
+import { AllShotsPanel } from './AllShotsPanel';
 import { FilmingGuide } from './FilmingGuide';
 
 interface StartScreenProps {
@@ -23,8 +26,12 @@ interface StartScreenProps {
   onChangeShotType?: (next: ShotType) => void;
   hasExistingServeSession?: boolean;
   hasExistingForehandSession?: boolean;
+  hasExistingRallySession?: boolean;
+  preferredRallyShotId?: string | null;
+  onSelectLibraryShot?: (shot: TennisShotDefinition) => void;
   onResumeServeSession?: () => void;
   onResumeForehandSession?: () => void;
+  onResumeRallySession?: () => void;
   isLoadingVideo: boolean;
   errorMessage: string | null;
   defaultGuideOpen?: boolean;
@@ -42,8 +49,12 @@ export function StartScreen({
   onChangeShotType,
   hasExistingServeSession = false,
   hasExistingForehandSession = false,
+  hasExistingRallySession = false,
+  preferredRallyShotId = null,
+  onSelectLibraryShot,
   onResumeServeSession,
   onResumeForehandSession,
+  onResumeRallySession,
   isLoadingVideo,
   errorMessage,
   defaultGuideOpen = false,
@@ -54,12 +65,16 @@ export function StartScreen({
 }: StartScreenProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [guideOpen, setGuideOpen] = useState(defaultGuideOpen);
+  const [allShotsOpen, setAllShotsOpen] = useState(false);
   const [diagramPct, setDiagramPct] = useState<number>(38);
   const [fhPhase, setFhPhase] = useState<ForehandIllustPhase>('contact');
+  const [rallyPreviewFilter, setRallyPreviewFilter] = useState<'all' | 'forehand'>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const isForehand = shotType === 'forehand';
+  const isRally = shotType === 'rally';
+  const preferredRallyShot = preferredRallyShotId ? getShotDefinitionById(preferredRallyShotId) : null;
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -78,7 +93,7 @@ export function StartScreen({
     }
   };
 
-  const demoReady = !isForehand && isGuidedLessonReady(viewingDemo);
+  const demoReady = !isForehand && !isRally && isGuidedLessonReady(viewingDemo);
   const lessonQuestion = viewingDemo.lessonQuestion ?? DEMO_CARRYOVER_QUESTION;
   const isCoarsePointer =
     typeof window !== 'undefined' &&
@@ -136,6 +151,21 @@ export function StartScreen({
         ? 'Before: step backward frame by frame to inspect your preparation and incoming bounce.'
         : 'After: step forward frame by frame to inspect your swing path through the ball.';
 
+  const handleLibraryPick = (shot: TennisShotDefinition) => {
+    setAllShotsOpen(false);
+    if (onSelectLibraryShot) {
+      onSelectLibraryShot(shot);
+      return;
+    }
+    if (shot.guidedMode === 'serve') {
+      onChangeShotType?.('serve');
+    } else if (shot.guidedMode === 'forehand') {
+      onChangeShotType?.('forehand');
+    } else {
+      onChangeShotType?.('rally');
+    }
+  };
+
   return (
     <main className="page-container start-page-showcase">
       <section className="start-layout-workspace" aria-labelledby="start-heading">
@@ -146,44 +176,78 @@ export function StartScreen({
                 See your shots, frame by frame.
               </h1>
               <p id="start-mode-lead" className="start-lead">
-                {isForehand
-                  ? 'Where is the ball when you meet it? Mark the near-contact frame yourself and compare two forehands side by side.'
-                  : 'Does your serve start the same way each time? Record one serve or three in a single video.'}
+                {isRally
+                  ? 'Play your video and mark each shot you hit.'
+                  : isForehand
+                    ? 'Where is the ball when you meet it? Mark the near-contact frame yourself and compare two forehands side by side.'
+                    : 'Does your serve start the same way each time? Record one serve or three in a single video.'}
               </p>
             </div>
 
-            {/* Compact two-option shot selector */}
-            <div
-              id="shot-type-selector"
-              className="shot-mode-switch"
-              role="tablist"
-              aria-label="Choose tennis shot type"
-            >
-              <button
-                id="btn-shot-serve"
-                type="button"
-                role="tab"
-                aria-selected={!isForehand}
-                className="shot-mode-btn"
-                data-active={!isForehand}
-                onClick={() => onChangeShotType?.('serve')}
+            {/* Compact three-option shot selector + small All shots link right below */}
+            <div className="shot-selector-stack">
+              <div
+                id="shot-type-selector"
+                className="shot-mode-switch"
+                role="tablist"
+                aria-label="Choose tennis review mode"
               >
-                Serve
-              </button>
+                <button
+                  id="btn-shot-serve"
+                  type="button"
+                  role="tab"
+                  aria-selected={!isForehand && !isRally}
+                  className="shot-mode-btn"
+                  data-active={!isForehand && !isRally}
+                  onClick={() => onChangeShotType?.('serve')}
+                >
+                  Serve
+                </button>
+                <button
+                  id="btn-shot-forehand"
+                  type="button"
+                  role="tab"
+                  aria-selected={isForehand}
+                  className="shot-mode-btn"
+                  data-active={isForehand}
+                  onClick={() => onChangeShotType?.('forehand')}
+                >
+                  Forehand
+                </button>
+                <button
+                  id="btn-shot-rally"
+                  type="button"
+                  role="tab"
+                  aria-selected={isRally}
+                  className="shot-mode-btn"
+                  data-active={isRally}
+                  onClick={() => onChangeShotType?.('rally')}
+                >
+                  Rally
+                </button>
+              </div>
               <button
-                id="btn-shot-forehand"
+                id="btn-open-all-shots"
                 type="button"
-                role="tab"
-                aria-selected={isForehand}
-                className="shot-mode-btn"
-                data-active={isForehand}
-                onClick={() => onChangeShotType?.('forehand')}
+                className="all-shots-trigger-link"
+                aria-expanded={allShotsOpen}
+                onClick={() => setAllShotsOpen((v) => !v)}
               >
-                Forehand
+                {allShotsOpen ? 'Close all shots' : 'All shots'}
               </button>
             </div>
           </div>
         </div>
+
+        {/* Organized All shots library panel (opens cleanly from selector, closes back to what you were doing) */}
+        {allShotsOpen && (
+          <AllShotsPanel
+            mode="homepage"
+            selectedShotId={isRally ? preferredRallyShotId : isForehand ? 'forehand' : 'serve'}
+            onSelectShot={handleLibraryPick}
+            onClose={() => setAllShotsOpen(false)}
+          />
+        )}
 
         {/* Balanced two-column athlete workspace */}
         <div className="workspace-split-grid">
@@ -199,6 +263,15 @@ export function StartScreen({
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
           >
+            {isRally && preferredRallyShot && (
+              <div id="rally-ready-shot-chip" className="rally-ready-chip">
+                <span className="badge badge-lime">Ready to mark: {preferredRallyShot.label}</span>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  Open a recording to tag and replay it inside your rally.
+                </span>
+              </div>
+            )}
+
             <div className="start-primary-actions">
               <button
                 id="btn-choose-video"
@@ -211,9 +284,11 @@ export function StartScreen({
                 <span>
                   {isLoadingVideo
                     ? 'Opening video...'
-                    : isForehand
-                      ? 'Analyze my forehand'
-                      : 'Analyze my serve'}
+                    : isRally
+                      ? 'Open a rally video'
+                      : isForehand
+                        ? 'Analyze my forehand'
+                        : 'Analyze my serve'}
                 </span>
               </button>
 
@@ -224,25 +299,29 @@ export function StartScreen({
                 disabled={isLoadingVideo}
                 title={
                   isCoarsePointer
-                    ? `Open your phone camera to record a ${isForehand ? 'forehand' : 'serve'}`
+                    ? `Open your phone camera to record a ${isRally ? 'rally' : isForehand ? 'forehand' : 'serve'}`
                     : 'Opens your camera on phones (on desktop browsers this opens the file picker)'
                 }
                 onClick={() => cameraInputRef.current?.click()}
               >
                 <Camera size={16} />
                 <span>
-                  {isForehand
+                  {isRally
                     ? isCoarsePointer
-                      ? 'Record a forehand'
-                      : 'Record a forehand (phone)'
-                    : isCoarsePointer
-                      ? 'Record a serve'
-                      : 'Record a serve (phone)'}
+                      ? 'Record a rally'
+                      : 'Record a rally (phone)'
+                    : isForehand
+                      ? isCoarsePointer
+                        ? 'Record a forehand'
+                        : 'Record a forehand (phone)'
+                      : isCoarsePointer
+                        ? 'Record a serve'
+                        : 'Record a serve (phone)'}
                 </span>
               </button>
             </div>
 
-            {!isForehand && hasExistingServeSession && onResumeServeSession && (
+            {!isForehand && !isRally && hasExistingServeSession && onResumeServeSession && (
               <button
                 id="btn-resume-serve-session"
                 type="button"
@@ -268,13 +347,60 @@ export function StartScreen({
               </button>
             )}
 
-            {/* Compact side-view framing diagram tailored strictly to active shot type */}
+            {isRally && hasExistingRallySession && onResumeRallySession && (
+              <button
+                id="btn-resume-rally-session"
+                type="button"
+                className="btn btn-sm btn-secondary-lime"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={onResumeRallySession}
+              >
+                <span>Resume my current rally</span>
+                <ArrowRight size={13} />
+              </button>
+            )}
+
+            {/* Compact framing diagram tailored strictly to active mode */}
             <div
               id="start-framing-diagram"
               className="start-framing-strip"
-              aria-label="Side-view filming framing guide"
+              aria-label="Filming framing guide"
             >
-              {isForehand ? (
+              {isRally ? (
+                <svg
+                  className="start-framing-svg"
+                  viewBox="0 0 260 88"
+                  role="img"
+                  aria-label="Court view from behind the baseline or side showing a full rally timeline"
+                >
+                  <rect
+                    x="14"
+                    y="8"
+                    width="232"
+                    height="72"
+                    rx="6"
+                    fill="rgba(16, 20, 25, 0.92)"
+                    stroke="rgba(212, 255, 42, 0.45)"
+                    strokeWidth="1.2"
+                  />
+                  {/* Simple schematic court lines */}
+                  <polygon
+                    points="64,64 196,64 176,20 84,20"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.24)"
+                    strokeWidth="1.3"
+                  />
+                  <line x1="74" y1="42" x2="186" y2="42" stroke="rgba(255,255,255,0.34)" strokeDasharray="3 2" strokeWidth="1.2" />
+                  {/* Player at baseline + marked rally points */}
+                  <circle cx="130" cy="58" r="5" fill="#d4ff2a" />
+                  <circle cx="98" cy="48" r="3" fill="#38bdf8" />
+                  <circle cx="158" cy="52" r="3" fill="#d4ff2a" />
+                  <circle cx="134" cy="34" r="3" fill="#e5ecf4" />
+                  <text x="24" y="24" fill="#cbd5e1" fontSize="8.5" fontWeight="600" fontFamily="Inter, sans-serif">
+                    Baseline or side
+                  </text>
+                </svg>
+              ) : isForehand ? (
                 <svg
                   className="start-framing-svg"
                   viewBox="0 0 260 88"
@@ -364,17 +490,40 @@ export function StartScreen({
                 </svg>
               )}
               <div className="start-framing-copy">
-                <strong>{isForehand ? 'Steady side view' : 'Film from the side'}</strong>
+                <strong>
+                  {isRally
+                    ? 'Any clear court angle'
+                    : isForehand
+                      ? 'Steady side view'
+                      : 'Film from the side'}
+                </strong>
                 <span>
-                  {isForehand
-                    ? 'Include your full body, racket swing, bounce if possible, and room in front of your body so the ball is visible near contact.'
-                    : 'Move back until your shoes and fully raised tossing hand fit with space above. Drop an MP4, MOV, or WebM clip here.'}
+                  {isRally
+                    ? 'Film a point or rally from behind the baseline or the side. Play it back and mark every shot you want to review.'
+                    : isForehand
+                      ? 'Include your full body, racket swing, bounce if possible, and room in front of your body so the ball is visible near contact.'
+                      : 'Move back until your shoes and fully raised tossing hand fit with space above. Drop an MP4, MOV, or WebM clip here.'}
                 </span>
               </div>
             </div>
 
             <div className="start-session-steps" aria-label="How a practice check works">
-              {isForehand ? (
+              {isRally ? (
+                <>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">1</span>
+                    <span>Open a rally or point recording</span>
+                  </div>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">2</span>
+                    <span>Tap Mark shot as you swing</span>
+                  </div>
+                  <div className="start-step-pill">
+                    <span className="start-step-num">3</span>
+                    <span>Filter and replay just the shots you want</span>
+                  </div>
+                </>
+              ) : isForehand ? (
                 <>
                   <div className="start-step-pill">
                     <span className="start-step-num">1</span>
@@ -463,6 +612,76 @@ export function StartScreen({
                 <span>Try the demo</span>
               </span>
             </button>
+          ) : isRally ? (
+            <section
+              id="interactive-how-it-works"
+              className="workspace-card workspace-illustration-card"
+              aria-label="Schematic rally review preview"
+            >
+              <div className="workspace-card-head">
+                <span className="section-label" style={{ margin: 0 }}>
+                  What will I see after I record?
+                </span>
+                <span className="badge" id="badge-illustration-disclaimer">
+                  Illustration · Not a video analysis
+                </span>
+              </div>
+
+              <div className="rally-illustration-stage">
+                <div className="rally-illus-timeline">
+                  <div className="rally-illus-track">
+                    <span className="rally-illus-dot" style={{ left: '12%' }} data-dim={rallyPreviewFilter === 'forehand'} />
+                    <span className="rally-illus-dot rally-illus-dot-fh" style={{ left: '30%' }} />
+                    <span className="rally-illus-dot" style={{ left: '52%' }} data-dim={rallyPreviewFilter === 'forehand'} />
+                    <span className="rally-illus-dot rally-illus-dot-fh" style={{ left: '71%' }} />
+                    <span className="rally-illus-dot" style={{ left: '88%' }} data-dim={rallyPreviewFilter === 'forehand'} />
+                  </div>
+                </div>
+                <div className="rally-illus-rows">
+                  {(
+                    [
+                      { t: '0:02', label: 'Serve', isFh: false },
+                      { t: '0:05', label: 'Forehand', isFh: true },
+                      { t: '0:08', label: 'Backhand', isFh: false },
+                      { t: '0:11', label: 'Forehand', isFh: true },
+                      { t: '0:14', label: 'Volley', isFh: false },
+                    ] as const
+                  )
+                    .filter((r) => rallyPreviewFilter === 'all' || r.isFh)
+                    .map((row) => (
+                      <div key={row.t} className="rally-illus-row" data-highlight={row.isFh}>
+                        <span className="mono">{row.t}</span>
+                        <span>{row.label}</span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+
+              <div className="illustration-controls">
+                <div className="illustration-phase-btns" role="group" aria-label="Preview rally filter">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-active={rallyPreviewFilter === 'all'}
+                    onClick={() => setRallyPreviewFilter('all')}
+                  >
+                    All 5 (example)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-active={rallyPreviewFilter === 'forehand'}
+                    onClick={() => setRallyPreviewFilter('forehand')}
+                  >
+                    Forehand 2
+                  </button>
+                </div>
+              </div>
+
+              <p id="illustration-caption" className="illustration-caption">
+                Mark each shot as you watch your point, then filter to replay just your forehands, backhands, or volleys in order.
+              </p>
+            </section>
           ) : isForehand ? (
             <section
               id="interactive-how-it-works"
@@ -697,7 +916,7 @@ export function StartScreen({
         </div>
 
         {/* Zverev lesson belongs strictly in Serve mode, never Forehand */}
-        {!isForehand && !demoReady && (
+        {!isForehand && !isRally && !demoReady && (
           <p id="zverev-demo-status-note" className="start-secondary-status">
             Pro lesson ({viewingDemo.playerName} · First serve) is paused while we finalize an
             authorized clip—personal on-device analysis works right now.
@@ -738,9 +957,11 @@ export function StartScreen({
               <Video size={15} style={{ color: 'var(--accent-lime)' }} />
               <span>How to film</span>
               <span className="collapsible-trigger-hint">
-                {isForehand
-                  ? 'Side view · full swing & ball visible · 60 fps ideal'
-                  : 'Side view · full body · 60 fps ideal'}
+                {isRally
+                  ? 'Behind baseline or side · full court view · steady phone'
+                  : isForehand
+                    ? 'Side view · full swing & ball visible · 60 fps ideal'
+                    : 'Side view · full body · 60 fps ideal'}
               </span>
             </span>
             {guideOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
@@ -748,7 +969,20 @@ export function StartScreen({
 
           {guideOpen && (
             <div id="filming-guide-panel" className="collapsible-body">
-              {isForehand ? (
+              {isRally ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: 'var(--text-secondary)' }}>
+                  <p style={{ margin: 0 }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>1. Keep yourself in view:</strong>{' '}
+                    Mount your phone on the back fence behind the baseline or to the side so you can
+                    clearly see each time you swing.
+                  </p>
+                  <p style={{ margin: 0 }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>2. One continuous clip:</strong>{' '}
+                    Record a full point or rally without stopping—you can mark every shot you hit
+                    and replay just the ones you care about.
+                  </p>
+                </div>
+              ) : isForehand ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: 'var(--text-secondary)' }}>
                   <p style={{ margin: 0 }}>
                     <strong style={{ color: 'var(--text-primary)' }}>1. Steady side view:</strong>{' '}

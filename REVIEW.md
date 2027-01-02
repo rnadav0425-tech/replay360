@@ -1,14 +1,47 @@
 # Replay 360 — Independent Reviewer Guide (`REVIEW.md`)
 
-> **Live Temporary HTTPS Preview (Sanitized `dist/` Only):** [`https://rnadav0425-tech.github.io/replay360/`](https://rnadav0425-tech.github.io/replay360/)
-> - **Development Branch / PR:** `review/m1-serve-timing` · [Pull Request #1](https://github.com/rnadav0425-tech/replay360/pull/1) (unmerged — `main` remains at initial setup `92feb8f`)
-> - **Deployed Preview Branch:** Orphan `gh-pages` branch built by `scripts/deploy-gh-pages-preview.mjs` containing **only** the sanitized `dist/` artifacts + `.nojekyll`.
-> - **How to Verify the Deployed Build:** Tap **Privacy** in the top navigation bar and read `#method-build-info` (`branch · short-sha · UTC timestamp`) — intentionally omitted from the public homepage.
-> - **Alexander Zverev First-Serve Lesson Status:** **BLOCKED (did NOT play)** — `src/analysis/verifiedDemoSegment.json` still has `verifiedSegment: null` and zero authorized single-delivery Zverev first-serve footage has been supplied. Kept honestly paused in Serve mode only (never shown in Forehand mode, never substituted).
+> **Latest Work (Rally Review Draft — Local / Branch Only, NOT Published to `gh-pages` Yet):**
+> - **Branch:** `review/m1-serve-timing` · [Pull Request #1](https://github.com/rnadav0425-tech/replay360/pull/1) (`main` untouched; public `gh-pages` preview intentionally kept at M3.0 `b33b0dd` because this draft did not publish a new public deployment).
+> - **How to Open This Draft Locally:** Pull `review/m1-serve-timing`, run `npm install && npm run build && npm run preview`, and open `http://localhost:4173/`.
+> - **Alexander Zverev First-Serve Lesson Status:** **Still BLOCKED** — `src/analysis/verifiedDemoSegment.json` remains `null`, untouched in this run, and kept quietly paused in Serve mode only (never shown in Forehand or Rally).
 
 ---
 
-## 1. What Changed in Milestone 3.0 (Court-Ready Forehand Practice Session — Reviewable Commits)
+## 0. Rally Review & All Shots Library Handoff (Draft Ready to Try)
+
+### What Works End-to-End
+1. **Homepage Entry (`StartScreen.tsx`, `TopNav.tsx`):**
+   - Added **Rally** alongside **Serve** and **Forehand** (`Serve · Forehand · Rally`, comfortable full-width 3-column grid on mobile without shrinking text) and a small **All shots** link directly below it.
+   - Selecting **Rally** switches the main action to **Open a rally video** (plus phone camera record) with `"Play your video and mark each shot you hit."`
+2. **Organized Shot Library (`src/data/shotLibrary.ts`, `src/components/AllShotsPanel.tsx`):**
+   - Single canonical list shared by the homepage **All shots** panel and Rally’s **More** button (zero conflicting names).
+   - Grouped into **Serves** (Serve + Flat, Slice, Kick, Underarm), **Groundstrokes** (Forehand, Backhand + One-handed, Two-handed, Backhand slice), **Returns** (Forehand return, Backhand return), **Net play** (Volley, Overhead smash + Forehand volley, Backhand volley, Half-volley, Swinging volley), **Specialty shots** (Approach shot, Drop shot, Lob + Passing shot, Tweener), and **Other / Not sure**.
+   - Common choices are immediately visible; extra variations stay collapsed per group until opened.
+   - Includes `"Serve and forehand have guided review. You can mark and replay the other shots."` Selecting Serve or Forehand from the homepage switches to guided review; selecting any other shot switches to Rally with that label ready to mark. Selecting any shot inside Rally saves it as **one** shot (e.g., `Backhand slice`) and keeps you in the rally.
+3. **Mixed-Shot Rally Timeline & Filtered Replay (`src/analysis/rallyTimeline.ts`, `src/components/RallyReviewScreen.tsx`):**
+   - **Fast marking:** Tapping **Mark shot** pauses immediately and locks the exact timestamp tapped. Quick one-tap choices (**Serve, Forehand, Backhand, Volley, Overhead, More**, plus **Cancel**) appear cleanly **below** the video (verified never covering the video on desktop or `375px` phone). If the video was playing when tapped, saving a label resumes playback right away.
+   - **Chronological ordering & edits:** Supports unlimited shots (no 4-swing cap), always sorts in chronological video order even when scrubbing backward to add an earlier shot, guards against accidental double taps (`<= 0.35s`) by offering to update the existing mark instead of trapping the player, and supports changing labels, moving a mark to the current time, and deleting mistakes.
+   - **Short bounded replay & dynamic filters:** Tapping any row replays `[max(0, t - 1s), min(duration, t + 1s)]` inside the existing `<video>` element (clamped cleanly near `0s` and end of clip), highlights the active row, and provides **Normal playback**. Once more than one shot type is marked, compact filters appear based **only** on marked shots (e.g., `All 5`, `Forehand 2`, `Serve 1`, `Backhand slice 1`, `Volley 1`) with **Watch N in order** plus reliable **Prev / Next** shot stepping (so mobile autoplay limits never strand playback).
+   - **Clean replacement:** Replacing the rally video clears all previous marks and releases the prior object URL so old marks never carry over. Existing Serve and Forehand sessions stay completely separate and intact.
+
+### What Still Requires Manual Input & What Was Skipped
+- **Manual marking:** Marking when you swing and picking the shot label is 100% manual (`"Moments you chose"` — never claimed as automatic ball contact or shot recognition).
+- **Automatic swing suggestions (`Find possible swings`): SKIPPED intentionally.** The repository has **0** genuine rally recordings in `tests/fixtures/` to validate automatic pose-based swing proposals on real points. Per product discipline, no unvalidated automatic suggestion button, fake loading screen, or guessed labels were added to the UI.
+- **Not built in this draft:** No multi-player tracking, scorekeeping, video export/rendering, accounts, cloud uploads, or new public `gh-pages` deployment.
+
+### Verification (Local Production Build + Automated Suite)
+- **`npm run lint`:** `0` warnings, `0` errors
+- **`npm run test:run`:** **25 test files, `163 / 163` passed** (including `tests/rallyTimeline.test.ts` and `tests/rallyFlow.test.tsx`)
+- **`npm run build`:** Passed (`pose_landmarker_full.task` SHA-256 verified, `tsc -b && vite build`)
+- **Local Playwright Browser QA (`http://localhost:4173/` at `1280×860` & `375×812`):** Tested the full Rally flow using a local `25s` synthetic test clip (software/controls QA only — **not** tennis recognition proof): verified `menuBelowVideo: true`, `0 px` horizontal overflow, 6 shots marked out of order → chronological sort → edit label via `More…` → delete mistake → filter to `Forehand 2` → bounded replay (`4.21s`, `10.20s`) → restore `All 5` → replace video (`0` carried marks) → Serve & Forehand entry regressions passed with `0` console/page errors.
+
+### One Simple Test With Your Own Phone Recording
+1. Run `npm run build && npm run preview` on your computer (or open the local preview URL on your phone on the same Wi-Fi with `npm run preview -- --host`), switch to **Rally**, and tap **Open a rally video** with one 15–30 second point clip.
+2. Press **Play**, tap **Mark shot** as you hit at least 4–5 shots (including 2 forehands and 1 other shot), tap **Forehand 2** in the filter bar, and tap **Watch 2 Forehand in order** (or **Prev / Next**) to jump straight between just your forehands.
+
+---
+
+## 1. Previous Milestone: Milestone 3.0 (Live Public Preview `b33b0dd`)
 
 1. **Commit 1 (`b50462c`) — Real Decoded Frame Stepping, Frame-ID Ball Binding, Upright Camera Math & Post-Replay Guide Truth:**
    - **Presentation-Order Decoded Frame Stepping (`src/analysis/forehandPoseHelper.ts`, `src/components/ForehandReviewScreen.tsx`):** Eliminated hardcoded `1/30s` stepping across `Prev`/`Next`, the nearby strip, and `Between these frames`. Uses a bounded `requestVideoFrameCallback` pass in presentation order (with adaptive seek fallback and honest approximate labels when exact cadence cannot be verified) to step through actual neighboring decoded frames across `24`, `30`, `60`, `120` fps & VFR.

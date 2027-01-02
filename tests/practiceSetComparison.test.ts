@@ -187,4 +187,139 @@ describe('Priority 4 — Set 1 vs Set 2 Practice Loop Comparison', () => {
     expect(recapAfter.findingHeadline).toBe(repAfter.summaryHeadline);
     expect(recapAfter.plainTextSummary).toMatch(/knees first, includes your mark/i);
   });
+
+  it('reproduces and fixes the misleading Set 1 vs Set 2 comparison: picks a hand-first Set 1 serve vs a knees-first Set 2 serve instead of both Serve 1s', () => {
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'm29-s1-1', 1.0, 1.35, 'normal'),
+      makeSlot(1, 'm29-s1-2', 1.0, 1.32, 'normal'),
+      makeSlot(2, 'm29-s1-3', 1.0, 1.30, 'normal'),
+    ];
+    const set2: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'm29-s2-1', 1.0, 1.35, 'normal'), // hand first!
+      makeSlot(1, 'm29-s2-2', 1.0, 0.65, 'normal'), // knees first!
+      makeSlot(2, 'm29-s2-3', 1.0, 0.70, 'normal'), // knees first!
+    ];
+
+    const summary = comparePracticeSets(
+      { slots: set1, report: analyzeConsistencySet(set1), capturedAtIso: '2027-01-02T00:00:00Z' },
+      set2,
+    );
+
+    expect(summary.firstSetLine).toBe('First set: hand first in 3 of 3.');
+    expect(summary.nextSetLine).toBe('Next set: hand first in 1 of 3, knees first in 2 of 3.');
+    expect(summary.pairSelectionMode).toBe('order_changed');
+    expect(summary.representativePair).not.toBeNull();
+    // MUST NOT pick Set 2 Serve 1 (hand-first)! Must pick one of the knees-first Set 2 serves (Serve 2 or Serve 3).
+    expect(summary.representativePair!.nextSlot.slotIndex).not.toBe(0);
+    expect([1, 2]).toContain(summary.representativePair!.nextSlot.slotIndex);
+    // CTA must explicitly name the chosen serves and explain what changed
+    expect(summary.representativePair!.ctaLabel).toMatch(/See what changed · Set 1 Serve [123] vs Set 2 Serve [23]/);
+    expect(summary.pairSelectionReason).toMatch(/two different movement orders/i);
+    // Mixed confirmed orders in Set 2 must NOT display a single misleading median!
+    expect(summary.timingNote).toMatch(/Hand first by about/i);
+    expect(summary.timingNote).toMatch(/mixed orders/i);
+  });
+
+  it('never says "Six serves" for a 3+1 session and reports accurate distinct attempt counts', () => {
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'four-1', 1.0, 1.32, 'unknown'),
+      makeSlot(1, 'four-2', 1.0, 1.30, 'unknown'),
+      makeSlot(2, 'four-3', 1.0, 1.34, 'unknown'),
+    ];
+    const set2: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'four-4', 1.0, 1.28, 'unknown'),
+      null,
+      null,
+    ];
+
+    const summary = comparePracticeSets(
+      { slots: set1, report: analyzeConsistencySet(set1), capturedAtIso: '2027-01-02T00:00:00Z' },
+      set2,
+    );
+
+    expect(summary.totalDistinctAttempts).toBe(4);
+    expect(summary.caveatLine).not.toMatch(/six serves/i);
+    expect(summary.combinedHeadline).toBe(
+      'First set: hand first in 3 of 3. Next set: hand first in 1 of 1.',
+    );
+  });
+
+  it('withholds verified comparison when the only follow-up clip has hidden knees and offers Inspect unclear serve', () => {
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'unc-s1-1', 1.0, 1.32, 'normal'),
+      makeSlot(1, 'unc-s1-2', 1.0, 1.30, 'normal'),
+      null,
+    ];
+    const set2: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'unc-s2-1', 1.0, 1.30, 'normal', { hideKnees: true }),
+      null,
+      null,
+    ];
+
+    const summary = comparePracticeSets(
+      { slots: set1, report: analyzeConsistencySet(set1), capturedAtIso: '2027-01-02T00:00:00Z' },
+      set2,
+    );
+
+    expect(summary.pairSelectionMode).toBe('unclear_followup');
+    expect(summary.representativePair).toBeNull();
+    expect(summary.followUpAction?.kind).toBe('inspect_unclear');
+    expect(summary.followUpAction?.label).toBe('Inspect unclear serve');
+    // Honestly labeled unverified side-by-side remains available
+    expect(summary.unverifiedSideBySidePair).not.toBeNull();
+  });
+
+  it('displays signed movement directions for opposite-signed medians and partial confirmed-speed sample counts', () => {
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'sgn-s1-1', 1.0, 1.40, 'normal'),
+      makeSlot(1, 'sgn-s1-2', 1.0, 1.40, 'normal'),
+      makeSlot(2, 'sgn-s1-3', 1.0, 1.38, 'unknown'), // only 2 of 3 confirmed normal-speed!
+    ];
+    const set2: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'sgn-s2-1', 1.0, 0.72, 'normal'),
+      makeSlot(1, 'sgn-s2-2', 1.0, 0.75, 'normal'),
+      makeSlot(2, 'sgn-s2-3', 1.0, 0.70, 'normal'),
+    ];
+
+    const summary = comparePracticeSets(
+      { slots: set1, report: analyzeConsistencySet(set1), capturedAtIso: '2027-01-02T00:00:00Z' },
+      set2,
+    );
+
+    expect(summary.timingNote).toMatch(/2 of 3 confirmed normal-speed/i);
+    expect(summary.timingNote).toMatch(/Hand first by about/i);
+    expect(summary.timingNote).toMatch(/Knees first by about/i);
+    expect(summary.timingNote).toMatch(/Neither timing gap is automatically better/i);
+    expect(summary.timingNote).not.toMatch(/improved|grade|score/i);
+  });
+
+  it('excludes a reused Set 1 delivery from Set 2 two-set recap counts and labels it explicitly', async () => {
+    const { buildPracticeSetRecapText } = await import('../src/visualization/practiceRecap');
+    const set1: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'rec-s1-1', 1.0, 1.30, 'normal', { fp: 'fp-shared-rec', startSec: 0, endSec: 2.5 }),
+      makeSlot(1, 'rec-s1-2', 1.0, 1.32, 'normal', { fp: 'fp-s1-2' }),
+      null,
+    ];
+    const set2: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] = [
+      makeSlot(0, 'rec-s2-dup', 1.0, 1.30, 'normal', { fp: 'fp-shared-rec', startSec: 0.04, endSec: 2.46 }),
+      makeSlot(1, 'rec-s2-fresh', 1.0, 0.70, 'normal', { fp: 'fp-s2-fresh' }),
+      null,
+    ];
+
+    const summary = comparePracticeSets(
+      { slots: set1, report: analyzeConsistencySet(set1), capturedAtIso: '2027-01-02T00:00:00Z' },
+      set2,
+    );
+    const recap = buildPracticeSetRecapText({
+      slots: set2,
+      report: summary.cleanNextReport,
+      includeImages: false,
+      followUpComparison: summary,
+    });
+
+    expect(summary.totalDistinctAttempts).toBe(3);
+    expect(recap.title).toMatch(/3 distinct attempts/i);
+    expect(recap.serveLines[0]).toMatch(/Excluded duplicate of First set Serve 1/i);
+    expect(recap.plainTextSummary).toMatch(/Next set: knees first in 1 of 1/i);
+  });
 });

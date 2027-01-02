@@ -174,12 +174,14 @@ describe('analyzeConsistencySet — 3-serve practice set math, speed guards, cro
     expect(report.distinguishableSpread).toBe(true);
     expect(report.caveatLine).toMatch(/practice set/i);
     expect(report.caveatLine).toMatch(/not a permanent habit/i);
-    // Suggests direct In vs Long comparison without claiming causation
-    expect(report.resultComparisonSuggestion).toEqual({
+    // Suggests direct In vs Long comparison with visible movement order and without claiming causation
+    expect(report.resultComparisonSuggestion).toMatchObject({
       slotIndexA: 0,
       slotIndexB: 1,
       label: 'Compare Serve 1 (In) vs Serve 2 (Long)',
     });
+    expect(report.resultComparisonSuggestion?.orderSummary).toMatch(/hand peaked first/i);
+    expect(report.resultComparisonSuggestion?.orderSummary).toMatch(/does not claim this timing caused/i);
   });
 
   it('never counts a cropped recording as 0 ms and identifies the missing evidence clearly', () => {

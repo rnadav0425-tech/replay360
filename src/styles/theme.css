@@ -4864,6 +4864,23 @@ button:disabled {
   margin-top: 6px;
 }
 
+.input-select-sm {
+  appearance: auto;
+  background: var(--bg-surface-1);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-family: inherit;
+  min-height: 34px;
+}
+
+.input-select-sm:focus-visible {
+  outline: 2px solid var(--accent-lime);
+  outline-offset: 2px;
+}
+
 
 
 

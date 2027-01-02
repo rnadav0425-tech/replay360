@@ -3,6 +3,7 @@ import {
   buildServeCoachingGuidance,
 } from '../coaching/evidenceInterpreter';
 import type { ConsistencyReport } from '../analysis/consistencyAnalyzer';
+import type { PracticeSetComparisonSummary } from '../analysis/practiceSetComparison';
 import type { PracticeServeSlot, ServeResultTag, ServeTimingAnalysis } from '../types/analysis';
 
 export interface RecapImageAsset {
@@ -44,6 +45,8 @@ export interface PracticeSetRecapInput {
   slots: Array<PracticeServeSlot | null>;
   report: ConsistencyReport;
   includeImages: boolean;
+  /** When exporting a Next set while a First set exists, pass followUpComparison so cross-set duplicates stay excluded */
+  followUpComparison?: PracticeSetComparisonSummary | null;
 }
 
 export interface PracticeRecapTextModel {
@@ -160,12 +163,19 @@ export function buildSingleServeRecapText(input: SingleServeRecapInput): Practic
  * Builds the privacy-safe text model for a 3-serve practice set recap.
  */
 export function buildPracticeSetRecapText(input: PracticeSetRecapInput): PracticeRecapTextModel {
-  const { report, slots } = input;
+  const { slots, followUpComparison } = input;
+  const effectiveReport = followUpComparison ? followUpComparison.cleanNextReport : input.report;
   const filled = slots.filter((s): s is PracticeServeSlot => s !== null);
 
   const serveLines = filled.map((slot) => {
-    const visible = report.visibleOrderServes.find((v) => v.slotIndex === slot.slotIndex);
-    const excluded = report.excludedServes.find((e) => e.slotIndex === slot.slotIndex);
+    const crossDup = followUpComparison?.crossSetDuplicates.find(
+      (d) => d.nextSlotIndex === slot.slotIndex,
+    );
+    if (crossDup) {
+      return `${slot.label}: Excluded duplicate of ${crossDup.baselineLabel} (not counted as fresh practice)`;
+    }
+    const visible = effectiveReport.visibleOrderServes.find((v) => v.slotIndex === slot.slotIndex);
+    const excluded = effectiveReport.excludedServes.find((e) => e.slotIndex === slot.slotIndex);
     const tagStr =
       slot.resultTag && slot.resultTag !== 'not_sure'
         ? ` · Marked ${slot.resultTag} (player-entered)`
@@ -203,27 +213,43 @@ export function buildPracticeSetRecapText(input: PracticeSetRecapInput): Practic
     return `${slot.label}: Not verified (missing body checkpoint)${tagStr}`;
   });
 
-  const badgeParts = [report.orderBadgeLabel];
-  if (report.timingBadgeLabel) badgeParts.push(report.timingBadgeLabel);
+  const badgeParts = [effectiveReport.orderBadgeLabel];
+  if (effectiveReport.timingBadgeLabel) badgeParts.push(effectiveReport.timingBadgeLabel);
+  if (followUpComparison) {
+    badgeParts.push(`${followUpComparison.totalDistinctAttempts} distinct attempts across 2 sets`);
+  }
   const badgeSummary = badgeParts.join(' · ');
-  const nextCheck = report.nextCheckSuggestion;
+  const nextCheck = effectiveReport.nextCheckSuggestion;
+  const findingHeadline = followUpComparison
+    ? followUpComparison.combinedHeadline
+    : effectiveReport.summaryHeadline;
+  const findingDetail = followUpComparison
+    ? [followUpComparison.pairSelectionReason, followUpComparison.timingNote]
+        .filter(Boolean)
+        .join(' ')
+    : effectiveReport.summarySentence;
+  const caveatLine = followUpComparison
+    ? followUpComparison.caveatLine
+    : effectiveReport.caveatLine;
 
   const plainLines = [
     `Replay 360 — Practice Set Recap (${badgeSummary})`,
-    `Answer: ${report.summaryHeadline}`,
-    report.summarySentence,
+    `Answer: ${findingHeadline}`,
+    findingDetail,
     ...serveLines,
     `Next check: ${nextCheck}`,
-    report.caveatLine,
+    caveatLine,
   ];
 
   return {
-    title: `Practice Set Recap (${report.orderBadgeLabel})`,
+    title: followUpComparison
+      ? `Two-Set Practice Recap (${followUpComparison.totalDistinctAttempts} distinct attempts)`
+      : `Practice Set Recap (${effectiveReport.orderBadgeLabel})`,
     subtitle: 'Created locally on your device · No video or filename included',
-    findingHeadline: report.summaryHeadline,
-    findingDetail: report.summarySentence,
+    findingHeadline,
+    findingDetail,
     provenanceLine: badgeSummary,
-    caveatLine: report.caveatLine,
+    caveatLine,
     nextCheck,
     serveLines,
     plainTextSummary: plainLines.join('\n'),

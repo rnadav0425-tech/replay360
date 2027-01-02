@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { runServeAnalysisPipeline } from './analysis/pipeline';
 import { analyzeConsistencySet, suggestUnusedTrimWindow } from './analysis/consistencyAnalyzer';
 import type { BaselinePracticeSet } from './analysis/practiceSetComparison';
@@ -129,13 +129,45 @@ export function App({
   const [watchCheckpointId, setWatchCheckpointId] = useState<string | null>(null);
   const [watchReturnToReview, setWatchReturnToReview] = useState<boolean>(false);
 
-  // 3-Serve Practice Set ("Check my consistency")
-  const [practiceSlots, setPracticeSlots] = useState<
-    [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null]
-  >([null, null, null]);
-  const [baselineSet, setBaselineSet] = useState<BaselinePracticeSet | null>(null);
+  // 3-Serve Practice Sets (non-destructive First set & optional Next set)
+  type PracticeSlotsTuple = [
+    PracticeServeSlot | null,
+    PracticeServeSlot | null,
+    PracticeServeSlot | null,
+  ];
+  const [firstSetSlots, setFirstSetSlots] = useState<PracticeSlotsTuple>([null, null, null]);
+  const [nextSetSlots, setNextSetSlots] = useState<PracticeSlotsTuple | null>(null);
+  const [activePracticeSetKey, setActivePracticeSetKey] = useState<'first' | 'next'>('first');
+  const activePracticeSetKeyRef = useRef<'first' | 'next'>('first');
+  const [baselineCapturedAtIso, setBaselineCapturedAtIso] = useState<string>('');
   const [isSelectingNextSet, setIsSelectingNextSet] = useState(false);
   const isSelectingNextSetRef = useRef(false);
+
+  const practiceSlots: PracticeSlotsTuple =
+    activePracticeSetKey === 'next' && nextSetSlots ? nextSetSlots : firstSetSlots;
+
+  const setPracticeSlots = useCallback(
+    (updater: PracticeSlotsTuple | ((prev: PracticeSlotsTuple) => PracticeSlotsTuple)) => {
+      if (activePracticeSetKeyRef.current === 'next') {
+        setNextSetSlots((prev) => {
+          const base: PracticeSlotsTuple = prev ?? [null, null, null];
+          return typeof updater === 'function' ? updater(base) : updater;
+        });
+      } else {
+        setFirstSetSlots((prev) => (typeof updater === 'function' ? updater(prev) : updater));
+      }
+    },
+    [],
+  );
+
+  const baselineSet = useMemo<BaselinePracticeSet | null>(() => {
+    if (!nextSetSlots || !firstSetSlots.some((s) => s !== null)) return null;
+    return {
+      slots: firstSetSlots,
+      report: analyzeConsistencySet(firstSetSlots),
+      capturedAtIso: baselineCapturedAtIso || new Date().toISOString(),
+    };
+  }, [firstSetSlots, nextSetSlots, baselineCapturedAtIso]);
   const [activeReviewSlotIndex, setActiveReviewSlotIndex] = useState<0 | 1 | 2 | null>(null);
   const [compareReturnScreen, setCompareReturnScreen] = useState<'review' | 'consistency'>('review');
   const [restoredReviewState, setRestoredReviewState] = useState<{
@@ -256,8 +288,11 @@ export function App({
       setLessonHandoff(null);
       setWatchCheckpointId(null);
       setWatchReturnToReview(false);
-      setPracticeSlots([null, null, null]);
-      setBaselineSet(null);
+      setFirstSetSlots([null, null, null]);
+      setNextSetSlots(null);
+      activePracticeSetKeyRef.current = 'first';
+      setActivePracticeSetKey('first');
+      setBaselineCapturedAtIso('');
       setIsSelectingNextSet(false);
       isSelectingNextSetRef.current = false;
       setActiveReviewSlotIndex(null);
@@ -330,8 +365,9 @@ export function App({
           if (finishingNextSet) {
             isSelectingNextSetRef.current = false;
             setIsSelectingNextSet(false);
-          }
-          setPracticeSlots((prev) => {
+            activePracticeSetKeyRef.current = 'next';
+            setActivePracticeSetKey('next');
+            setBaselineCapturedAtIso((prev) => prev || new Date().toISOString());
             const slot0: PracticeServeSlot = {
               slotIndex: 0,
               label: 'Serve 1',
@@ -339,11 +375,25 @@ export function App({
               trimWindow: targetTrim,
               dominantHand,
               recordingSpeed,
-              resultTag: finishingNextSet ? null : (prev[0]?.resultTag ?? primaryResultTag),
+              resultTag: null,
               analysis: result,
             };
-            return finishingNextSet ? [slot0, null, null] : [slot0, prev[1], prev[2]];
-          });
+            setNextSetSlots([slot0, null, null]);
+          } else {
+            setPracticeSlots((prev) => {
+              const slot0: PracticeServeSlot = {
+                slotIndex: 0,
+                label: 'Serve 1',
+                video: { ...targetVideo, displayLabel: 'Serve 1' },
+                trimWindow: targetTrim,
+                dominantHand,
+                recordingSpeed,
+                resultTag: prev[0]?.resultTag ?? primaryResultTag,
+                analysis: result,
+              };
+              return [slot0, prev[1], prev[2]];
+            });
+          }
           setScreen(finishingNextSet ? 'consistency' : 'review');
         }
       } catch (err) {
@@ -874,8 +924,13 @@ export function App({
           if (finishingNextSet) {
             isSelectingNextSetRef.current = false;
             setIsSelectingNextSet(false);
+            activePracticeSetKeyRef.current = 'next';
+            setActivePracticeSetKey('next');
+            setBaselineCapturedAtIso((prev) => prev || new Date().toISOString());
+            setNextSetSlots(completedSlots);
+          } else {
+            setPracticeSlots(completedSlots);
           }
-          setPracticeSlots(completedSlots);
           setTrimWindow(firstDone.trimWindow);
           setAnalysis(firstDone.analysis);
           if (failedNotes.length > 0) {
@@ -1334,34 +1389,22 @@ export function App({
   );
 
   /**
-   * Keeps the current practice set as a private-session baseline and opens a new
-   * recording (1–3 serves) for Set 2 without revoking Set 1's review media references.
+   * Keeps First set (and any existing Next set) intact in this private session and opens a new
+   * recording (1–3 serves) for Next set without revoking existing review media references.
    */
   const handleStartNextSetFromFile = useCallback(
     async (file: File) => {
-      const currentSlots: [
-        PracticeServeSlot | null,
-        PracticeServeSlot | null,
-        PracticeServeSlot | null,
-      ] = [practiceSlots[0], practiceSlots[1], practiceSlots[2]];
-      const hasAnySlot = currentSlots.some((s) => s !== null);
-      if (hasAnySlot) {
-        currentSlots.forEach((s) => {
-          if (s?.video.objectUrl) {
-            consistencyOwnedUrlsRef.current.add(s.video.objectUrl);
-          }
-        });
-        setBaselineSet({
-          slots: currentSlots,
-          report: analyzeConsistencySet(currentSlots),
-          capturedAtIso: new Date().toISOString(),
-        });
-      }
+      [...firstSetSlots, ...(nextSetSlots ?? [])].forEach((s) => {
+        if (s?.video.objectUrl) {
+          consistencyOwnedUrlsRef.current.add(s.video.objectUrl);
+        }
+      });
+      setConsistencyError(null);
       isSelectingNextSetRef.current = true;
       setIsSelectingNextSet(true);
       await handleSelectFile(file);
     },
-    [practiceSlots, handleSelectFile],
+    [firstSetSlots, nextSetSlots, handleSelectFile],
   );
 
   const handleCancelNextSetSetup = useCallback(() => {
@@ -1372,18 +1415,16 @@ export function App({
     setIsAnalyzing(false);
     setProgress(null);
     setAnalysisError(null);
-    if (baselineSet) {
-      const firstBaseline = baselineSet.slots.find((s): s is PracticeServeSlot => s !== null);
-      if (firstBaseline) {
-        setVideo(firstBaseline.video);
-        setTrimWindow(firstBaseline.trimWindow);
-        setAnalysis(firstBaseline.analysis);
-      }
-      setPracticeSlots(baselineSet.slots);
-      setBaselineSet(null);
+    const currentVisible =
+      activePracticeSetKeyRef.current === 'next' && nextSetSlots ? nextSetSlots : firstSetSlots;
+    const firstSlot = currentVisible.find((s): s is PracticeServeSlot => s !== null);
+    if (firstSlot) {
+      setVideo(firstSlot.video);
+      setTrimWindow(firstSlot.trimWindow);
+      setAnalysis(firstSlot.analysis);
     }
     setScreen('consistency');
-  }, [baselineSet]);
+  }, [firstSetSlots, nextSetSlots]);
 
   const handleCompareBaselineVsNext = useCallback(
     (baselineSlot: PracticeServeSlot, nextSlot: PracticeServeSlot) => {
@@ -1401,18 +1442,37 @@ export function App({
     [],
   );
 
-  const handleRestoreBaselineSet = useCallback(() => {
-    if (!baselineSet) return;
-    const first = baselineSet.slots.find((s): s is PracticeServeSlot => s !== null);
+  const handleSwitchPracticeSet = useCallback(
+    (targetSet: 'first' | 'next') => {
+      if (targetSet === 'next' && !nextSetSlots) return;
+      activePracticeSetKeyRef.current = targetSet;
+      setActivePracticeSetKey(targetSet);
+      const targetSlots = targetSet === 'next' && nextSetSlots ? nextSetSlots : firstSetSlots;
+      const first = targetSlots.find((s): s is PracticeServeSlot => s !== null);
+      if (first) {
+        setVideo(first.video);
+        setTrimWindow(first.trimWindow);
+        setAnalysis(first.analysis);
+      }
+      setActiveReviewSlotIndex(null);
+      setScreen('consistency');
+    },
+    [firstSetSlots, nextSetSlots],
+  );
+
+  const handleRemoveNextSet = useCallback(() => {
+    setNextSetSlots(null);
+    activePracticeSetKeyRef.current = 'first';
+    setActivePracticeSetKey('first');
+    const first = firstSetSlots.find((s): s is PracticeServeSlot => s !== null);
     if (first) {
       setVideo(first.video);
       setTrimWindow(first.trimWindow);
       setAnalysis(first.analysis);
     }
-    setPracticeSlots(baselineSet.slots);
-    setBaselineSet(null);
+    setActiveReviewSlotIndex(null);
     setScreen('consistency');
-  }, [baselineSet]);
+  }, [firstSetSlots]);
 
   const handleCancelComparison = useCallback(() => {
     compareRunIdRef.current += 1;
@@ -1760,6 +1820,9 @@ export function App({
           <ConsistencyScreen
             slots={practiceSlots}
             baselineSet={baselineSet}
+            nextSetSlots={nextSetSlots}
+            activeSetKey={activePracticeSetKey}
+            errorMessage={consistencyError}
             canReuseServe1Video={Boolean(practiceSlots[0]?.video ?? video)}
             onAddSlotFromFile={(slotIdx, file) => void handleAddConsistencySlotFile(slotIdx, file)}
             onAddSlotFromExistingVideo={handleAddConsistencySlotExistingVideo}
@@ -1769,7 +1832,8 @@ export function App({
             onConfirmSourceSpeed={handleConfirmSourceRecordingSpeed}
             onStartNextSetFromFile={(file) => void handleStartNextSetFromFile(file)}
             onCompareBaselineVsNext={handleCompareBaselineVsNext}
-            onRestoreBaselineSet={handleRestoreBaselineSet}
+            onSwitchPracticeSet={handleSwitchPracticeSet}
+            onRemoveNextSet={handleRemoveNextSet}
             onBackToReview={() => {
               setActiveReviewSlotIndex(null);
               setScreen('review');

@@ -47,8 +47,12 @@ import type {
 
 interface ConsistencyScreenProps {
   slots: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null];
-  /** Optional saved First Set baseline when reviewing a follow-up Next Set in the same private session */
+  /** Saved First Set baseline whenever a second set exists in this private session */
   baselineSet?: BaselinePracticeSet | null;
+  /** Optional Next Set slots so the athlete can switch between First set and Next set non-destructively */
+  nextSetSlots?: [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null] | null;
+  activeSetKey?: 'first' | 'next';
+  errorMessage?: string | null;
   /** Allows picking another serve window from Serve 1's video (same longer practice clip) */
   canReuseServe1Video: boolean;
   onAddSlotFromFile: (slotIndex: 0 | 1 | 2, file: File) => void;
@@ -59,7 +63,8 @@ interface ConsistencyScreenProps {
   onConfirmSourceSpeed?: (sourceFingerprint: string, nextSpeed: RecordingSpeedScale) => void;
   onStartNextSetFromFile?: (file: File) => void;
   onCompareBaselineVsNext?: (baselineSlot: PracticeServeSlot, nextSlot: PracticeServeSlot) => void;
-  onRestoreBaselineSet?: () => void;
+  onSwitchPracticeSet?: (target: 'first' | 'next') => void;
+  onRemoveNextSet?: () => void;
   onBackToReview: () => void;
 }
 
@@ -113,6 +118,9 @@ function buildShortActionableSlotMessage(
 export function ConsistencyScreen({
   slots,
   baselineSet = null,
+  nextSetSlots = null,
+  activeSetKey = 'first',
+  errorMessage = null,
   canReuseServe1Video,
   onAddSlotFromFile,
   onAddSlotFromExistingVideo,
@@ -122,14 +130,22 @@ export function ConsistencyScreen({
   onConfirmSourceSpeed,
   onStartNextSetFromFile,
   onCompareBaselineVsNext,
-  onRestoreBaselineSet,
+  onSwitchPracticeSet,
+  onRemoveNextSet,
   onBackToReview,
 }: ConsistencyScreenProps) {
-  const report = useMemo(() => analyzeConsistencySet(slots), [slots]);
-  const followUpComparison = useMemo(
-    () => (baselineSet ? comparePracticeSets(baselineSet, slots) : null),
-    [baselineSet, slots],
-  );
+  const followUpComparison = useMemo(() => {
+    if (!baselineSet || !nextSetSlots) return null;
+    return comparePracticeSets(baselineSet, nextSetSlots);
+  }, [baselineSet, nextSetSlots]);
+
+  const rawReport = useMemo(() => analyzeConsistencySet(slots), [slots]);
+  // When viewing Next set, exclude cross-set duplicates from the displayed summary so reused deliveries never silently count as fresh practice!
+  const report =
+    activeSetKey === 'next' && followUpComparison
+      ? followUpComparison.cleanNextReport
+      : rawReport;
+
   const nextSetFileInputRef = useRef<HTMLInputElement | null>(null);
   const [thumbPhase, setThumbPhase] = useState<ComparisonSyncAnchor>('toss_peak');
   const [timelineAnchor, setTimelineAnchor] = useState<ComparisonSyncAnchor>('toss_peak');
@@ -140,6 +156,10 @@ export function ConsistencyScreen({
       .filter((v): v is 0 | 1 | 2 => v !== null);
     return filledIndices.slice(0, 2);
   });
+  const [customSet1SlotIdx, setCustomSet1SlotIdx] = useState<0 | 1 | 2>(0);
+  const [customSet2SlotIdx, setCustomSet2SlotIdx] = useState<0 | 1 | 2>(0);
+  const [pairPickerOpen, setPairPickerOpen] = useState(false);
+  const [confirmRemoveNextOpen, setConfirmRemoveNextOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [whyOpen, setWhyOpen] = useState(false);
   const [showFreezeMarks, setShowFreezeMarks] = useState(true);
@@ -220,8 +240,9 @@ export function ConsistencyScreen({
         slots,
         report,
         includeImages: setRecapIncludeImages,
+        followUpComparison: activeSetKey === 'next' ? followUpComparison : null,
       }),
-    [slots, report, setRecapIncludeImages],
+    [slots, report, setRecapIncludeImages, activeSetKey, followUpComparison],
   );
 
   const setRecapCandidateImages = useMemo(
@@ -435,36 +456,110 @@ export function ConsistencyScreen({
         </div>
       </div>
 
-      {/* Prominent Set 1 vs Set 2 comparison banner near the top when athlete is checking a follow-up set */}
-      {followUpComparison && (
+      {errorMessage && (
+        <div id="consistency-error-banner" className="alert-box alert-box-warn" role="alert">
+          <AlertCircle size={15} style={{ flexShrink: 0 }} />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {/* Prominent Set 1 vs Set 2 comparison banner with non-destructive First set / Next set switcher */}
+      {followUpComparison && baselineSet && nextSetSlots && (
         <section
           id="practice-followup-card"
           className="practice-followup-box"
-          aria-label="Set 1 vs Set 2 practice check"
+          aria-label="First set vs Next set practice check"
         >
-          <div className="finding-card-top">
-            <span className="section-label" style={{ margin: 0, color: 'var(--accent-lime)' }}>
-              Set 1 vs Set 2 Check (this private session)
-            </span>
-            {baselineSet && onRestoreBaselineSet && (
-              <button
-                id="btn-restore-first-set"
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={onRestoreBaselineSet}
-              >
-                View First Set
-              </button>
+          <div className="finding-card-top" style={{ gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span className="section-label" style={{ margin: 0, color: 'var(--accent-lime)' }}>
+                First set vs Next set
+              </span>
+              {onSwitchPracticeSet && (
+                <div
+                  id="practice-set-switcher"
+                  className="consistency-phase-pills"
+                  role="tablist"
+                  aria-label="Switch practice set"
+                >
+                  <button
+                    id="btn-switch-first-set"
+                    type="button"
+                    role="tab"
+                    aria-selected={activeSetKey === 'first'}
+                    className="speed-pill"
+                    data-active={activeSetKey === 'first'}
+                    onClick={() => onSwitchPracticeSet('first')}
+                  >
+                    First set ({followUpComparison.firstSetCounts.distinctAttemptCount})
+                  </button>
+                  <button
+                    id="btn-switch-next-set"
+                    type="button"
+                    role="tab"
+                    aria-selected={activeSetKey === 'next'}
+                    className="speed-pill"
+                    data-active={activeSetKey === 'next'}
+                    onClick={() => onSwitchPracticeSet('next')}
+                  >
+                    Next set ({followUpComparison.nextSetCounts.distinctAttemptCount})
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {onRemoveNextSet && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {!confirmRemoveNextOpen ? (
+                  <button
+                    id="btn-ask-remove-next-set"
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setConfirmRemoveNextOpen(true)}
+                  >
+                    Remove Next set
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      id="btn-confirm-remove-next-set"
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ borderColor: 'var(--status-warn)', color: 'var(--status-warn)' }}
+                      onClick={() => {
+                        setConfirmRemoveNextOpen(false);
+                        onRemoveNextSet();
+                      }}
+                    >
+                      Confirm remove Next set
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => setConfirmRemoveNextOpen(false)}
+                    >
+                      Keep both
+                    </button>
+                  </>
+                )}
+              </div>
             )}
           </div>
+
           <strong id="practice-followup-headline" style={{ fontSize: 16, color: 'var(--text-primary)' }}>
             {followUpComparison.combinedHeadline}
           </strong>
+
+          <p id="practice-followup-reason" className="finding-sub" style={{ margin: 0, fontSize: 13 }}>
+            {followUpComparison.pairSelectionReason}
+          </p>
+
           {followUpComparison.timingNote && (
-            <p className="finding-sub" style={{ margin: 0, fontSize: 12.5 }}>
+            <p id="practice-followup-timing" className="finding-sub" style={{ margin: 0, fontSize: 12.5 }}>
               {followUpComparison.timingNote}
             </p>
           )}
+
           {followUpComparison.crossSetDuplicates.length > 0 && (
             <div className="alert-box alert-box-warn" role="alert" style={{ padding: '8px 10px', fontSize: 12 }}>
               <AlertCircle size={14} style={{ flexShrink: 0 }} />
@@ -473,12 +568,13 @@ export function ConsistencyScreen({
               </span>
             </div>
           )}
+
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             {followUpComparison.representativePair && onCompareBaselineVsNext && (
               <button
                 id="btn-compare-set1-vs-set2"
                 type="button"
-                className="btn btn-sm btn-secondary-lime"
+                className="btn btn-sm btn-primary"
                 onClick={() =>
                   onCompareBaselineVsNext(
                     followUpComparison.representativePair!.baselineSlot,
@@ -486,11 +582,152 @@ export function ConsistencyScreen({
                   )
                 }
               >
-                <Columns2 size={13} />
-                <span>Compare First Set vs Next Set</span>
+                <Columns2 size={14} />
+                <span>{followUpComparison.representativePair.ctaLabel}</span>
               </button>
             )}
+
+            {followUpComparison.followUpAction && (
+              <button
+                id="btn-followup-fallback-action"
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  if (
+                    followUpComparison.followUpAction!.kind === 'inspect_unclear' &&
+                    followUpComparison.followUpAction!.slotIndex !== undefined
+                  ) {
+                    if (activeSetKey !== 'next' && onSwitchPracticeSet) {
+                      onSwitchPracticeSet('next');
+                    }
+                    onInspectSlot(followUpComparison.followUpAction!.slotIndex);
+                  } else {
+                    nextSetFileInputRef.current?.click();
+                  }
+                }}
+              >
+                <span>{followUpComparison.followUpAction.label}</span>
+              </button>
+            )}
+
+            {followUpComparison.unverifiedSideBySidePair && onCompareBaselineVsNext && (
+              <button
+                id="btn-compare-unverified-side-by-side"
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  onCompareBaselineVsNext(
+                    followUpComparison.unverifiedSideBySidePair!.baselineSlot,
+                    followUpComparison.unverifiedSideBySidePair!.nextSlot,
+                  )
+                }
+              >
+                <Columns2 size={13} />
+                <span>Watch side by side anyway (unverified)</span>
+              </button>
+            )}
+
+            {onCompareBaselineVsNext &&
+              baselineSet.slots.some(Boolean) &&
+              nextSetSlots.some(
+                (s, i) =>
+                  s !== null &&
+                  !followUpComparison.crossSetExcludedSlotIndices.includes(i as 0 | 1 | 2),
+              ) && (
+                <button
+                  id="btn-toggle-custom-pair-picker"
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  aria-expanded={pairPickerOpen}
+                  onClick={() => {
+                    if (!pairPickerOpen) {
+                      const defBase =
+                        followUpComparison.representativePair?.baselineSlot.slotIndex ??
+                        (baselineSet.slots.find((s) => s !== null)?.slotIndex ?? 0);
+                      const defNext =
+                        followUpComparison.representativePair?.nextSlot.slotIndex ??
+                        (nextSetSlots.find(
+                          (s, i) =>
+                            s !== null &&
+                            !followUpComparison.crossSetExcludedSlotIndices.includes(i as 0 | 1 | 2),
+                        )?.slotIndex ?? 0);
+                      setCustomSet1SlotIdx(defBase);
+                      setCustomSet2SlotIdx(defNext);
+                    }
+                    setPairPickerOpen((v) => !v);
+                  }}
+                >
+                  <span>{pairPickerOpen ? 'Hide serve picker' : 'Choose different serves'}</span>
+                </button>
+              )}
           </div>
+
+          {pairPickerOpen && onCompareBaselineVsNext && (
+            <div
+              id="followup-pair-picker"
+              style={{
+                display: 'flex',
+                gap: 8,
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                paddingTop: 6,
+                borderTop: '1px solid var(--border-subtle)',
+              }}
+            >
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>First set:</span>
+                <select
+                  id="select-followup-set1"
+                  className="input-select-sm"
+                  value={customSet1SlotIdx}
+                  onChange={(e) => setCustomSet1SlotIdx(Number(e.target.value) as 0 | 1 | 2)}
+                >
+                  {baselineSet.slots.map((s, i) =>
+                    s ? (
+                      <option key={i} value={i}>
+                        {s.label}
+                      </option>
+                    ) : null,
+                  )}
+                </select>
+              </label>
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Next set:</span>
+                <select
+                  id="select-followup-set2"
+                  className="input-select-sm"
+                  value={customSet2SlotIdx}
+                  onChange={(e) => setCustomSet2SlotIdx(Number(e.target.value) as 0 | 1 | 2)}
+                >
+                  {nextSetSlots.map((s, i) =>
+                    s &&
+                    !followUpComparison.crossSetExcludedSlotIndices.includes(i as 0 | 1 | 2) ? (
+                      <option key={i} value={i}>
+                        {s.label}
+                      </option>
+                    ) : null,
+                  )}
+                </select>
+              </label>
+
+              <button
+                id="btn-compare-custom-sets"
+                type="button"
+                className="btn btn-sm btn-secondary-lime"
+                disabled={!baselineSet.slots[customSet1SlotIdx] || !nextSetSlots[customSet2SlotIdx]}
+                onClick={() => {
+                  const base = baselineSet.slots[customSet1SlotIdx];
+                  const next = nextSetSlots[customSet2SlotIdx];
+                  if (base && next) onCompareBaselineVsNext(base, next);
+                }}
+              >
+                <Columns2 size={13} />
+                <span>Compare chosen serves</span>
+              </button>
+            </div>
+          )}
+
           <p className="finding-sub" style={{ margin: 0, fontSize: 11.5 }}>
             {followUpComparison.caveatLine}
           </p>
@@ -681,10 +918,7 @@ export function ConsistencyScreen({
       {/* Direct comparison shortcut when athlete tagged one serve "In" and another as a miss */}
       {report.resultComparisonSuggestion && (
         <div id="consistency-result-compare-banner" className="consistency-result-banner">
-          <span>
-            You tagged different outcomes in this set—compare them side by side to see whether your
-            motion changed (Replay 360 does not claim timing caused the result).
-          </span>
+          <span>{report.resultComparisonSuggestion.orderSummary}</span>
           <button
             id="btn-compare-tagged-results"
             type="button"
@@ -793,7 +1027,13 @@ export function ConsistencyScreen({
             slot.analysis.timing.provenance === 'mixed';
           const visibleOrder = report.visibleOrderServes.find((v) => v.slotIndex === idx);
           const excludedNote = report.excludedServes.find((e) => e.slotIndex === idx);
-          const actionableShort = buildShortActionableSlotMessage(slot, excludedNote);
+          const crossSetDup =
+            activeSetKey === 'next' && followUpComparison
+              ? followUpComparison.crossSetDuplicates.find((d) => d.nextSlotIndex === idx)
+              : undefined;
+          const actionableShort = crossSetDup
+            ? `Repeats ${crossSetDup.baselineLabel} — excluded from Next set counts`
+            : buildShortActionableSlotMessage(slot, excludedNote);
 
           const phaseEvent =
             thumbPhase === 'toss_peak'

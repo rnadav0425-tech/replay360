@@ -84,8 +84,12 @@ export interface UnknownSpeedSourceGroup {
   slotLabels: string[];
 }
 
+export type VisibleOrderServeItem = VisibleOrderServe;
+
 export interface ConsistencyReport {
   totalFilledCount: number;
+  /** Number of non-duplicate distinct serve attempts in this set */
+  distinctAttemptCount: number;
   /** Answer A: distinct continuous-forward serves with both checkpoints verified (any recording speed) */
   visibleOrderServes: VisibleOrderServe[];
   orderVisibleCount: number;
@@ -123,6 +127,7 @@ export interface ConsistencyReport {
     slotIndexA: 0 | 1 | 2;
     slotIndexB: 0 | 1 | 2;
     label: string;
+    orderSummary: string;
   } | null;
   /** Transparent pair with the clearest verified difference (order switch OR real-time timing spread) */
   recommendedComparePair: {
@@ -604,14 +609,24 @@ export function analyzeConsistencySet(
     (s) => s.resultTag === 'long' || s.resultTag === 'net' || s.resultTag === 'wide',
   );
   if (inServe && missServe && inServe.slotIndex !== missServe.slotIndex) {
+    const describeSlotOrder = (slotIdx: 0 | 1 | 2): string => {
+      const vis = visibleOrderServes.find((v) => v.slotIndex === slotIdx);
+      if (!vis) return 'order not verified';
+      if (vis.orderClass === 'knees_after_toss') return 'hand peaked first';
+      if (vis.orderClass === 'knees_before_toss') return 'knees started straightening first';
+      return 'moments too close to separate';
+    };
+    const missLabel = formatServeResultTag(missServe.resultTag);
     resultComparisonSuggestion = {
       slotIndexA: inServe.slotIndex,
       slotIndexB: missServe.slotIndex,
-      label: `Compare ${inServe.label} (In) vs ${missServe.label} (${formatServeResultTag(missServe.resultTag)})`,
+      label: `Compare ${inServe.label} (In) vs ${missServe.label} (${missLabel})`,
+      orderSummary: `${inServe.label} (In): ${describeSlotOrder(inServe.slotIndex)} · ${missServe.label} (${missLabel}): ${describeSlotOrder(missServe.slotIndex)}. Compare the motion side by side—Replay 360 does not claim this timing caused the outcome.`,
     };
   }
 
   const totalFilledCount = filled.length;
+  const distinctAttemptCount = acceptedSlots.length;
   const orderVisibleCount = visibleOrderServes.length;
   const timingEligibleCount = usableIntervals.length;
   const unknownSpeedSources = Array.from(unknownSourcesMap.values());
@@ -663,6 +678,7 @@ export function analyzeConsistencySet(
   if (totalFilledCount === 0) {
     return {
       totalFilledCount: 0,
+      distinctAttemptCount: 0,
       visibleOrderServes,
       orderVisibleCount: 0,
       usableIntervals,
@@ -697,6 +713,7 @@ export function analyzeConsistencySet(
   if (allNoPerson) {
     return {
       totalFilledCount,
+      distinctAttemptCount,
       visibleOrderServes,
       orderVisibleCount: 0,
       usableIntervals,
@@ -732,6 +749,7 @@ export function analyzeConsistencySet(
     const firstMissing = excludedServes[0];
     return {
       totalFilledCount,
+      distinctAttemptCount,
       visibleOrderServes,
       orderVisibleCount: 0,
       usableIntervals,
@@ -817,6 +835,7 @@ export function analyzeConsistencySet(
 
     return {
       totalFilledCount,
+      distinctAttemptCount,
       visibleOrderServes,
       orderVisibleCount: 1,
       usableIntervals,
@@ -1062,6 +1081,7 @@ export function analyzeConsistencySet(
 
   return {
     totalFilledCount,
+    distinctAttemptCount,
     visibleOrderServes,
     orderVisibleCount,
     usableIntervals,

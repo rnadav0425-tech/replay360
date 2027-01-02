@@ -68,6 +68,12 @@ interface ReviewScreenProps {
   onConfirmNormalSpeed?: () => void;
   /** Optional badge label when inspecting a serve inside an active consistency set (e.g. "Serve 2") */
   activeServeLabel?: string;
+  /** Optional restored playback position when returning from Comparison */
+  initialTimeSec?: number | null;
+  /** Optional restored observation focus when returning from Comparison */
+  initialFocus?: ObservationFocus | null;
+  /** Reports active frame time and focus back to App so returning from Comparison restores exact state */
+  onReviewStateChange?: (state: { timeSec: number; focus: ObservationFocus }) => void;
   /** Optional learning question carried over from the guided demo */
   carryoverQuestion?: string | null;
   /** Optional checkpoint focus carried over from the guided demo ('toss_peak' or 'leg_extension') */
@@ -107,6 +113,9 @@ export function ReviewScreen({
   onOpenConsistency,
   onConfirmNormalSpeed,
   activeServeLabel,
+  initialTimeSec = null,
+  initialFocus = null,
+  onReviewStateChange,
   carryoverQuestion = null,
   initialFocusCheckpoint = null,
   onLookBackAtLesson,
@@ -135,9 +144,10 @@ export function ReviewScreen({
   }, [blindValidationInitial, initialFocusCheckpoint, analysis]);
 
   const [focus, setFocus] = useState<ObservationFocus>(
-    initialMatchedCheckpointSec !== null && initialFocusCheckpoint
-      ? initialFocusCheckpoint
-      : 'timing',
+    initialFocus ??
+      (initialMatchedCheckpointSec !== null && initialFocusCheckpoint
+        ? initialFocusCheckpoint
+        : 'timing'),
   );
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [inlineFixTarget, setInlineFixTarget] = useState<'toss_peak' | 'leg_extension' | null>(
@@ -150,7 +160,7 @@ export function ReviewScreen({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
   const [introReplayActive, setIntroReplayActive] = useState<boolean>(
-    !blindValidationInitial && initialMatchedCheckpointSec === null,
+    !blindValidationInitial && initialMatchedCheckpointSec === null && initialTimeSec === null,
   );
   const compareFileInputRef = useRef<HTMLInputElement | null>(null);
   const tryAnotherFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -173,13 +183,20 @@ export function ReviewScreen({
   });
 
   const [currentTimeSec, setCurrentTimeSec] = useState<number>(
-    initialMatchedCheckpointSec ?? analysis.trimWindow.startSec,
+    initialTimeSec ?? initialMatchedCheckpointSec ?? analysis.trimWindow.startSec,
   );
   const [seekRequest, setSeekRequest] = useState<VideoSeekRequest | null>(() => {
     if (blindValidationInitial) {
       return {
         mode: 'pause_on_frame',
         timestampSec: analysis.trimWindow.startSec,
+        nonce: 1,
+      };
+    }
+    if (initialTimeSec !== null) {
+      return {
+        mode: 'pause_on_frame',
+        timestampSec: initialTimeSec,
         nonce: 1,
       };
     }
@@ -196,6 +213,10 @@ export function ReviewScreen({
       nonce: 1,
     };
   });
+
+  useEffect(() => {
+    onReviewStateChange?.({ timeSec: currentTimeSec, focus });
+  }, [currentTimeSec, focus, onReviewStateChange]);
 
   const requestPauseOnFrame = useCallback((timestampSec: number) => {
     setIntroReplayActive(false);

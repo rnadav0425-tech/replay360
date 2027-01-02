@@ -133,6 +133,15 @@ export function App({
     [PracticeServeSlot | null, PracticeServeSlot | null, PracticeServeSlot | null]
   >([null, null, null]);
   const [activeReviewSlotIndex, setActiveReviewSlotIndex] = useState<0 | 1 | 2 | null>(null);
+  const [compareReturnScreen, setCompareReturnScreen] = useState<'review' | 'consistency'>('review');
+  const [restoredReviewState, setRestoredReviewState] = useState<{
+    timeSec: number;
+    focus: 'timing' | 'toss_peak' | 'leg_extension';
+  } | null>(null);
+  const latestReviewStateRef = useRef<{
+    timeSec: number;
+    focus: 'timing' | 'toss_peak' | 'leg_extension';
+  } | null>(null);
   const [pendingConsistencySlot, setPendingConsistencySlot] =
     useState<PendingConsistencySlotState | null>(null);
   const [isAnalyzingConsistencySlot, setIsAnalyzingConsistencySlot] = useState(false);
@@ -1282,6 +1291,7 @@ export function App({
   const handleInspectConsistencySlot = useCallback(
     (slotIndex: 0 | 1 | 2) => {
       if (!practiceSlots[slotIndex]) return;
+      setRestoredReviewState(null);
       setActiveReviewSlotIndex(slotIndex);
       setScreen('review');
     },
@@ -1293,6 +1303,7 @@ export function App({
       const slotA = practiceSlots[slotIndexA];
       const slotB = practiceSlots[slotIndexB];
       if (!slotA || !slotB) return;
+      setCompareReturnScreen('consistency');
       setComparisonSource({ video: slotA.video, analysis: slotA.analysis });
       setComparisonTarget({ video: slotB.video, analysis: slotB.analysis });
       setScreen('compare');
@@ -1579,6 +1590,11 @@ export function App({
             )
           }
           activeServeLabel={activeReviewSlot ? activeReviewSlot.label : undefined}
+          initialTimeSec={restoredReviewState?.timeSec ?? null}
+          initialFocus={restoredReviewState?.focus ?? null}
+          onReviewStateChange={(st) => {
+            latestReviewStateRef.current = st;
+          }}
           carryoverQuestion={lessonHandoff?.question ?? null}
           initialFocusCheckpoint={lessonHandoff?.focusCheckpoint ?? null}
           onLookBackAtLesson={
@@ -1592,16 +1608,23 @@ export function App({
           }
           onTryAnotherServe={(file) => {
             setLessonHandoff(null);
+            setRestoredReviewState(null);
             setPracticeSlots([null, null, null]);
             void handleSelectFile(file);
           }}
           onOverrideEvent={handleOverrideEvent}
           onSelectComparisonFile={(file) => {
+            setCompareReturnScreen('review');
             setComparisonSource(null);
             void handleSelectComparisonFile(file, 'review');
           }}
           onCompareWithVerifiedReference={
-            verifiedReference ? () => void handleCompareWithVerifiedReference() : undefined
+            verifiedReference
+              ? () => {
+                  setCompareReturnScreen('review');
+                  void handleCompareWithVerifiedReference();
+                }
+              : undefined
           }
           isPreparingComparison={isPreparingComparison}
           comparisonProgressText={comparisonProgressText}
@@ -1664,8 +1687,18 @@ export function App({
             }}
             isPreparingComparison={isPreparingComparison}
             onAdjustTrim={() => setScreen('setup')}
-            onInspectSeparately={() => setScreen(comparisonSource ? 'consistency' : 'review')}
-            onBackToReview={() => setScreen(comparisonSource ? 'consistency' : 'review')}
+            onInspectSeparately={() => {
+              if (compareReturnScreen === 'review' && latestReviewStateRef.current) {
+                setRestoredReviewState({ ...latestReviewStateRef.current });
+              }
+              setScreen(compareReturnScreen);
+            }}
+            onBackToReview={() => {
+              if (compareReturnScreen === 'review' && latestReviewStateRef.current) {
+                setRestoredReviewState({ ...latestReviewStateRef.current });
+              }
+              setScreen(compareReturnScreen);
+            }}
           />
         </Suspense>
       )}

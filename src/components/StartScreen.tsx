@@ -226,6 +226,21 @@ export function StartScreen({
               </div>
             </div>
 
+            <div className="start-session-steps" aria-label="How a practice check works">
+              <div className="start-step-pill">
+                <span className="start-step-num">1</span>
+                <span>Record 1–3 serves from the side</span>
+              </div>
+              <div className="start-step-pill">
+                <span className="start-step-num">2</span>
+                <span>Freeze every serve at the same moment</span>
+              </div>
+              <div className="start-step-pill">
+                <span className="start-step-num">3</span>
+                <span>Test again on your next 3 serves</span>
+              </div>
+            </div>
+
             <div className="local-privacy-note">
               <Lock size={13} />
               <span>Processed privately on your device—your video is never uploaded.</span>
@@ -286,11 +301,11 @@ export function StartScreen({
             <section
               id="interactive-how-it-works"
               className="workspace-card workspace-illustration-card"
-              aria-label="Interactive illustration of how Replay 360 review works"
+              aria-label="Interactive illustration of what you will see after recording"
             >
               <div className="workspace-card-head">
                 <span className="section-label" style={{ margin: 0 }}>
-                  How the review works
+                  What will I see after I record?
                 </span>
                 <span className="badge" id="badge-illustration-disclaimer">
                   Illustration · Not a video analysis

@@ -9,8 +9,12 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   Film,
   Layers,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Upload,
@@ -22,6 +26,10 @@ import {
   type ExcludedServeNote,
 } from '../analysis/consistencyAnalyzer';
 import { getRecordingSpeed, isRealTimeTimingAllowed } from '../analysis/recordingSpeedPolicy';
+import {
+  mapNormPointIntoContainedBox,
+  resolveFreezeCheckpointMarker,
+} from '../visualization/freezeCheckpointMarker';
 import {
   buildPracticeSetRecapText,
   renderPracticeRecapCard,
@@ -116,6 +124,8 @@ export function ConsistencyScreen({
   });
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [whyOpen, setWhyOpen] = useState(false);
+  const [showFreezeMarks, setShowFreezeMarks] = useState(true);
+  const [replayingSlotIndex, setReplayingSlotIndex] = useState<0 | 1 | 2 | null>(null);
   const [setRecapOpen, setSetRecapOpen] = useState(false);
   const [setRecapIncludeImages, setSetRecapIncludeImages] = useState(false);
   const [setRecapPreviewUrl, setSetRecapPreviewUrl] = useState<string | null>(null);
@@ -124,6 +134,67 @@ export function ConsistencyScreen({
   const [setRecapStatus, setSetRecapStatus] = useState<string | null>(null);
 
   const fileInputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
+  const inlineReplayVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  // Keep single inline checkpoint replay looping cleanly around [ts - 0.35s, ts + 0.35s]
+  // and pause automatically when the tab hides.
+  useEffect(() => {
+    if (replayingSlotIndex === null) return;
+    const activeSlot = slots[replayingSlotIndex];
+    const videoEl = inlineReplayVideoRef.current;
+    if (!activeSlot || !videoEl) return;
+
+    const ev =
+      thumbPhase === 'toss_peak'
+        ? activeSlot.analysis.tossWristPeak
+        : activeSlot.analysis.legExtensionOnset;
+    if (!ev.detected || ev.timestampSec === null) return;
+
+    const winStart = Math.max(activeSlot.trimWindow.startSec, ev.timestampSec - 0.35);
+    const winEnd = Math.min(activeSlot.trimWindow.endSec, ev.timestampSec + 0.35);
+
+    const startPlayback = () => {
+      try {
+        videoEl.playbackRate = 0.35;
+        videoEl.currentTime = winStart;
+        const p = videoEl.play();
+        if (p && typeof p.catch === 'function') void p.catch(() => {});
+      } catch {
+        // Ignore jsdom or browser autoplay refusal
+      }
+    };
+
+    const handleTimeUpdate = () => {
+      if (videoEl.currentTime >= winEnd - 0.01 || videoEl.currentTime < winStart - 0.05) {
+        videoEl.currentTime = winStart;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        videoEl.pause();
+      }
+    };
+
+    if (videoEl.readyState >= 1) {
+      startPlayback();
+    } else {
+      videoEl.addEventListener('loadedmetadata', startPlayback, { once: true });
+    }
+    videoEl.addEventListener('timeupdate', handleTimeUpdate);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      videoEl.removeEventListener('loadedmetadata', startPlayback);
+      videoEl.removeEventListener('timeupdate', handleTimeUpdate);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      try {
+        videoEl.pause();
+      } catch {
+        // Ignore
+      }
+    };
+  }, [replayingSlotIndex, thumbPhase, slots]);
 
   const setRecapTextModel = useMemo(
     () =>
@@ -471,30 +542,61 @@ export function ConsistencyScreen({
         </section>
       )}
 
-      {/* Phase toggle switching all serve thumbnails between tossing hand & knee straightening */}
-      <div className="consistency-phase-bar" role="group" aria-label="Thumbnail moment phase">
-        <span className="consistency-phase-label">Show frame at:</span>
-        <div className="consistency-phase-pills">
+      {/* Freeze at the same moment: switches every serve to its own checkpoint frame */}
+      <section
+        id="freeze-same-moment-bar"
+        className="consistency-phase-bar freeze-moment-bar"
+        aria-label="Freeze at the same moment"
+      >
+        <div className="freeze-moment-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span className="consistency-phase-label">Freeze at the same moment:</span>
+            <div className="consistency-phase-pills" role="group" aria-label="Checkpoint moment">
+              <button
+                id="btn-phase-toss"
+                type="button"
+                className="speed-pill"
+                data-active={thumbPhase === 'toss_peak'}
+                onClick={() => {
+                  setReplayingSlotIndex(null);
+                  setThumbPhase('toss_peak');
+                }}
+              >
+                Hand highest
+              </button>
+              <button
+                id="btn-phase-knees"
+                type="button"
+                className="speed-pill"
+                data-active={thumbPhase === 'leg_extension'}
+                onClick={() => {
+                  setReplayingSlotIndex(null);
+                  setThumbPhase('leg_extension');
+                }}
+              >
+                Knees start to straighten
+              </button>
+            </div>
+          </div>
+
           <button
-            id="btn-phase-toss"
+            id="btn-consistency-toggle-marks"
             type="button"
-            className="speed-pill"
-            data-active={thumbPhase === 'toss_peak'}
-            onClick={() => setThumbPhase('toss_peak')}
+            className="btn btn-sm btn-ghost"
+            aria-pressed={!showFreezeMarks}
+            onClick={() => setShowFreezeMarks((v) => !v)}
           >
-            Hand highest
-          </button>
-          <button
-            id="btn-phase-knees"
-            type="button"
-            className="speed-pill"
-            data-active={thumbPhase === 'leg_extension'}
-            onClick={() => setThumbPhase('leg_extension')}
-          >
-            Knees start to straighten
+            {showFreezeMarks ? <EyeOff size={13} /> : <Eye size={13} />}
+            <span>{showFreezeMarks ? 'Hide marks' : 'Show marks'}</span>
           </button>
         </div>
-      </div>
+
+        <p id="freeze-moment-cue" className="freeze-moment-cue">
+          {thumbPhase === 'toss_peak'
+            ? 'Each serve is frozen at its own tossing-hand peak — compare what your knees are doing across serves.'
+            : 'Each serve is frozen where your knees begin straightening — compare where your tossing hand is across serves.'}
+        </p>
+      </section>
 
       {/* Direct comparison shortcut when athlete tagged one serve "In" and another as a miss */}
       {report.resultComparisonSuggestion && (
@@ -632,6 +734,19 @@ export function ConsistencyScreen({
             20,
           );
 
+          const freezeMarker = resolveFreezeCheckpointMarker(slot.analysis, thumbPhase);
+          const isReplayingThis =
+            replayingSlotIndex === idx && phaseEvent.detected && phaseEvent.timestampSec !== null;
+          const markerPos =
+            freezeMarker.marker && showFreezeMarks
+              ? mapNormPointIntoContainedBox(
+                  freezeMarker.marker.normX,
+                  freezeMarker.marker.normY,
+                  slot.video.aspectRatio || 16 / 9,
+                  4 / 3,
+                )
+              : null;
+
           return (
             <article
               key={idx}
@@ -670,38 +785,68 @@ export function ConsistencyScreen({
                 </div>
               </div>
 
-              <button
-                id={`btn-inspect-slot-thumb-${idx + 1}`}
-                type="button"
-                className="consistency-thumb-btn"
-                onClick={() => onInspectSlot(idx)}
-                title={`Open ${slot.label} in Review`}
-              >
-                {thumb ? (
-                  <>
-                    <img
-                      src={thumb}
-                      alt={`${slot.label} — ${phaseLabel}`}
-                      className="consistency-thumb-img"
+              <div className="consistency-frame-stage">
+                {isReplayingThis ? (
+                  <div className="consistency-inline-video-wrap">
+                    <video
+                      ref={inlineReplayVideoRef}
+                      id={`consistency-replay-video-${idx + 1}`}
+                      src={slot.video.objectUrl}
+                      className="consistency-inline-video"
+                      playsInline
+                      muted
+                      preload="auto"
                     />
                     <span className="consistency-thumb-phase-chip">
-                      {phaseLabel}
-                      {phaseEvent.timestampSec !== null
-                        ? ` · ${phaseEvent.timestampSec.toFixed(2)}s`
-                        : ''}
-                    </span>
-                  </>
-                ) : (
-                  <div className="consistency-thumb-placeholder">
-                    <Film size={20} />
-                    <span>
-                      {phaseEvent.detected
-                        ? 'Tap to inspect replay'
-                        : `${phaseLabel} not verified`}
+                      Slow replay · {phaseLabel}
                     </span>
                   </div>
+                ) : (
+                  <button
+                    id={`btn-inspect-slot-thumb-${idx + 1}`}
+                    type="button"
+                    className="consistency-thumb-btn"
+                    onClick={() => onInspectSlot(idx)}
+                    title={`Open ${slot.label} in Review`}
+                  >
+                    {thumb ? (
+                      <>
+                        <img
+                          src={thumb}
+                          alt={`${slot.label} — ${phaseLabel}`}
+                          className="consistency-thumb-img"
+                        />
+                        {markerPos && freezeMarker.marker && (
+                          <span
+                            className={`freeze-landmark-ring tone-${freezeMarker.marker.tone}`}
+                            style={{
+                              left: `${markerPos.leftPct.toFixed(2)}%`,
+                              top: `${markerPos.topPct.toFixed(2)}%`,
+                            }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="consistency-thumb-phase-chip">
+                          {phaseLabel}
+                          {phaseEvent.timestampSec !== null
+                            ? ` · ${phaseEvent.timestampSec.toFixed(2)}s`
+                            : ''}
+                          {freezeMarker.manualWithoutLandmark ? ' · Manual' : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <div className="consistency-thumb-placeholder">
+                        <Film size={20} />
+                        <span>
+                          {phaseEvent.detected
+                            ? 'Tap to inspect replay'
+                            : `${phaseLabel} not verified`}
+                        </span>
+                      </div>
+                    )}
+                  </button>
                 )}
-              </button>
+              </div>
 
               <div className="consistency-slot-metric">
                 {actionableShort ? (
@@ -765,14 +910,30 @@ export function ConsistencyScreen({
               </div>
 
               <div className="consistency-slot-actions">
+                {phaseEvent.detected && phaseEvent.timestampSec !== null && (
+                  <button
+                    id={`btn-replay-slot-moment-${idx + 1}`}
+                    type="button"
+                    className={`btn btn-sm ${isReplayingThis ? 'btn-secondary-lime' : ''}`}
+                    onClick={() =>
+                      setReplayingSlotIndex((prev) => (prev === idx ? null : idx))
+                    }
+                  >
+                    {isReplayingThis ? <Pause size={12} /> : <Play size={12} />}
+                    <span>{isReplayingThis ? 'Freeze frame' : 'Replay moment'}</span>
+                  </button>
+                )}
                 <button
                   id={`btn-inspect-slot-${idx + 1}`}
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => onInspectSlot(idx)}
+                  onClick={() => {
+                    setReplayingSlotIndex(null);
+                    onInspectSlot(idx);
+                  }}
                 >
                   <Edit3 size={12} />
-                  <span>{usable ? 'Inspect / mark' : 'Mark manually'}</span>
+                  <span>{visibleOrder ? 'Inspect / mark' : 'Mark manually'}</span>
                 </button>
                 <button
                   id={`btn-replace-slot-${idx + 1}`}
